@@ -1,0 +1,400 @@
+import { expect, open, test } from "nsh/test";
+import type { ScrollRef } from "nsh";
+import {
+  createTimelineFollowController,
+  shiftEpochRowLayouts,
+  type RowLayoutRect,
+} from "./ChatView";
+
+function getBottomMetrics(app: Awaited<ReturnType<typeof open>>) {
+  const scrollBox = app.layout("id:chat-message-scroll");
+  const anchorBox = app.layout("id:chat-scroll-bottom-anchor");
+  const gapPx =
+    scrollBox && anchorBox
+      ? Math.round(anchorBox.y + anchorBox.height - (scrollBox.y + scrollBox.height))
+      : null;
+  return {
+    scrollBox,
+    anchorBox,
+    gapPx,
+    jumpBtnVisible: app.layout("id:chat-scroll-bottom-btn") !== null,
+  };
+}
+
+test("createTimelineFollowController: Composer growth, clamped scroll echo, and horizontal drag delegate to native scrollToEnd without JS y-estimation", () => {
+  const scrollToCalls: number[] = [];
+  const scrollToEndCalls: Array<{ animated?: boolean } | undefined> = [];
+  const mockScrollRef = {
+    scrollTo(opts: { y?: number }) {
+      if (typeof opts.y === "number") scrollToCalls.push(opts.y);
+    },
+    scrollToEnd(opts?: { animated?: boolean }) {
+      scrollToEndCalls.push(opts);
+    },
+  } as unknown as ScrollRef;
+
+  const ctrl = createTimelineFollowController({
+    contentPadTop: 44,
+    contentPadBottom: 16,
+    stickThresholdPx: 48,
+  });
+  ctrl.attachRefs(mockScrollRef);
+
+  // Initial pinned state in a long 12,000px chat (total = 12,060, viewport = 600 -> bottom = 11,460)
+  ctrl.onViewportLayout(600, true);
+  ctrl.onContentLayout(12000, true);
+  ctrl.onScroll({ offsetY: 11460, viewportHeight: 600, contentHeight: 12060 }, true);
+  expect(ctrl.followMode()).toBe(true);
+  expect(scrollToCalls.length).toBe(0);
+
+  const endCallsBeforeType = scrollToEndCalls.length;
+  expect(endCallsBeforeType).toBeGreaterThan(0);
+
+  // Composer grows by 1 line (+22px) -> viewport shrinks 600 -> 578: delegates straight to native scrollToEnd
+  ctrl.onViewportLayout(578, true);
+  expect(ctrl.followMode()).toBe(true);
+  expect(scrollToEndCalls.length).toBe(endCallsBeforeType + 1);
+  expect(scrollToEndCalls[scrollToEndCalls.length - 1]).toEqual({ animated: false });
+  expect(scrollToCalls.length).toBe(0);
+
+  // Simulate native <Scroll> reporting clamped offset 11,460 (22px gap < 48px stickThreshold!)
+  const endCallsBeforeClampedScroll = scrollToEndCalls.length;
+  ctrl.onScroll({ offsetY: 11460, viewportHeight: 578, contentHeight: 12060 }, true);
+  expect(ctrl.followMode()).toBe(true);
+  expect(scrollToEndCalls.length).toBeGreaterThan(endCallsBeforeClampedScroll);
+  expect(scrollToCalls.length).toBe(0);
+
+  // Horizontal drag (viewportHeight unchanged at 578) must produce ZERO extra scrollToEnd / scrollTo calls
+  ctrl.onScroll({ offsetY: 11482, viewportHeight: 578, contentHeight: 12060 }, true);
+  const endCallsBeforeHorizDrag = scrollToEndCalls.length;
+  ctrl.onViewportLayout(578, true);
+  expect(scrollToEndCalls.length).toBe(endCallsBeforeHorizDrag);
+  expect(scrollToCalls.length).toBe(0);
+
+  ctrl.dispose();
+});
+
+test("createTimelineFollowController: pinToBottom & reply growth always call native scrollToEnd and never unpin or jump mid-list; upward wheel immediately releases follow", () => {
+  const scrollToCalls: number[] = [];
+  let scrollToEndCount = 0;
+  const mockScrollRef = {
+    scrollTo(opts: { y?: number }) {
+      if (typeof opts.y === "number") scrollToCalls.push(opts.y);
+    },
+    scrollToEnd() {
+      scrollToEndCount += 1;
+    },
+  } as unknown as ScrollRef;
+
+  const ctrl = createTimelineFollowController({
+    contentPadTop: 44,
+    contentPadBottom: 16,
+    stickThresholdPx: 48,
+  });
+  ctrl.attachRefs(mockScrollRef);
+
+  // Simulate expanded history (column = 25,000, viewport = 600), user reading near top
+  ctrl.onViewportLayout(600, true);
+  ctrl.onContentLayout(25000, true);
+  ctrl.onUserWheel(-120);
+  ctrl.onScroll({ offsetY: 1200, viewportHeight: 600, contentHeight: 25060 }, true);
+  expect(ctrl.followMode()).toBe(false);
+
+  // User clicks Jump to Bottom (or sends message) while window trims 100 -> 50 rows (25,000 -> 12,000)
+  const beforePin = scrollToEndCount;
+  ctrl.pinToBottom(true);
+  expect(ctrl.followMode()).toBe(true);
+  expect(scrollToEndCount).toBe(beforePin + 1);
+
+  // Frame 1: trimmed column reports 12,000 -> native scrollToEnd handles the new bottom directly
+  ctrl.onContentLayout(12000, true);
+  expect(scrollToEndCount).toBe(beforePin + 2);
+
+  // Frame 2: newly un-virtualized bottom reply finishes measuring (+380px -> 12,380) -> stays pinned via scrollToEnd
+  ctrl.onContentLayout(12380, true);
+  expect(scrollToEndCount).toBe(beforePin + 3);
+  expect(scrollToCalls.length).toBe(0);
+
+  // User scrolls upward -> immediately leaves follow mode and never gets yanked back on new reply growth
+  ctrl.onUserWheel(-120);
+  expect(ctrl.followMode()).toBe(false);
+  ctrl.onScroll({ offsetY: 9000, viewportHeight: 600, contentHeight: 12440 }, true);
+  const endCallsAfterUnpin = scrollToEndCount;
+  ctrl.onContentLayout(13000, true);
+  expect(ctrl.followMode()).toBe(false);
+  expect(scrollToEndCount).toBe(endCallsAfterUnpin);
+
+  // Conversation switch: only restores saved offset when explicitly unpinned; pinned switches use scrollToEnd
+  const endBeforeSwitch = scrollToEndCount;
+  ctrl.resetForConversation({ offsetY: 4200, stickToBottom: true }, true);
+  expect(ctrl.followMode()).toBe(true);
+  expect(scrollToEndCount).toBe(endBeforeSwitch + 1);
+  expect(scrollToCalls.length).toBe(0);
+
+  ctrl.resetForConversation({ offsetY: 4200, stickToBottom: false }, true);
+  expect(ctrl.followMode()).toBe(false);
+  expect(scrollToCalls).toEqual([4200]);
+
+  ctrl.dispose();
+});
+
+test("shiftEpochRowLayouts: translates surviving row y coordinates on tail-window append while rejecting cross-session and top-prepend transitions", () => {
+  const prevRects: Record<string, RowLayoutRect> = {
+    "m-1": { y: 44, h: 120 },
+    "m-2": { y: 174, h: 200 },
+    "m-3": { y: 384, h: 150 },
+    "m-4": { y: 544, h: 90 },
+  };
+
+  // Tail append shifts window `[m-1..m-4]` -> `[m-2..m-5]` within same convKey
+  const shifted = shiftEpochRowLayouts({
+    prevEpoch: "global:m-1",
+    nextEpoch: "global:m-2",
+    convKey: "global",
+    prevRects,
+    nextMessages: [{ id: "m-2" }, { id: "m-3" }, { id: "m-4" }, { id: "m-5" }],
+    defaultFirstRowY: 44,
+  });
+  expect(shifted).not.toBeNull();
+  expect(shifted!["m-2"]).toEqual({ y: 44, h: 200 });
+  expect(shifted!["m-3"]).toEqual({ y: 254, h: 150 });
+  expect(shifted!["m-4"]).toEqual({ y: 414, h: 90 });
+  expect(shifted!["m-5"]).toBeUndefined();
+
+  // Cross-session switch MUST return null (strict session isolation)
+  const crossSession = shiftEpochRowLayouts({
+    prevEpoch: "agent:p1:a1:m-1",
+    nextEpoch: "agent:p1:a2:m-2",
+    convKey: "agent:p1:a2",
+    prevRects,
+    nextMessages: [{ id: "m-2" }, { id: "m-3" }],
+    defaultFirstRowY: 44,
+  });
+  expect(crossSession).toBeNull();
+
+  // Top prepend (`[m-0, m-1, ...]`) MUST return null (new head wasn't in prevRects)
+  const topPrepend = shiftEpochRowLayouts({
+    prevEpoch: "global:m-1",
+    nextEpoch: "global:m-0",
+    convKey: "global",
+    prevRects,
+    nextMessages: [{ id: "m-0" }, { id: "m-1" }, { id: "m-2" }],
+    defaultFirstRowY: 44,
+  });
+  expect(topPrepend).toBeNull();
+});
+
+test("Long chat E2E (120 rich messages): Composer multiline growth, repeated sends without full un-virtualization storm, history typing isolation, and Jump-to-Bottom convergence", async () => {
+  const app = await open("./chatPerfOpt.fixture.tsx", {
+    width: 1280,
+    height: 840,
+    platform: "windows",
+  });
+
+  await app.wait(100);
+  const init = getBottomMetrics(app);
+  expect(init.scrollBox).not.toBeNull();
+  expect(init.anchorBox).not.toBeNull();
+  expect(Math.abs(init.gapPx!)).toBeLessThanOrEqual(4);
+  expect(init.jumpBtnVisible).toBe(false);
+
+  // 1. Progressive multiline input in Composer (2 -> 3 -> 4 -> 6 lines) while pinned at bottom
+  const typingSteps = [
+    "第 1 行测试输入",
+    "\n第 2 行继续输入",
+    "\n第 3 行开始撑高输入框",
+    "\n第 4 行继续撑高输入框",
+    "\n第 5 行再增高一行\n第 6 行到达最大高度",
+  ];
+  let prevVh = init.scrollBox!.height;
+  for (const chunk of typingSteps) {
+    await app.type("id:chat-composer-input", chunk);
+    await app.wait(70);
+    const m = getBottomMetrics(app);
+    expect(m.gapPx).not.toBeNull();
+    expect(m.gapPx!).toBeLessThanOrEqual(4);
+    expect(m.gapPx!).toBeGreaterThanOrEqual(-4);
+    expect(m.jumpBtnVisible).toBe(false);
+    prevVh = Math.min(prevVh, m.scrollBox!.height);
+  }
+  // Confirm Composer actually grew and compressed the scroll viewport
+  expect(prevVh).toBeLessThan(init.scrollBox!.height - 60);
+
+  // 2. Send message in 120-msg chat (triggers 50-item sliding window shift + composer shrink + new bubbles)
+  const wcBeforeSend = app.workCounts();
+  await app.press("id:chat-send-btn");
+  await app.wait(100);
+  const wcAfterSend = app.workCounts();
+  const sendLayouts = wcAfterSend.layouts - wcBeforeSend.layouts;
+  const afterSend1 = getBottomMetrics(app);
+  expect(afterSend1.gapPx).not.toBeNull();
+  expect(afterSend1.gapPx!).toBeLessThanOrEqual(4);
+  expect(afterSend1.jumpBtnVisible).toBe(false);
+  // Sliding-window epoch shift must avoid the 3,184-layout full un-virtualization storm
+  expect(sendLayouts).toBeLessThan(1200);
+
+  // Send a second multiline message right after
+  await app.type("id:chat-composer-input", "连续第二条消息 L1\nL2\nL3\nL4");
+  await app.wait(70);
+  expect(getBottomMetrics(app).gapPx!).toBeLessThanOrEqual(4);
+  await app.press("id:chat-send-btn");
+  await app.wait(100);
+  const afterSend2 = getBottomMetrics(app);
+  expect(afterSend2.gapPx!).toBeLessThanOrEqual(4);
+  expect(afterSend2.jumpBtnVisible).toBe(false);
+
+  // 3. Scroll deep into history -> typing in Composer MUST NOT yank back to bottom
+  await app.scroll("id:chat-message-scroll", -3200);
+  await app.wait(60);
+  const atHistory = getBottomMetrics(app);
+  expect(atHistory.jumpBtnVisible).toBe(true);
+  expect(atHistory.gapPx!).toBeGreaterThan(2500);
+
+  await app.type("id:chat-composer-input", "翻历史时输入多行\n行2\n行3\n行4");
+  await app.wait(70);
+  const typedUnpinned = getBottomMetrics(app);
+  expect(typedUnpinned.jumpBtnVisible).toBe(true);
+  expect(typedUnpinned.gapPx!).toBeGreaterThan(2500);
+
+  // 4. Sending from history MUST force-pin all the way to the true bottom
+  await app.press("id:chat-send-btn");
+  await app.wait(120);
+  const sentFromHistory = getBottomMetrics(app);
+  expect(sentFromHistory.gapPx!).toBeLessThanOrEqual(4);
+  expect(sentFromHistory.jumpBtnVisible).toBe(false);
+
+  // 5. Scroll up again and press Jump-to-Bottom -> MUST reliably reach the very bottom
+  await app.scroll("id:chat-message-scroll", -3600);
+  await app.wait(60);
+  expect(app.layout("id:chat-scroll-bottom-btn")).not.toBeNull();
+  await app.press("id:chat-scroll-bottom-btn");
+  await app.wait(120);
+  const afterJump = getBottomMetrics(app);
+  expect(afterJump.gapPx!).toBeLessThanOrEqual(4);
+  expect(afterJump.jumpBtnVisible).toBe(false);
+
+  // 6. Active streaming + multiline Composer growth + more streaming deltas stay pinned to bottom
+  await app.press("id:perf-stream-delta");
+  await app.press("id:perf-stream-delta");
+  await app.wait(80);
+  expect(getBottomMetrics(app).gapPx!).toBeLessThanOrEqual(4);
+
+  await app.type("id:chat-composer-input", "流式期间输入1\n2\n3\n4\n5\n6");
+  await app.wait(80);
+  expect(getBottomMetrics(app).gapPx!).toBeLessThanOrEqual(4);
+
+  await app.press("id:perf-stream-delta");
+  await app.wait(80);
+  const afterStreamWithTallComposer = getBottomMetrics(app);
+  expect(afterStreamWithTallComposer.gapPx!).toBeLessThanOrEqual(4);
+  expect(afterStreamWithTallComposer.jumpBtnVisible).toBe(false);
+
+  console.log(JSON.stringify({ sendLayouts, finalGapPx: afterStreamWithTallComposer.gapPx }));
+});
+
+test("Three-symptom regression E2E: send reaches true bottom, replies never jump mid-list, and Jump-to-Bottom converges after history expansion", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    clock: {},
+    host: { handlers: { "anna.rpc": () => ({ ok: true }) } },
+  });
+
+  const baseTs = Date.now() - 800_000;
+  for (let i = 1; i <= 60; i++) {
+    await app.host.send("anna.event", {
+      seqId: 91_000 + i,
+      transient: false,
+      ts: baseTs + i * 1000,
+      type: "chat.message",
+      payload: {
+        message: {
+          id: `c185-hist-${i}`,
+          channel: "anna",
+          projectId: null,
+          senderKind: i % 2 === 0 ? "anna" : "human",
+          senderName: i % 2 === 0 ? "ANNA" : "ALEX",
+          contentMd:
+            i % 2 === 0
+              ? `### 历史回复 #${i}\n\n- 已核对原生 \`scrollToEnd\` 行为\n\n\`\`\`ts\nexport const step_${i} = ${i};\n\`\`\``
+              : `第 ${i} 条用户提问内容`,
+          createdAt: baseTs + i * 1000,
+        },
+      },
+    });
+  }
+  await app.wait(80);
+  expect(Math.abs(getBottomMetrics(app).gapPx!)).toBeLessThanOrEqual(4);
+
+  // Symptom 1 & 2: repeated send + finalized rich reply across 50-item sliding window boundary
+  for (let round = 1; round <= 3; round++) {
+    await app.type("id:chat-composer-input", `第 ${round} 轮实测发送\n第二行`);
+    await app.press("id:chat-send-btn");
+    await app.wait(60);
+    const afterSend = getBottomMetrics(app);
+    expect(Math.abs(afterSend.gapPx!)).toBeLessThanOrEqual(4);
+    expect(afterSend.jumpBtnVisible).toBe(false);
+
+    // Finalized long assistant reply arrives (pushes 50-item sliding window forward)
+    const replyId = `c185-reply-${round}`;
+    await app.host.send("anna.event", {
+      seqId: 92_000 + round,
+      transient: false,
+      ts: Date.now() + round * 1000,
+      type: "chat.message",
+      payload: {
+        message: {
+          id: replyId,
+          channel: "anna",
+          projectId: null,
+          senderKind: "anna",
+          senderName: "ANNA",
+          contentMd: [
+            `### 回复收口 #${round}`,
+            "",
+            "验证回复到达后不会随机跳到中间历史会话：",
+            "- 原生 `scrollRef.scrollToEnd({ animated: false })`",
+            "",
+            "```ts",
+            `export const replyRound_${round} = { round: ${round}, pinned: true };`,
+            "```",
+          ].join("\n"),
+          createdAt: Date.now() + round * 1000,
+        },
+      },
+    });
+    await app.wait(60);
+    const afterReply = getBottomMetrics(app);
+    expect(Math.abs(afterReply.gapPx!)).toBeLessThanOrEqual(4);
+    expect(afterReply.jumpBtnVisible).toBe(false);
+    const replyRow = app.layout(`id:chat-msg-row-${replyId}`);
+    expect(replyRow).not.toBeNull();
+    expect(replyRow!.y + replyRow!.height).toBeLessThanOrEqual(
+      afterReply.scrollBox!.y + afterReply.scrollBox!.height + 4,
+    );
+  }
+
+  // Symptom 3: expand history upward past 50 items, scroll deep up so bottom rows virtualize, then press Jump-to-Bottom
+  for (let s = 0; s < 15; s++) {
+    try {
+      await app.scroll("id:chat-message-scroll", -1200);
+      await app.wait(20);
+    } catch {
+      break;
+    }
+  }
+  await app.wait(60);
+  expect(app.layout("id:chat-scroll-bottom-btn")).not.toBeNull();
+  await app.press("id:chat-scroll-bottom-btn");
+  await app.wait(80);
+  const afterJumpBottom = getBottomMetrics(app);
+  expect(Math.abs(afterJumpBottom.gapPx!)).toBeLessThanOrEqual(4);
+  expect(afterJumpBottom.jumpBtnVisible).toBe(false);
+  const lastReplyBox = app.layout("id:chat-msg-row-c185-reply-3");
+  expect(lastReplyBox).not.toBeNull();
+  expect(lastReplyBox!.width).toBeGreaterThan(200);
+  expect(lastReplyBox!.y + lastReplyBox!.height).toBeLessThanOrEqual(
+    afterJumpBottom.scrollBox!.y + afterJumpBottom.scrollBox!.height + 4,
+  );
+}, 60_000);

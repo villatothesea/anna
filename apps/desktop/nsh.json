@@ -1,0 +1,161 @@
+{
+  "name": "ANNA",
+  "id": "io.anna.desktop",
+  "version": "0.1.0",
+  "build": 1,
+  "icon": "src/assets/anna-icon.png",
+  "appearance": "dark",
+  "singleInstance": true,
+  "fileTypes": [
+    {
+      "name": "ANNA Plugin Package",
+      "extensions": [
+        "annaplugin"
+      ]
+    }
+  ],
+  "locales": [
+    "zh-CN",
+    "en-US"
+  ],
+  "features": [
+    "websocket",
+    "media"
+  ],
+  "capabilities": {
+    "application": true,
+    "host": [
+      "anna.rpc",
+      "anna.math.typeset"
+    ],
+    "homeDir": true,
+    "clipboard": true,
+    "picker": true,
+    "audio": true,
+    "openUrl": true,
+    "windows": true,
+    "network": {
+      "hosts": [
+        "127.0.0.1",
+        "localhost"
+      ]
+    },
+    "fs": {
+      "read": [
+        "${homeDir}",
+        "${dataDir}",
+        "/"
+      ],
+      "write": [
+        "${dataDir}/plugins",
+        "${homeDir}/.anna/plugins"
+      ]
+    },
+    "process": {
+      "execute": [
+        "bun",
+        "bun.exe"
+      ],
+      "env": [
+        "ANNA_HOME",
+        "ANNA_DEV_MODE",
+        "ANNA_SHOWCASE",
+        "ANNA_PORT",
+        "ANNA_APP_DIR",
+        "ANNA_DAEMON_JS",
+        "ANNA_BUILD_META",
+        "ANNA_REPO_ROOT",
+        "ANNA_INSTALL_PLUGIN_PATH",
+        "BUN_JSC_useConcurrentGC",
+        "BUN_JSC_numberOfGCMarkers",
+        "BUN_JSC_useConcurrentJIT",
+        "BUN_JSC_useFTLJIT",
+        "MIMALLOC_PURGE_DELAY",
+        "MIMALLOC_PURGE_DECOMMITS",
+        "MIMALLOC_ARENA_EAGER_COMMIT",
+        "USERPROFILE",
+        "HOME"
+      ]
+    }
+  },
+  "window": {
+    "titleBar": {
+      "style": "hidden",
+      "height": 44
+    },
+    "defaultSize": {
+      "width": 1440,
+      "height": 900
+    },
+    "minSize": {
+      "width": 960,
+      "height": 600
+    },
+    "restoreBounds": true
+  },
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "0px",
+        "font-sans": "Helix Mono, Microsoft YaHei UI, PingFang SC, Noto Sans SC, Microsoft YaHei, Segoe UI, system-ui, sans-serif",
+        "font-mono": "Helix Mono, Cascadia Mono, Consolas, Microsoft YaHei UI, PingFang SC, Noto Sans SC, monospace"
+      },
+      "dark": {
+        "background": "#16231F",
+        "foreground": "#F2F5F4",
+        "card": "#1B2321",
+        "card-foreground": "#F2F5F4",
+        "popover": "#1B2321",
+        "popover-foreground": "#F2F5F4",
+        "primary": "#D9AE3E",
+        "primary-foreground": "#111816",
+        "secondary": "#16231F",
+        "secondary-foreground": "#DCE3E0",
+        "muted": "#101715",
+        "muted-foreground": "#94A29E",
+        "accent": "#23302B",
+        "accent-foreground": "#F2F5F4",
+        "destructive": "#DF6D75",
+        "border": "#26332E",
+        "input": "#0D1311",
+        "ring": "#D9AE3E",
+        "sidebar": "#16231F",
+        "sidebar-foreground": "#F5F8F7",
+        "sidebar-primary": "#D9AE3E",
+        "sidebar-primary-foreground": "#111816",
+        "sidebar-accent": "#24342F",
+        "sidebar-accent-foreground": "#F5F8F7",
+        "sidebar-border": "#26332E",
+        "sidebar-ring": "#D9AE3E"
+      },
+      "light": {
+        "background": "#E3EAE7",
+        "foreground": "#17191C",
+        "card": "#FFFFFF",
+        "card-foreground": "#17191C",
+        "popover": "#FFFFFF",
+        "popover-foreground": "#17191C",
+        "primary": "#C89B2B",
+        "primary-foreground": "#111816",
+        "secondary": "#3B564D",
+        "secondary-foreground": "#F5F8F7",
+        "muted": "#D8E1DD",
+        "muted-foreground": "#5D636D",
+        "accent": "#D8E1DD",
+        "accent-foreground": "#17191C",
+        "destructive": "#C24A54",
+        "border": "#C5D0CB",
+        "input": "#FFFFFF",
+        "ring": "#C89B2B",
+        "sidebar": "#3B564D",
+        "sidebar-foreground": "#F5F8F7",
+        "sidebar-primary": "#C89B2B",
+        "sidebar-primary-foreground": "#111816",
+        "sidebar-accent": "#4A695F",
+        "sidebar-accent-foreground": "#F5F8F7",
+        "sidebar-border": "#4A695F",
+        "sidebar-ring": "#C89B2B"
+      }
+    }
+  }
+}

@@ -1,0 +1,1004 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { z } from "zod";
+import {
+  AnnaRpcError,
+  formatVisualReviewSummaryMd,
+  JSON_RPC_ERRORS,
+  normalizeVisualPins,
+  VISUAL_REVIEW_LIMITS,
+  VisualPinCommentSchema,
+  type RpcPrincipal,
+  type VisualPinCommentDTO,
+  type VisualPinCommentInput,
+  type VisualReviewSessionDTO,
+  type VisualReviewSubmissionDTO,
+  type VisualReviewTargetKind,
+} from "@anna/shared";
+import type { EventJournal } from "../db/event-journal.ts";
+import { parseConversationKey } from "../orchestrator/chat-queue.ts";
+import { uuidv7 } from "../utils/id.ts";
+import {
+  launchVisualReviewBrowserApp,
+  type VisualReviewBrowserLauncher,
+} from "./visual-review-browser.ts";
+import {
+  buildVisualReviewOverlayScript,
+  injectVisualReviewOverlayIntoHtml,
+  VISUAL_REVIEW_API_PINS_PATH,
+  VISUAL_REVIEW_API_STATE_PATH,
+  VISUAL_REVIEW_API_SUBMIT_PATH,
+  VISUAL_REVIEW_OVERLAY_SCRIPT_PATH,
+  VISUAL_REVIEW_ROUTE_PREFIX,
+  VISUAL_REVIEW_TOKEN_HEADER,
+} from "./visual-review-overlay.ts";
+
+export const ANNA_VISUAL_REVIEW_HOP_HEADER = "x-anna-vr-hop";
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+]);
+
+const SUBDOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".xhtml": "application/xhtml+xml; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".cjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".wasm": "application/wasm",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+};
+
+const OverlayPinsUpdateSchema = z.object({
+  pins: z.array(VisualPinCommentSchema).max(VISUAL_REVIEW_LIMITS.maxPinsPerSubmission),
+});
+
+const OverlaySubmitBodySchema = z.object({
+  pins: z
+    .array(VisualPinCommentSchema)
+    .min(1)
+    .max(VISUAL_REVIEW_LIMITS.maxPinsPerSubmission)
+    .optional(),
+  note: z.string().max(VISUAL_REVIEW_LIMITS.maxNoteChars).optional(),
+  pageUrl: z.string().trim().max(VISUAL_REVIEW_LIMITS.maxPageUrlChars).optional(),
+  autoSend: z.boolean().optional(),
+  deliveryMode: z.enum(["queue", "steer"]).optional(),
+});
+
+export interface VisualReviewDispatchInput {
+  conversationKey: string;
+  text: string;
+  deliveryMode?: "queue" | "steer";
+  principal?: RpcPrincipal;
+}
+
+export interface VisualReviewDispatchResult {
+  messageId: string | null;
+  turnId: string | null;
+  queued: boolean;
+}
+
+export interface VisualReviewServiceOptions {
+  browserLauncher?: VisualReviewBrowserLauncher;
+  getGatewayPort?: () => number;
+}
+
+export interface VisualReviewServiceDeps extends VisualReviewServiceOptions {
+  journal: EventJournal;
+  dispatchToConversation?: (input: VisualReviewDispatchInput) => Promise<VisualReviewDispatchResult>;
+  resolveSubAgentProjectId?: (subAgentId: string) => string | null;
+}
+
+interface VisualReviewSessionRecord {
+  id: string;
+  sessionToken: string;
+  conversationKey: string;
+  projectId: string | null;
+  subAgentId: string | null;
+  title: string;
+  targetKind: VisualReviewTargetKind;
+  targetUrl: string | null;
+  targetOrigin: string | null;
+  targetDir: string | null;
+  realTargetDir: string | null;
+  proxyUrl: string;
+  proxyPort: number;
+  status: "active" | "closed";
+  autoSendToConversation: boolean;
+  browserAppLaunched: boolean;
+  browserCommand: string | null;
+  pins: VisualPinCommentDTO[];
+  lastSubmission: VisualReviewSubmissionDTO | null;
+  createdAt: number;
+  updatedAt: number;
+  server: ReturnType<typeof Bun.serve> | null;
+}
+
+/**
+ * Validates that a target URL for Visual Review points strictly to loopback (`localhost`,
+ * `127.0.0.1`, `::1`, or `*.localhost`) over `http:`/`https:`, preventing SSRF.
+ */
+export function validateVisualReviewTargetUrl(rawUrl: string, gatewayPort = 0): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new AnnaRpcError(
+      "INVALID_PARAMS",
+      `Invalid targetUrl '${rawUrl}'`,
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new AnnaRpcError(
+      "INVALID_PARAMS",
+      `Unsupported targetUrl protocol '${parsed.protocol}' (only http/https allowed)`,
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new AnnaRpcError(
+      "INVALID_PARAMS",
+      "targetUrl must not embed credentials",
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+    );
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const isLoopbackHost =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    (host.endsWith(".localhost") &&
+      host.slice(0, -".localhost".length).split(".").every((l) => SUBDOMAIN_LABEL_RE.test(l)));
+
+  if (!isLoopbackHost) {
+    throw new AnnaRpcError(
+      "INVALID_PARAMS",
+      `Blocked non-loopback targetUrl host '${parsed.hostname}' (SSRF guard: only localhost / 127.0.0.1 / ::1 allowed)`,
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+    );
+  }
+
+  const effectivePort = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+  if (gatewayPort > 0 && effectivePort === gatewayPort && (host === "localhost" || host === "127.0.0.1" || host === "::1")) {
+    throw new AnnaRpcError(
+      "INVALID_PARAMS",
+      `targetUrl port (${effectivePort}) cannot target annad's own listening port`,
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+    );
+  }
+
+  return parsed;
+}
+
+/**
+ * Validates that a local static directory exists and returns its canonical realpath.
+ */
+export function validateVisualReviewTargetDir(rawDir: string): { resolvedDir: string; realDir: string } {
+  const trimmed = rawDir.trim();
+  if (!trimmed || trimmed.includes("\0")) {
+    throw new AnnaRpcError("INVALID_PARAMS", "Invalid targetDir", JSON_RPC_ERRORS.INVALID_PARAMS);
+  }
+  const resolvedDir = resolve(trimmed);
+  if (!existsSync(resolvedDir)) {
+    throw new AnnaRpcError(
+      "NOT_FOUND",
+      `targetDir does not exist: ${resolvedDir}`,
+      JSON_RPC_ERRORS.NOT_FOUND,
+    );
+  }
+  let stat: ReturnType<typeof statSync>;
+  try {
+    stat = statSync(resolvedDir);
+  } catch {
+    throw new AnnaRpcError(
+      "INVALID_PARAMS",
+      `Cannot inspect targetDir: ${resolvedDir}`,
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+    );
+  }
+  if (!stat.isDirectory()) {
+    throw new AnnaRpcError(
+      "INVALID_PARAMS",
+      `targetDir is not a directory: ${resolvedDir}`,
+      JSON_RPC_ERRORS.INVALID_PARAMS,
+    );
+  }
+  return {
+    resolvedDir,
+    realDir: realpathSync(resolvedDir),
+  };
+}
+
+function isPathInsideRoot(realRoot: string, candidate: string): boolean {
+  const rel = relative(realRoot, candidate);
+  if (rel === "") return true;
+  if (rel === ".." || rel.startsWith("..\\") || rel.startsWith("../")) return false;
+  if (isAbsolute(rel)) return false;
+  return true;
+}
+
+export type StaticFileResolveResult =
+  | { ok: true; filePath: string; mimeType: string }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Resolves a request pathname within `realRoot`, blocking traversal (`..`, encoded `%2e%2e`,
+ * backslashes, null bytes) and symlink escapes outside `realRoot`.
+ */
+export function resolveSafeStaticFile(
+  realRoot: string,
+  rawPathname: string,
+  acceptHeader = "",
+): StaticFileResolveResult {
+  // 1. Block raw traversal / backslash / null-byte encodings before decoding
+  if (
+    rawPathname.includes("\0") ||
+    rawPathname.includes("\\") ||
+    /%00/i.test(rawPathname) ||
+    /%5c/i.test(rawPathname) ||
+    /%2e%2e/i.test(rawPathname) ||
+    /(?:^|\/)\.\.(?:\/|$)/.test(rawPathname)
+  ) {
+    return { ok: false, status: 403, error: "Forbidden: path traversal blocked" };
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPathname);
+  } catch {
+    return { ok: false, status: 400, error: "Bad Request: malformed URI path" };
+  }
+
+  if (
+    decoded.includes("\0") ||
+    decoded.includes("\\") ||
+    decoded.split("/").some((seg) => seg === "..")
+  ) {
+    return { ok: false, status: 403, error: "Forbidden: path traversal blocked" };
+  }
+
+  const relClean = decoded.replace(/^\/+/, "");
+  const candidate = resolve(realRoot, relClean);
+  if (!isPathInsideRoot(realRoot, candidate)) {
+    return { ok: false, status: 403, error: "Forbidden: path escapes target directory" };
+  }
+
+  const tryFile = (pathToCheck: string): StaticFileResolveResult | null => {
+    if (!existsSync(pathToCheck)) return null;
+    let realPath: string;
+    try {
+      realPath = realpathSync(pathToCheck);
+    } catch {
+      return null;
+    }
+    if (!isPathInsideRoot(realRoot, realPath)) {
+      return { ok: false, status: 403, error: "Forbidden: symlink escapes target directory" };
+    }
+    let st: ReturnType<typeof statSync>;
+    try {
+      st = statSync(realPath);
+    } catch {
+      return null;
+    }
+    if (!st.isFile()) return null;
+    const ext = extname(realPath).toLowerCase();
+    return {
+      ok: true,
+      filePath: realPath,
+      mimeType: MIME_BY_EXT[ext] ?? "application/octet-stream",
+    };
+  };
+
+  if (existsSync(candidate)) {
+    let realCand: string;
+    try {
+      realCand = realpathSync(candidate);
+    } catch {
+      return { ok: false, status: 404, error: "Not Found" };
+    }
+    if (!isPathInsideRoot(realRoot, realCand)) {
+      return { ok: false, status: 403, error: "Forbidden: symlink escapes target directory" };
+    }
+    const st = statSync(realCand);
+    if (st.isFile()) {
+      const ext = extname(realCand).toLowerCase();
+      return {
+        ok: true,
+        filePath: realCand,
+        mimeType: MIME_BY_EXT[ext] ?? "application/octet-stream",
+      };
+    }
+    if (st.isDirectory()) {
+      const dirIndex = tryFile(join(realCand, "index.html"));
+      if (dirIndex) return dirIndex;
+      return { ok: false, status: 404, error: "Not Found" };
+    }
+  }
+
+  // SPA fallback: only for extensionless routes when caller accepts HTML
+  const hasExt = extname(decoded).length > 0;
+  const acceptsHtml = !acceptHeader || acceptHeader.includes("text/html") || acceptHeader.includes("*/*");
+  if (!hasExt && acceptsHtml) {
+    const rootIndex = tryFile(join(realRoot, "index.html"));
+    if (rootIndex) return rootIndex;
+  }
+
+  return { ok: false, status: 404, error: "Not Found" };
+}
+
+function isHtmlContentType(contentType: string | null | undefined): boolean {
+  if (!contentType) return false;
+  const lower = contentType.toLowerCase();
+  return lower.includes("text/html") || lower.includes("application/xhtml+xml");
+}
+
+function tokenEquals(actual: string | null | undefined, expected: string): boolean {
+  if (!actual) return false;
+  const a = Buffer.from(actual, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function isLoopbackIp(ip: string | null | undefined): boolean {
+  if (!ip) return true;
+  const norm = ip.trim().toLowerCase();
+  return norm === "127.0.0.1" || norm === "::1" || norm === "::ffff:127.0.0.1" || norm === "localhost";
+}
+
+export class VisualReviewService {
+  private readonly deps: VisualReviewServiceDeps;
+  private readonly sessions = new Map<string, VisualReviewSessionRecord>();
+  private readonly browserLauncher: VisualReviewBrowserLauncher;
+
+  constructor(deps: VisualReviewServiceDeps) {
+    this.deps = deps;
+    this.browserLauncher = deps.browserLauncher ?? launchVisualReviewBrowserApp;
+  }
+
+  private toDto(rec: VisualReviewSessionRecord): VisualReviewSessionDTO {
+    return {
+      id: rec.id,
+      conversationKey: rec.conversationKey,
+      projectId: rec.projectId,
+      subAgentId: rec.subAgentId,
+      title: rec.title,
+      targetKind: rec.targetKind,
+      targetUrl: rec.targetUrl,
+      targetDir: rec.targetDir,
+      proxyUrl: rec.proxyUrl,
+      proxyPort: rec.proxyPort,
+      status: rec.status,
+      autoSendToConversation: rec.autoSendToConversation,
+      browserAppLaunched: rec.browserAppLaunched,
+      browserCommand: rec.browserCommand,
+      pinCount: rec.pins.length,
+      pins: rec.pins.map((p) => ({ ...p, viewport: { ...p.viewport }, ...(p.rect ? { rect: { ...p.rect } } : {}) })),
+      lastSubmission: rec.lastSubmission
+        ? {
+            ...rec.lastSubmission,
+            pins: rec.lastSubmission.pins.map((p) => ({
+              ...p,
+              viewport: { ...p.viewport },
+              ...(p.rect ? { rect: { ...p.rect } } : {}),
+            })),
+          }
+        : null,
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+    };
+  }
+
+  private emitSessionUpdated(rec: VisualReviewSessionRecord): VisualReviewSessionDTO {
+    const dto = this.toDto(rec);
+    this.deps.journal.emitTransient({
+      type: "visualReview.sessionUpdated",
+      ...(rec.projectId ? { projectId: rec.projectId } : {}),
+      ...(rec.subAgentId ? { subAgentId: rec.subAgentId } : {}),
+      payload: { session: dto },
+    });
+    return dto;
+  }
+
+  private countActiveSessions(): number {
+    let count = 0;
+    for (const s of this.sessions.values()) {
+      if (s.status === "active") count += 1;
+    }
+    return count;
+  }
+
+  private trimClosedSessions(): void {
+    const closed = Array.from(this.sessions.values())
+      .filter((s) => s.status === "closed")
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+    while (closed.length > VISUAL_REVIEW_LIMITS.maxRetainedClosedSessions) {
+      const oldest = closed.shift();
+      if (oldest) this.sessions.delete(oldest.id);
+    }
+  }
+
+  public open(input: {
+    targetUrl?: string;
+    targetDir?: string;
+    conversationKey?: string;
+    projectId?: string;
+    subAgentId?: string;
+    title?: string;
+    openBrowserApp?: boolean;
+    autoSendToConversation?: boolean;
+  }): { session: VisualReviewSessionDTO } {
+    if (this.countActiveSessions() >= VISUAL_REVIEW_LIMITS.maxActiveSessions) {
+      throw new AnnaRpcError(
+        "CONFLICT",
+        `Maximum active visual review sessions (${VISUAL_REVIEW_LIMITS.maxActiveSessions}) reached; close an existing session first`,
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+
+    const conversationKey = (input.conversationKey ?? "anna:global").trim() || "anna:global";
+    const parsedKey = parseConversationKey(conversationKey);
+    let projectId = input.projectId?.trim() || null;
+    let subAgentId = input.subAgentId?.trim() || null;
+    if (parsedKey) {
+      if (parsedKey.channel === "project" && !projectId) {
+        projectId = parsedKey.id;
+      } else if (parsedKey.channel === "sub_agent") {
+        if (!subAgentId) subAgentId = parsedKey.id;
+        if (!projectId && subAgentId && this.deps.resolveSubAgentProjectId) {
+          projectId = this.deps.resolveSubAgentProjectId(subAgentId);
+        }
+      }
+    }
+
+    let targetKind: VisualReviewTargetKind;
+    let targetUrl: string | null = null;
+    let targetOrigin: string | null = null;
+    let targetDir: string | null = null;
+    let realTargetDir: string | null = null;
+    let defaultTitle: string;
+
+    if (input.targetUrl) {
+      const gwPort = this.deps.getGatewayPort?.() ?? 0;
+      const parsedUrl = validateVisualReviewTargetUrl(input.targetUrl, gwPort);
+      targetKind = "url";
+      targetUrl = parsedUrl.toString();
+      targetOrigin = parsedUrl.origin;
+      defaultTitle = `预览 ${parsedUrl.host}`;
+    } else if (input.targetDir) {
+      const dirInfo = validateVisualReviewTargetDir(input.targetDir);
+      targetKind = "dir";
+      targetDir = dirInfo.resolvedDir;
+      realTargetDir = dirInfo.realDir;
+      defaultTitle = `预览 ${basename(dirInfo.resolvedDir) || dirInfo.resolvedDir}`;
+    } else {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        "Either targetUrl or targetDir must be provided",
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+
+    const now = Date.now();
+    const id = uuidv7("vrev");
+    const sessionToken = randomBytes(24).toString("hex");
+    const title = (input.title?.trim() || defaultTitle).slice(0, VISUAL_REVIEW_LIMITS.maxTitleChars);
+    const autoSendToConversation = Boolean(input.autoSendToConversation);
+
+    const rec: VisualReviewSessionRecord = {
+      id,
+      sessionToken,
+      conversationKey,
+      projectId,
+      subAgentId,
+      title,
+      targetKind,
+      targetUrl,
+      targetOrigin,
+      targetDir,
+      realTargetDir,
+      proxyUrl: "",
+      proxyPort: 0,
+      status: "active",
+      autoSendToConversation,
+      browserAppLaunched: false,
+      browserCommand: null,
+      pins: [],
+      lastSubmission: null,
+      createdAt: now,
+      updatedAt: now,
+      server: null,
+    };
+
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req, srv) => this.handleProxyRequest(rec, req, srv),
+    });
+
+    const proxyPort = server.port ?? 0;
+    const initialPath =
+      targetKind === "url" && targetUrl
+        ? (() => {
+            const u = new URL(targetUrl);
+            return `${u.pathname}${u.search}${u.hash}`;
+          })()
+        : "/";
+    rec.server = server;
+    rec.proxyPort = proxyPort;
+    rec.proxyUrl = `http://127.0.0.1:${proxyPort}${initialPath.startsWith("/") ? initialPath : `/${initialPath}`}`;
+
+    if (input.openBrowserApp !== false) {
+      const launched = this.browserLauncher(rec.proxyUrl);
+      rec.browserAppLaunched = launched.launched;
+      rec.browserCommand = launched.command;
+    }
+
+    this.sessions.set(id, rec);
+    const dto = this.emitSessionUpdated(rec);
+    return { session: dto };
+  }
+
+  public list(filter?: { conversationKey?: string; includeClosed?: boolean }): {
+    sessions: VisualReviewSessionDTO[];
+  } {
+    const includeClosed = Boolean(filter?.includeClosed);
+    const convKey = filter?.conversationKey?.trim();
+    const out: VisualReviewSessionDTO[] = [];
+    for (const rec of this.sessions.values()) {
+      if (!includeClosed && rec.status !== "active") continue;
+      if (convKey && rec.conversationKey !== convKey) continue;
+      out.push(this.toDto(rec));
+    }
+    out.sort((a, b) => b.updatedAt - a.updatedAt);
+    return { sessions: out };
+  }
+
+  public async submit(
+    input: {
+      sessionId: string;
+      pins?: readonly VisualPinCommentInput[];
+      note?: string;
+      pageUrl?: string;
+      autoSend?: boolean;
+      deliveryMode?: "queue" | "steer";
+    },
+    principal?: RpcPrincipal,
+  ): Promise<{ session: VisualReviewSessionDTO; submission: VisualReviewSubmissionDTO }> {
+    const rec = this.sessions.get(input.sessionId);
+    if (!rec) {
+      throw new AnnaRpcError(
+        "NOT_FOUND",
+        `Visual review session not found: ${input.sessionId}`,
+        JSON_RPC_ERRORS.NOT_FOUND,
+      );
+    }
+    if (rec.status !== "active") {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        `Visual review session '${input.sessionId}' is already closed`,
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+
+    const rawPins = input.pins && input.pins.length > 0 ? input.pins : rec.pins;
+    if (!rawPins || rawPins.length === 0) {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        "At least one visual pin comment is required to submit",
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+
+    const now = Date.now();
+    const pins = normalizeVisualPins(rawPins, now);
+    const pageUrl = input.pageUrl?.trim() || pins[0]?.pageUrl || null;
+    const note = input.note?.trim() || null;
+    const targetLabel =
+      rec.targetKind === "url" ? (rec.targetUrl ?? rec.proxyUrl) : (rec.targetDir ?? "");
+    const summaryMd = formatVisualReviewSummaryMd({
+      title: rec.title,
+      targetKind: rec.targetKind,
+      targetUrl: rec.targetUrl,
+      targetDir: rec.targetDir,
+      pageUrl,
+      pins,
+      note,
+    });
+
+    const shouldAutoSend = input.autoSend ?? rec.autoSendToConversation;
+    let autoSent = false;
+    let dispatchedMessageId: string | null = null;
+    let dispatchedTurnId: string | null = null;
+    let queued = false;
+
+    if (shouldAutoSend && this.deps.dispatchToConversation) {
+      const dispatchRes = await this.deps.dispatchToConversation({
+        conversationKey: rec.conversationKey,
+        text: summaryMd,
+        deliveryMode: input.deliveryMode,
+        principal,
+      });
+      autoSent = true;
+      dispatchedMessageId = dispatchRes.messageId;
+      dispatchedTurnId = dispatchRes.turnId;
+      queued = dispatchRes.queued;
+    }
+
+    const submission: VisualReviewSubmissionDTO = {
+      submissionId: uuidv7("vrsub"),
+      sessionId: rec.id,
+      conversationKey: rec.conversationKey,
+      targetKind: rec.targetKind,
+      targetLabel,
+      targetUrl: rec.targetUrl,
+      targetDir: rec.targetDir,
+      pageUrl,
+      pins,
+      summaryMd,
+      note,
+      autoSent,
+      dispatchedMessageId,
+      dispatchedTurnId,
+      queued,
+      submittedAt: now,
+    };
+
+    rec.pins = [];
+    rec.lastSubmission = submission;
+    rec.updatedAt = now;
+
+    const sessionDto = this.toDto(rec);
+    this.deps.journal.emitTransient({
+      type: "visualReview.submitted",
+      ...(rec.projectId ? { projectId: rec.projectId } : {}),
+      ...(rec.subAgentId ? { subAgentId: rec.subAgentId } : {}),
+      payload: {
+        session: sessionDto,
+        submission,
+      },
+    });
+    this.emitSessionUpdated(rec);
+
+    return { session: sessionDto, submission };
+  }
+
+  public close(sessionId: string): { closed: boolean; sessionId: string } {
+    const rec = this.sessions.get(sessionId);
+    if (!rec) {
+      return { closed: false, sessionId };
+    }
+    const wasActive = rec.status === "active";
+    if (rec.server) {
+      try {
+        rec.server.stop(true);
+      } catch {
+        // ignore stop errors
+      }
+      rec.server = null;
+    }
+    rec.status = "closed";
+    rec.updatedAt = Date.now();
+    if (wasActive) {
+      this.emitSessionUpdated(rec);
+    }
+    this.trimClosedSessions();
+    return { closed: wasActive, sessionId };
+  }
+
+  public closeAll(): void {
+    for (const rec of this.sessions.values()) {
+      if (rec.server) {
+        try {
+          rec.server.stop(true);
+        } catch {
+          // ignore shutdown errors
+        }
+        rec.server = null;
+      }
+      if (rec.status === "active") {
+        rec.status = "closed";
+        rec.updatedAt = Date.now();
+      }
+    }
+  }
+
+  private async handleProxyRequest(
+    rec: VisualReviewSessionRecord,
+    req: Request,
+    srv: ReturnType<typeof Bun.serve>,
+  ): Promise<Response> {
+    const clientIp = srv.requestIP?.(req)?.address;
+    if (!isLoopbackIp(clientIp)) {
+      return Response.json({ error: "Forbidden: loopback only" }, { status: 403 });
+    }
+
+    const url = new URL(req.url);
+    // Extract raw pathname from req.url (preserving percent-encodings like %2e%2e before URL normalization)
+    const rawPathMatch = /^https?:\/\/[^/?#]+([^?#]*)/i.exec(req.url);
+    const rawPathname = rawPathMatch?.[1] ?? url.pathname;
+
+    // 1. Internal Visual Review Overlay & API routes
+    if (url.pathname === VISUAL_REVIEW_OVERLAY_SCRIPT_PATH && req.method === "GET") {
+      const targetLabel =
+        rec.targetKind === "url" ? (rec.targetUrl ?? rec.proxyUrl) : (rec.targetDir ?? "");
+      const script = buildVisualReviewOverlayScript({
+        sessionId: rec.id,
+        sessionToken: rec.sessionToken,
+        title: rec.title,
+        targetLabel,
+        conversationKey: rec.conversationKey,
+        autoSendToConversation: rec.autoSendToConversation,
+      });
+      return new Response(script, {
+        status: 200,
+        headers: {
+          "content-type": "application/javascript; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      });
+    }
+
+    if (url.pathname.startsWith(`${VISUAL_REVIEW_ROUTE_PREFIX}/api/`)) {
+      if (!tokenEquals(req.headers.get(VISUAL_REVIEW_TOKEN_HEADER), rec.sessionToken)) {
+        return Response.json({ error: "Forbidden: invalid visual review token" }, { status: 403 });
+      }
+      return this.handleInternalApi(rec, req, url.pathname);
+    }
+
+    // 2. Local static directory mode (e.g. apps/website or `nsh package --target web`)
+    if (rec.targetKind === "dir" && rec.realTargetDir) {
+      return this.handleStaticDirRequest(rec, req, rawPathname);
+    }
+
+    // 3. Reverse proxy mode for local Web URL
+    if (rec.targetKind === "url" && rec.targetOrigin) {
+      return this.handleReverseProxyRequest(rec, req, url);
+    }
+
+    return Response.json({ error: "Invalid visual review session configuration" }, { status: 500 });
+  }
+
+  private async handleInternalApi(
+    rec: VisualReviewSessionRecord,
+    req: Request,
+    pathname: string,
+  ): Promise<Response> {
+    if (pathname === VISUAL_REVIEW_API_STATE_PATH && req.method === "GET") {
+      return Response.json(
+        {
+          sessionId: rec.id,
+          title: rec.title,
+          conversationKey: rec.conversationKey,
+          targetKind: rec.targetKind,
+          targetLabel: rec.targetKind === "url" ? rec.targetUrl : rec.targetDir,
+          autoSendToConversation: rec.autoSendToConversation,
+          pins: rec.pins,
+        },
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
+
+    if (pathname === VISUAL_REVIEW_API_PINS_PATH && req.method === "PUT") {
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+      }
+      const parsed = OverlayPinsUpdateSchema.safeParse(body);
+      if (!parsed.success) {
+        return Response.json(
+          { error: parsed.error.issues[0]?.message ?? "Invalid pins payload" },
+          { status: 400 },
+        );
+      }
+      rec.pins = normalizeVisualPins(parsed.data.pins);
+      rec.updatedAt = Date.now();
+      this.emitSessionUpdated(rec);
+      return Response.json({ ok: true, pins: rec.pins });
+    }
+
+    if (pathname === VISUAL_REVIEW_API_SUBMIT_PATH && req.method === "POST") {
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+      }
+      const parsed = OverlaySubmitBodySchema.safeParse(body);
+      if (!parsed.success) {
+        return Response.json(
+          { error: parsed.error.issues[0]?.message ?? "Invalid submission payload" },
+          { status: 400 },
+        );
+      }
+      try {
+        const res = await this.submit({
+          sessionId: rec.id,
+          pins: parsed.data.pins,
+          note: parsed.data.note,
+          pageUrl: parsed.data.pageUrl,
+          autoSend: parsed.data.autoSend,
+          deliveryMode: parsed.data.deliveryMode,
+        });
+        return Response.json({ ok: true, session: res.session, submission: res.submission });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return Response.json({ error: msg }, { status: 400 });
+      }
+    }
+
+    return Response.json({ error: "Method or route not allowed" }, { status: 405 });
+  }
+
+  private async handleStaticDirRequest(
+    rec: VisualReviewSessionRecord,
+    req: Request,
+    rawPathname: string,
+  ): Promise<Response> {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return Response.json({ error: "Method not allowed for static directory preview" }, { status: 405 });
+    }
+    const resolved = resolveSafeStaticFile(
+      rec.realTargetDir!,
+      rawPathname,
+      req.headers.get("accept") ?? "",
+    );
+    if (!resolved.ok) {
+      return new Response(resolved.error, {
+        status: resolved.status,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+
+    const file = Bun.file(resolved.filePath);
+    if (isHtmlContentType(resolved.mimeType)) {
+      if (req.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            "content-type": resolved.mimeType,
+            "cache-control": "no-store",
+            "x-anna-visual-review": "1",
+          },
+        });
+      }
+      const html = await file.text();
+      const injected =
+        Buffer.byteLength(html, "utf8") <= VISUAL_REVIEW_LIMITS.maxHtmlInjectBytes
+          ? injectVisualReviewOverlayIntoHtml(html)
+          : html;
+      return new Response(injected, {
+        status: 200,
+        headers: {
+          "content-type": resolved.mimeType,
+          "cache-control": "no-store",
+          "x-anna-visual-review": "1",
+        },
+      });
+    }
+
+    return new Response(req.method === "HEAD" ? null : file, {
+      status: 200,
+      headers: {
+        "content-type": resolved.mimeType,
+        "cache-control": "no-cache",
+      },
+    });
+  }
+
+  private async handleReverseProxyRequest(
+    rec: VisualReviewSessionRecord,
+    req: Request,
+    incomingUrl: URL,
+  ): Promise<Response> {
+    if (req.headers.get(ANNA_VISUAL_REVIEW_HOP_HEADER)) {
+      return Response.json(
+        { error: "Visual review proxy loop detected", code: "PROXY_LOOP" },
+        { status: 508 },
+      );
+    }
+
+    const upstreamUrl = `${rec.targetOrigin}${incomingUrl.pathname}${incomingUrl.search}`;
+    const headers = new Headers();
+    req.headers.forEach((val, key) => {
+      const lower = key.toLowerCase();
+      if (!HOP_BY_HOP_HEADERS.has(lower) && lower !== "accept-encoding") {
+        headers.set(key, val);
+      }
+    });
+    headers.set("accept-encoding", "identity");
+    headers.set("x-forwarded-host", incomingUrl.host);
+    headers.set("x-forwarded-proto", "http");
+    headers.set(ANNA_VISUAL_REVIEW_HOP_HEADER, "1");
+
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    let upstreamRes: Response;
+    try {
+      upstreamRes = await fetch(upstreamUrl, {
+        method: req.method,
+        headers,
+        body: hasBody ? req.body : undefined,
+        redirect: "manual",
+      });
+    } catch (err) {
+      return Response.json(
+        {
+          error: `Upstream preview server (${rec.targetOrigin}) is not reachable`,
+          detail: err instanceof Error ? err.message : String(err),
+        },
+        { status: 502 },
+      );
+    }
+
+    const resHeaders = new Headers();
+    const proxyOrigin = `http://127.0.0.1:${rec.proxyPort}`;
+    upstreamRes.headers.forEach((val, key) => {
+      const lower = key.toLowerCase();
+      if (HOP_BY_HOP_HEADERS.has(lower) || lower === "content-encoding" || lower === "content-length") {
+        return;
+      }
+      if (lower === "location" && rec.targetOrigin && val.startsWith(rec.targetOrigin)) {
+        resHeaders.append(key, proxyOrigin + val.slice(rec.targetOrigin.length));
+        return;
+      }
+      resHeaders.append(key, val);
+    });
+
+    const contentType = upstreamRes.headers.get("content-type");
+    if (isHtmlContentType(contentType) && req.method !== "HEAD") {
+      resHeaders.delete("content-security-policy");
+      resHeaders.delete("content-security-policy-report-only");
+      resHeaders.delete("etag");
+      resHeaders.set("cache-control", "no-store");
+      resHeaders.set("x-anna-visual-review", "1");
+
+      const html = await upstreamRes.text();
+      const injected =
+        Buffer.byteLength(html, "utf8") <= VISUAL_REVIEW_LIMITS.maxHtmlInjectBytes
+          ? injectVisualReviewOverlayIntoHtml(html)
+          : html;
+      return new Response(injected, {
+        status: upstreamRes.status,
+        statusText: upstreamRes.statusText,
+        headers: resHeaders,
+      });
+    }
+
+    return new Response(req.method === "HEAD" ? null : upstreamRes.body, {
+      status: upstreamRes.status,
+      statusText: upstreamRes.statusText,
+      headers: resHeaders,
+    });
+  }
+}

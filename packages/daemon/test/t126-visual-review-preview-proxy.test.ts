@@ -1,0 +1,507 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect as netConnect } from "node:net";
+import { join } from "node:path";
+import {
+  evaluateRpcAccess,
+  formatVisualReviewSummaryMd,
+  normalizeVisualPins,
+  type AnnaServerEvent,
+} from "@anna/shared";
+import { buildBrowserAppArgs } from "../src/server/visual-review-browser.ts";
+import {
+  injectVisualReviewOverlayIntoHtml,
+  VISUAL_REVIEW_API_PINS_PATH,
+  VISUAL_REVIEW_API_STATE_PATH,
+  VISUAL_REVIEW_API_SUBMIT_PATH,
+  VISUAL_REVIEW_OVERLAY_SCRIPT_PATH,
+  VISUAL_REVIEW_SCRIPT_MARKER,
+  VISUAL_REVIEW_TOKEN_HEADER,
+} from "../src/server/visual-review-overlay.ts";
+import {
+  ANNA_VISUAL_REVIEW_HOP_HEADER,
+  resolveSafeStaticFile,
+  validateVisualReviewTargetUrl,
+} from "../src/server/visual-review-service.ts";
+import { createTempDir, createTestDaemon, TestWsClient, waitUntil } from "./helpers.ts";
+
+function extractOverlayToken(script: string): string {
+  const match = /"token"\s*:\s*"([a-f0-9]+)"/.exec(script);
+  if (!match?.[1]) {
+    throw new Error("Failed to extract session token from overlay script");
+  }
+  return match[1];
+}
+
+/** Sends a raw HTTP/1.1 GET request without WHATWG URL client normalization (like `curl --path-as-is`). */
+function rawHttpGetStatus(port: number, rawPath: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const sock = netConnect({ host: "127.0.0.1", port }, () => {
+      sock.write(`GET ${rawPath} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
+    });
+    const chunks: Buffer[] = [];
+    sock.on("data", (c) => chunks.push(typeof c === "string" ? Buffer.from(c) : c));
+    sock.on("error", reject);
+    sock.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const statusMatch = /^HTTP\/1\.\d\s+(\d+)/.exec(raw);
+      const sepIdx = raw.indexOf("\r\n\r\n");
+      resolve({
+        status: statusMatch ? Number(statusMatch[1]) : 0,
+        body: sepIdx >= 0 ? raw.slice(sepIdx + 4) : raw,
+      });
+    });
+  });
+}
+
+describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", () => {
+  test("T126.1 Static directory preview (website + nsh web wasm): HTML overlay injection, Shadow DOM script syntax, SPA fallback & traversal/symlink defense", async () => {
+    const root = createTempDir("anna-t126-static-");
+    const siteDir = join(root, "dist-web");
+    const subDir = join(siteDir, "sub");
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(root, "secret.txt"), "TOP_SECRET_OUTSIDE_ROOT", "utf8");
+    writeFileSync(
+      join(siteDir, "index.html"),
+      "<!doctype html><html><head><title>ANNA Web</title></head><body><main><h1>Hello Visual Review</h1></main></body></html>",
+      "utf8",
+    );
+    writeFileSync(join(siteDir, "app.js"), "console.log('app');", "utf8");
+    writeFileSync(join(siteDir, "runtime.wasm"), new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+    writeFileSync(join(subDir, "index.html"), "<html><body><h2>Sub Page</h2></body></html>", "utf8");
+
+    // Optional symlink escape test (skip symlink creation if OS permissions disallow it)
+    let symlinkCreated = false;
+    try {
+      symlinkSync(join(root, "secret.txt"), join(siteDir, "escape.txt"));
+      symlinkCreated = true;
+    } catch {
+      // Windows without Developer Mode may disallow file symlinks
+    }
+
+    const env = await createTestDaemon();
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+    try {
+      const opened = await client.call("visualReview.open", {
+        targetDir: siteDir,
+        conversationKey: "anna:global",
+        title: "官网预览",
+        openBrowserApp: true, // In bun test runtime, must gracefully degrade without launching GUI
+      });
+
+      const session = opened.session;
+      expect(session.status).toBe("active");
+      expect(session.targetKind).toBe("dir");
+      expect(session.proxyUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//);
+      expect(session.proxyPort).toBeGreaterThan(0);
+      expect(session.browserAppLaunched).toBe(false);
+      expect(session.pinCount).toBe(0);
+
+      // 1. HTML index gets overlay script injected exactly once before </body>
+      const htmlRes = await fetch(session.proxyUrl);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-type")).toContain("text/html");
+      expect(htmlRes.headers.get("x-anna-visual-review")).toBe("1");
+      const htmlText = await htmlRes.text();
+      expect(htmlText).toContain(VISUAL_REVIEW_OVERLAY_SCRIPT_PATH);
+      expect(htmlText).toContain(VISUAL_REVIEW_SCRIPT_MARKER);
+      expect(htmlText.indexOf(VISUAL_REVIEW_OVERLAY_SCRIPT_PATH)).toBeLessThan(htmlText.indexOf("</body>"));
+      // Idempotency helper check
+      expect(injectVisualReviewOverlayIntoHtml(htmlText)).toBe(htmlText);
+
+      // 2. Overlay JS is valid self-contained Shadow DOM script
+      const baseOrigin = `http://127.0.0.1:${session.proxyPort}`;
+      const overlayRes = await fetch(`${baseOrigin}${VISUAL_REVIEW_OVERLAY_SCRIPT_PATH}`);
+      expect(overlayRes.status).toBe(200);
+      expect(overlayRes.headers.get("content-type")).toContain("application/javascript");
+      const overlayJs = await overlayRes.text();
+      expect(() => new Function(overlayJs)).not.toThrow();
+      expect(overlayJs).toContain('attachShadow({ mode: "open" })');
+      expect(overlayJs).toContain("落针批注");
+      expect(overlayJs).toContain("汇总发给 Agent");
+      expect(overlayJs).toContain(VISUAL_REVIEW_API_SUBMIT_PATH);
+
+      // 3. Non-HTML assets (.js, .wasm) are served untouched with proper MIME types
+      const jsRes = await fetch(`${baseOrigin}/app.js`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get("content-type")).toContain("application/javascript");
+      expect(await jsRes.text()).toBe("console.log('app');");
+
+      const wasmRes = await fetch(`${baseOrigin}/runtime.wasm`);
+      expect(wasmRes.status).toBe(200);
+      expect(wasmRes.headers.get("content-type")).toBe("application/wasm");
+      const wasmBytes = new Uint8Array(await wasmRes.arrayBuffer());
+      expect(Array.from(wasmBytes.slice(0, 4))).toEqual([0x00, 0x61, 0x73, 0x6d]);
+
+      // 4. Subdirectory & SPA fallback vs missing asset 404
+      const subRes = await fetch(`${baseOrigin}/sub/`);
+      expect(subRes.status).toBe(200);
+      expect(await subRes.text()).toContain("<h2>Sub Page</h2>");
+
+      const spaRes = await fetch(`${baseOrigin}/pricing`, { headers: { accept: "text/html" } });
+      expect(spaRes.status).toBe(200);
+      expect(await spaRes.text()).toContain("Hello Visual Review");
+
+      const missingAsset = await fetch(`${baseOrigin}/missing.js`);
+      expect(missingAsset.status).toBe(404);
+
+      // 5. Path traversal & symlink defense (raw wire HTTP without URL normalization + direct unit checks)
+      const trav1 = await rawHttpGetStatus(session.proxyPort, "/../secret.txt");
+      expect([400, 403, 404]).toContain(trav1.status);
+      expect(trav1.body).not.toContain("TOP_SECRET");
+      const trav2 = await rawHttpGetStatus(session.proxyPort, "/%2e%2e/secret.txt");
+      expect([400, 403, 404]).toContain(trav2.status);
+      expect(trav2.body).not.toContain("TOP_SECRET");
+      const trav3 = await rawHttpGetStatus(session.proxyPort, "/sub/..%5c..%5csecret.txt");
+      expect(trav3.status).toBe(403);
+      expect(trav3.body).not.toContain("TOP_SECRET");
+      const trav4 = await rawHttpGetStatus(session.proxyPort, "/%5c..%5csecret.txt");
+      expect(trav4.status).toBe(403);
+      expect(trav4.body).not.toContain("TOP_SECRET");
+
+      const directTrav = resolveSafeStaticFile(siteDir, "/../secret.txt");
+      expect(directTrav.ok).toBe(false);
+      if (!directTrav.ok) expect(directTrav.status).toBe(403);
+      const directEncodedTrav = resolveSafeStaticFile(siteDir, "/%2e%2e/secret.txt");
+      expect(directEncodedTrav.ok).toBe(false);
+      if (!directEncodedTrav.ok) expect(directEncodedTrav.status).toBe(403);
+      expect(resolveSafeStaticFile(siteDir, "/index.html\0.png").ok).toBe(false);
+      if (symlinkCreated) {
+        const symRes = await fetch(`${baseOrigin}/escape.txt`);
+        expect(symRes.status).toBe(403);
+      }
+
+      // 6. Internal API requires valid per-session token
+      const unauthState = await fetch(`${baseOrigin}${VISUAL_REVIEW_API_STATE_PATH}`);
+      expect(unauthState.status).toBe(403);
+      const wrongTokenSubmit = await fetch(`${baseOrigin}${VISUAL_REVIEW_API_SUBMIT_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", [VISUAL_REVIEW_TOKEN_HEADER]: "wrong-token" },
+        body: JSON.stringify({ pins: [] }),
+      });
+      expect(wrongTokenSubmit.status).toBe(403);
+    } finally {
+      client.close();
+      await env.cleanup();
+    }
+  });
+
+  test("T126.2 Local Web URL reverse proxy: HTML injection, CSP strip, redirect rewrite, SSRF block & proxy loop 508", async () => {
+    let upstreamPort = 0;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req): Response {
+        const url = new URL(req.url);
+        if (url.pathname === "/page") {
+          return new Response(
+            `<!doctype html><html><body><button id="cta">Buy ${url.searchParams.get("plan") ?? "pro"}</button></body></html>`,
+            {
+              status: 200,
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "content-security-policy": "default-src 'self'",
+              },
+            },
+          );
+        }
+        if (url.pathname === "/api/ping") {
+          return Response.json({ ok: true, from: "upstream" });
+        }
+        if (url.pathname === "/redirect") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: `http://127.0.0.1:${upstreamPort}/page?plan=team` },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    upstreamPort = upstream.port ?? 0;
+
+    const launchedUrls: string[] = [];
+    const env = await createTestDaemon({
+      visualReviewOptions: {
+        browserLauncher: (proxyUrl) => {
+          launchedUrls.push(proxyUrl);
+          return {
+            launched: true,
+            command: `chrome ${buildBrowserAppArgs(proxyUrl).join(" ")}`,
+          };
+        },
+      },
+    });
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+    try {
+      // SSRF guard checks
+      expect(() => validateVisualReviewTargetUrl("https://example.com/")).toThrow(/SSRF/i);
+      expect(() => validateVisualReviewTargetUrl("http://169.254.169.254/latest/meta-data")).toThrow(/SSRF/i);
+      expect(() => validateVisualReviewTargetUrl("http://192.168.1.50:3000")).toThrow(/SSRF/i);
+      expect(() => validateVisualReviewTargetUrl("file:///etc/passwd")).toThrow(/protocol/i);
+      expect(() => validateVisualReviewTargetUrl("http://user:pass@127.0.0.1:3000")).toThrow(/credentials/i);
+      expect(() => validateVisualReviewTargetUrl(`http://127.0.0.1:${env.daemon.gateway.port}`, env.daemon.gateway.port)).toThrow(/own listening port/i);
+
+      await expect(
+        client.call("visualReview.open", {
+          targetUrl: "https://evil.example.com/admin",
+          conversationKey: "anna:global",
+        }),
+      ).rejects.toThrow(/SSRF|loopback/i);
+
+      // Valid local Web URL reverse proxy + browser launcher verification
+      const opened = await client.call("visualReview.open", {
+        targetUrl: `http://127.0.0.1:${upstream.port}/page?plan=enterprise`,
+        conversationKey: "anna:global",
+        openBrowserApp: true,
+      });
+
+      const session = opened.session;
+      expect(session.targetKind).toBe("url");
+      expect(session.proxyUrl).toBe(`http://127.0.0.1:${session.proxyPort}/page?plan=enterprise`);
+      expect(session.browserAppLaunched).toBe(true);
+      expect(session.browserCommand).toContain(`--app=${session.proxyUrl}`);
+      expect(launchedUrls).toEqual([session.proxyUrl]);
+
+      // Proxied HTML injects overlay & strips blocking CSP
+      const htmlRes = await fetch(session.proxyUrl);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-security-policy")).toBeNull();
+      expect(htmlRes.headers.get("x-anna-visual-review")).toBe("1");
+      const html = await htmlRes.text();
+      expect(html).toContain("Buy enterprise");
+      expect(html).toContain(VISUAL_REVIEW_OVERLAY_SCRIPT_PATH);
+
+      // Proxied JSON API passes through untouched
+      const apiRes = await fetch(`http://127.0.0.1:${session.proxyPort}/api/ping`);
+      expect(apiRes.status).toBe(200);
+      expect(await apiRes.json()).toEqual({ ok: true, from: "upstream" });
+
+      // Redirect Location is rewritten to stay on proxy origin
+      const redirRes = await fetch(`http://127.0.0.1:${session.proxyPort}/redirect`, { redirect: "manual" });
+      expect(redirRes.status).toBe(302);
+      expect(redirRes.headers.get("location")).toBe(`http://127.0.0.1:${session.proxyPort}/page?plan=team`);
+
+      // Loop detection header returns 508
+      const loopRes = await fetch(`http://127.0.0.1:${session.proxyPort}/page`, {
+        headers: { [ANNA_VISUAL_REVIEW_HOP_HEADER]: "1" },
+      });
+      expect(loopRes.status).toBe(508);
+    } finally {
+      upstream.stop(true);
+      client.close();
+      await env.cleanup();
+    }
+  });
+
+  test("T126.3 End-to-end pin staging, overlay POST submit (Composer staging), RPC submit (autoSend), shutdown cleanup & RBAC", async () => {
+    const siteDir = createTempDir("anna-t126-submit-");
+    writeFileSync(join(siteDir, "index.html"), "<html><body><header>Header</header><button id='go'>Start</button></body></html>", "utf8");
+
+    const receivedPrompts: string[] = [];
+    const env = await createTestDaemon({
+      fixtureHandler: async (req) => {
+        receivedPrompts.push(req.prompt);
+        return { text: "已收到视觉批注并定位到样式修改点。", externalSid: "vr-sid-1", costUsd: 0, exitCode: 0, aborted: false };
+      },
+    });
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+    try {
+      const { session } = await client.call("visualReview.open", {
+        targetDir: siteDir,
+        conversationKey: "anna:global",
+        title: "首页改版走查",
+        openBrowserApp: false,
+        autoSendToConversation: false,
+      });
+
+      const baseOrigin = `http://127.0.0.1:${session.proxyPort}`;
+      const overlayJs = await (await fetch(`${baseOrigin}${VISUAL_REVIEW_OVERLAY_SCRIPT_PATH}`)).text();
+      const vrToken = extractOverlayToken(overlayJs);
+
+      const samplePins = [
+        {
+          index: 2, // intentionally out-of-order to verify deterministic re-indexing
+          x: 0.5125,
+          y: 0.42,
+          selector: "button#go",
+          tagName: "BUTTON",
+          textSnippet: "Start",
+          computedStyleSummary: "140x40px; font:14px/20px 600; bg:rgb(94, 129, 172); radius:8px",
+          comment: "主按钮圆角改为 10px，左右内边距加大到 20px",
+          viewport: { width: 1280, height: 800, devicePixelRatio: 2 },
+          rect: { x: 580, y: 316, width: 140, height: 40 },
+          pageUrl: "/",
+          screenshotDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        },
+        {
+          index: 1,
+          x: 0.15,
+          y: 0.08,
+          selector: "header",
+          tagName: "header",
+          textSnippet: "Header",
+          computedStyleSummary: "1280x56px; color:rgb(236, 239, 244)",
+          comment: "顶部导航栏高度压紧至 48px 并加底部细分割线",
+          viewport: { width: 1280, height: 800, devicePixelRatio: 2 },
+          pageUrl: "/",
+        },
+      ];
+
+      // 1. Stage pins via overlay PUT /api/pins -> emits visualReview.sessionUpdated
+      const putRes = await fetch(`${baseOrigin}${VISUAL_REVIEW_API_PINS_PATH}`, {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          [VISUAL_REVIEW_TOKEN_HEADER]: vrToken,
+        },
+        body: JSON.stringify({ pins: samplePins }),
+      });
+      expect(putRes.status).toBe(200);
+
+      await waitUntil(() =>
+        client.events.some(
+          (ev): ev is AnnaServerEvent<"visualReview.sessionUpdated"> =>
+            ev.type === "visualReview.sessionUpdated" &&
+            ev.payload.session.id === session.id &&
+            ev.payload.session.pinCount === 2,
+        ),
+      );
+
+      const listed = await client.call("visualReview.list", { conversationKey: "anna:global" });
+      expect(listed.sessions).toHaveLength(1);
+      expect(listed.sessions[0]?.pinCount).toBe(2);
+      expect(listed.sessions[0]?.pins.map((p) => p.index)).toEqual([1, 2]);
+
+      // 2. Submit via overlay POST /api/submit (autoSend = false -> Composer preview without polluting main chat queue)
+      const postRes = await fetch(`${baseOrigin}${VISUAL_REVIEW_API_SUBMIT_PATH}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [VISUAL_REVIEW_TOKEN_HEADER]: vrToken,
+        },
+        body: JSON.stringify({
+          pageUrl: "/",
+          note: "优先保证桌面 1280px 视觉节奏紧凑",
+        }),
+      });
+      expect(postRes.status).toBe(200);
+      const postJson = (await postRes.json()) as {
+        ok: boolean;
+        submission: {
+          autoSent: boolean;
+          summaryMd: string;
+          pins: Array<{ index: number; selector: string }>;
+        };
+      };
+      expect(postJson.ok).toBe(true);
+      expect(postJson.submission.autoSent).toBe(false);
+      expect(postJson.submission.pins.map((p) => p.index)).toEqual([1, 2]);
+      expect(postJson.submission.summaryMd).toContain("### 视觉批注汇总（2 条） · 首页改版走查");
+      expect(postJson.submission.summaryMd).toContain("#### #1 `<header>`");
+      expect(postJson.submission.summaryMd).toContain("顶部导航栏高度压紧至 48px 并加底部细分割线");
+      expect(postJson.submission.summaryMd).toContain("#### #2 `<button>`");
+      expect(postJson.submission.summaryMd).toContain("`button#go`");
+      expect(postJson.submission.summaryMd).toContain("主按钮圆角改为 10px，左右内边距加大到 20px");
+      expect(postJson.submission.summaryMd).toContain("附带截图");
+
+      // Verify visualReview.submitted event arrived & main chat history stayed clean
+      await waitUntil(() =>
+        client.events.some(
+          (ev): ev is AnnaServerEvent<"visualReview.submitted"> =>
+            ev.type === "visualReview.submitted" && ev.payload.session.id === session.id,
+        ),
+      );
+      const submittedEv = client.events.find(
+        (ev): ev is AnnaServerEvent<"visualReview.submitted"> =>
+          ev.type === "visualReview.submitted" && ev.payload.session.id === session.id,
+      );
+      expect(submittedEv?.payload.submission.autoSent).toBe(false);
+      const historyBeforeAutoSend = await client.call("chat.history", { channel: "anna" });
+      expect(historyBeforeAutoSend.messages).toHaveLength(0);
+
+      // 3. Submit via RPC `visualReview.submit` with `autoSend: true` -> dispatches directly to anna:global
+      const autoSentRes = await client.call("visualReview.submit", {
+        sessionId: session.id,
+        autoSend: true,
+        pins: [
+          {
+            index: 1,
+            x: 0.5,
+            y: 0.5,
+            selector: "button#go",
+            tagName: "button",
+            textSnippet: "Start",
+            computedStyleSummary: "140x40px",
+            comment: "按钮 hover 态亮度微提 8%",
+            viewport: { width: 1280, height: 800 },
+          },
+        ],
+      });
+      expect(autoSentRes.submission.autoSent).toBe(true);
+      expect(autoSentRes.submission.dispatchedMessageId).toBeTruthy();
+
+      await waitUntil(() => receivedPrompts.length >= 1, 5_000);
+      expect(receivedPrompts[0]).toContain("按钮 hover 态亮度微提 8%");
+      expect(receivedPrompts[0]).toContain("`button#go`");
+
+      const historyAfterAutoSend = await client.call("chat.history", { channel: "anna" });
+      expect(historyAfterAutoSend.messages.some((m) => m.contentMd.includes("按钮 hover 态亮度微提 8%"))).toBe(true);
+
+      // 4. Close session explicitly -> proxy port shuts down cleanly
+      const closedRes = await client.call("visualReview.close", { sessionId: session.id });
+      expect(closedRes.closed).toBe(true);
+      await expect(fetch(session.proxyUrl)).rejects.toThrow();
+
+      // Open a second session and verify daemon.stop() shuts down active proxy servers automatically
+      const second = await client.call("visualReview.open", {
+        targetDir: siteDir,
+        conversationKey: "anna:global",
+        openBrowserApp: false,
+      });
+      const secondUrl = second.session.proxyUrl;
+      expect((await fetch(secondUrl)).status).toBe(200);
+
+      // 5. Pure shared formatter & RBAC matrix checks
+      const normalized = normalizeVisualPins([
+        {
+          index: 3,
+          x: 1.5, // clamped to 1
+          y: -0.2, // clamped to 0
+          selector: "  .hero > h1  ",
+          tagName: "H1",
+          textSnippet: "Build faster",
+          computedStyleSummary: "font:32px/40px",
+          comment: "标题字重调整为 700",
+          viewport: { width: 1440, height: 900 },
+        },
+      ]);
+      expect(normalized[0]?.index).toBe(1);
+      expect(normalized[0]?.x).toBe(1);
+      expect(normalized[0]?.y).toBe(0);
+      expect(normalized[0]?.tagName).toBe("h1");
+      const formatted = formatVisualReviewSummaryMd({
+        targetKind: "url",
+        targetUrl: "http://127.0.0.1:4179",
+        pins: normalized,
+      });
+      expect(formatted).toContain("`http://127.0.0.1:4179`");
+      expect(formatted).toContain("#### #1 `<h1>`");
+
+      expect(evaluateRpcAccess("visualReview.open", { role: "local_owner", source: "local_ws" }).allowed).toBe(true);
+      expect(evaluateRpcAccess("visualReview.open", { role: "remote_admin", source: "relay" }).allowed).toBe(false);
+      expect(evaluateRpcAccess("visualReview.list", { role: "remote_viewer", source: "relay" }).allowed).toBe(true);
+      expect(evaluateRpcAccess("visualReview.submit", { role: "remote_viewer", source: "relay" }).allowed).toBe(false);
+      expect(evaluateRpcAccess("visualReview.submit", { role: "remote_operator", source: "relay" }).allowed).toBe(true);
+      expect(evaluateRpcAccess("visualReview.close", { role: "bot_worker", source: "bot" }).allowed).toBe(false);
+
+      // Shutdown daemon and verify second proxy server is cleanly torn down
+      client.close();
+      await env.cleanup();
+      await expect(fetch(secondUrl)).rejects.toThrow();
+    } catch (err) {
+      client.close();
+      await env.cleanup();
+      throw err;
+    }
+  });
+});

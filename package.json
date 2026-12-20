@@ -1,0 +1,29 @@
+{
+  "name": "anna",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first native AI orchestration workbench",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/villatothesea/anna.git"
+  },
+  "homepage": "https://github.com/villatothesea/anna",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:daemon": "bun run packages/daemon/src/index.ts",
+    "start:daemon": "bun run packages/daemon/src/index.ts",
+    "anna": "bun run packages/daemon/src/cli/anna-cli.ts",
+    "build:daemon": "bun run scripts/build-daemon.ts --outfile dist/annad.js",
+    "typecheck": "bun run --filter '@anna/shared' typecheck && bun run --filter '@anna/daemon' typecheck",
+    "test": "bun test --timeout 30000 packages/daemon/test",
+    "verify:desktop-guardrails": "bun run scripts/check-desktop-perf-guardrails.ts",
+    "verify": "bun run typecheck && bun run verify:desktop-guardrails"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.15",
+    "typescript": "^5.8.3"
+  }
+}

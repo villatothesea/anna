@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" role="img" aria-label="ANNA Bot 17 - Jumping Spider">
+  <!-- bot-17: Cute Compact Phantom Jumping Spider Silhouette -->
+  <!-- Tucked stubby rounded legs (symmetrical, friendly, zero creepy spikes) -->
+  <path d="M 6.5 9.8 L 3.8 7.8 L 3.3 10.1" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 17.5 9.8 L 20.2 7.8 L 20.7 10.1" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 6 12.8 L 3.2 12.8 L 3.6 15.2" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 18 12.8 L 20.8 12.8 L 20.4 15.2" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 7.2 15.6 L 5 17.6 L 5.8 19.3" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 16.8 15.6 L 19 17.6 L 18.2 19.3" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Plump rounded jumping-spider cephalothorax + tiny cute pedipalp base -->
+  <path d="M 12 5.4 C 7.9 5.4 5.6 8.1 5.6 11.7 C 5.6 15.2 7.8 17.8 10.4 18.1 C 10.7 18.6 11.2 18.9 12 18.9 C 12.8 18.9 13.3 18.6 13.6 18.1 C 16.2 17.8 18.4 15.2 18.4 11.7 C 18.4 8.1 16.1 5.4 12 5.4 Z" fill="#FFFFFF" />
+</svg>

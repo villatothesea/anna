@@ -1,0 +1,41 @@
+# Dependencies & runtimes
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Build output & caches
+dist/
+build/
+out/
+target/
+coverage/
+.next/
+.nsh/
+.wrangler/
+
+# Local runtime & worker worktrees
+.worktrees/
+.anna/
+.impeccable/
+
+# Databases & logs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template

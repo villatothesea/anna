@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-label="ANNA Logo">
+  <!-- ANNA Official 1:1 Icon (M1 Heavy · 2x2 Mirror Matrix: Top Λ N / Bottom И Λ) -->
+  <g fill="currentColor">
+    <!-- Top-Left Λ -->
+    <path d="M 14 58 L 29.8 14 H 42.2 L 58 58 H 44.8 L 36 33.5 L 27.2 58 Z" />
+    <!-- Top-Right N -->
+    <path d="M 70 14 H 82.8 L 101.6 40.5 V 14 H 114 V 58 H 101.2 L 82.4 31.5 V 58 H 70 Z" />
+    <!-- Bottom-Left Mirrored И -->
+    <path d="M 58 70 H 45.2 L 26.4 96.5 V 70 H 14 V 114 H 26.8 L 45.6 87.5 V 114 H 58 Z" />
+    <!-- Bottom-Right Λ -->
+    <path d="M 70 114 L 85.8 70 H 98.2 L 114 114 H 100.8 L 92 89.5 L 83.2 114 Z" />
+  </g>
+</svg>

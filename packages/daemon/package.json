@@ -1,0 +1,21 @@
+{
+  "name": "@anna/daemon",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "start": "bun --smol run src/index.ts",
+    "dev": "bun --smol run src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test test"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.14.0",
+    "@anna/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "croner": "^11.1.0",
+    "parse-diff": "^0.11.1",
+    "zod": "^3.24.2"
+  }
+}

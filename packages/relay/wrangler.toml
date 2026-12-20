@@ -1,0 +1,33 @@
+# ANNA Relay — Cloudflare Workers + SQLite Durable Objects (Free Plan Compatible)
+# One-command deploy:
+#   cd packages/relay && bunx wrangler deploy
+#
+# Optional shared relay secret (recommended for personal private relay):
+#   bunx wrangler secret put RELAY_SECRET
+
+name = "anna-relay"
+main = "src/cloudflare/worker.ts"
+compatibility_date = "2025-03-01"
+workers_dev = true
+
+# Custom Domain Route (uncomment and replace with your own Cloudflare domain):
+# routes = [
+#   { pattern = "relay.example.com", custom_domain = true }
+# ]
+
+[[durable_objects.bindings]]
+name = "RELAY_ROOM"
+class_name = "RelayRoom"
+
+[[durable_objects.bindings]]
+name = "PAIRING_REGISTRY"
+class_name = "PairingRegistry"
+
+# SQLite-backed Durable Objects (required for Cloudflare Workers Free Plan + WebSocket Hibernation)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom", "PairingRegistry"]
+
+[vars]
+# Leave empty for open relay, or set via `wrangler secret put RELAY_SECRET`
+# RELAY_SECRET = ""
