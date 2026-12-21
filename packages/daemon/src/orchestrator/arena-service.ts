@@ -1,6 +1,5 @@
 /**
- * Orca-style Multi-CLI Fan-out Arena (Best-of-N) Service.
- * Inspired by stablyai/orca (MIT).
+ * Multi-CLI Fan-out Arena (Best-of-N) Service.
  */
 import { existsSync } from "node:fs";
 import type {
@@ -262,7 +261,7 @@ export class ArenaService {
       return nextArena;
     });
 
-    // 3. Auto-discard all runner-up candidates (Orca zero-residue cleanup)
+    // 3. Auto-discard all runner-up candidates (zero-residue cleanup)
     const discardedAgentIds: string[] = [];
     if (input.autoDiscardOthers !== false) {
       const runnersUp = candidates.filter((c) => c.id !== winner.id && !c.merged);

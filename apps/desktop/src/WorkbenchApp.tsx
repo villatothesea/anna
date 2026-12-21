@@ -308,6 +308,11 @@ export function WorkbenchShell(props?: WorkbenchShellProps) {
     });
   };
 
+  const openSettingsFromTray = () => {
+    showAndFocusMainWindow();
+    store.openSettingsTab(untracked(() => store.settingsTab()));
+  };
+
   const requestFullQuitFromTray = () => {
     if (store.hasAnyRunningTask()) {
       showAndFocusMainWindow();
@@ -505,7 +510,7 @@ export function WorkbenchShell(props?: WorkbenchShellProps) {
         locale: store.locale,
         isDevMode: store.isDevMode,
         onShowMainWindow: showAndFocusMainWindow,
-        onExitUiOnly: hideMainWindowToTray,
+        onOpenSettings: openSettingsFromTray,
         onFullQuit: requestFullQuitFromTray,
       });
     }
@@ -517,7 +522,7 @@ export function WorkbenchShell(props?: WorkbenchShellProps) {
       locale: store.locale,
       isDevMode: store.isDevMode,
       onShowMainWindow: showAndFocusMainWindow,
-      onExitUiOnly: hideMainWindowToTray,
+      onOpenSettings: openSettingsFromTray,
       onFullQuit: requestFullQuitFromTray,
       tray: props.trayModule,
       enabled: true,

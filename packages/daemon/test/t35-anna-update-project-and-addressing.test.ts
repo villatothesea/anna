@@ -333,19 +333,19 @@ describe("T35.2 Tightened user addressing prompt & ANNA tool prompt", () => {
       memoryVersion: 1,
     } as unknown as ProjectRecord;
 
-    const directive = buildUserAddressingDirective("ALEX");
-    const annaPrompt = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "ALEX" });
+    const directive = buildUserAddressingDirective("Alex");
+    const annaPrompt = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "Alex" });
     const captainPrompt = buildCaptainSystemPrompt({
       project,
       globalMemory: [],
       projectMemory: [],
-      userName: "ALEX",
+      userName: "Alex",
     });
 
     for (const text of [directive, annaPrompt, captainPrompt]) {
       expect(text).toContain("默认不要在回复开头喊对方名字，直接切入正题");
-      expect(text).toContain("仅在首次打招呼或郑重提醒时，偶尔自然提及「ALEX」");
-      expect(text).toContain('By default, do NOT start replies with "ALEX" — jump straight to the point');
+      expect(text).toContain("仅在首次打招呼或郑重提醒时，偶尔自然提及「Alex」");
+      expect(text).toContain('By default, do NOT start replies with "Alex" — jump straight to the point');
       expect(text).toContain("禁止使用「老板」");
     }
 

@@ -2788,7 +2788,7 @@ function FrontmatterEntryRows(props: {
 }
 
 /**
- * Restrained YAML Frontmatter properties card (Obsidian / GitHub style):
+ * Restrained YAML Frontmatter properties card (light tinted card):
  * light tinted surface + subtle 1px border, aligned mono keys & clean wrapped values.
  * Keeps rounded corners clip-free (C-050 zero-PushLayer rule).
  */

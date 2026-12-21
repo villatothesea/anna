@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -12,6 +12,8 @@ import {
   type RpcPrincipal,
   type VisualPinCommentDTO,
   type VisualPinCommentInput,
+  type VisualReviewDiscoveredTargetDTO,
+  type VisualReviewDiscoveredTargetKind,
   type VisualReviewSessionDTO,
   type VisualReviewSubmissionDTO,
   type VisualReviewTargetKind,
@@ -110,10 +112,27 @@ export interface VisualReviewServiceOptions {
   getGatewayPort?: () => number;
 }
 
+export interface VisualReviewProjectInfo {
+  id: string;
+  name: string;
+  rootPath: string;
+}
+
+export interface VisualReviewTaskCardInfo {
+  id: string;
+  projectId: string;
+  code: string;
+  title: string;
+  subAgentId?: string | null;
+}
+
 export interface VisualReviewServiceDeps extends VisualReviewServiceOptions {
   journal: EventJournal;
   dispatchToConversation?: (input: VisualReviewDispatchInput) => Promise<VisualReviewDispatchResult>;
   resolveSubAgentProjectId?: (subAgentId: string) => string | null;
+  resolveProject?: (projectIdOrRef: string) => VisualReviewProjectInfo | null;
+  resolveTaskCard?: (taskCardIdOrCode: string, projectId?: string | null) => VisualReviewTaskCardInfo | null;
+  resolveActiveTaskCardBySubAgent?: (subAgentId: string) => VisualReviewTaskCardInfo | null;
 }
 
 interface VisualReviewSessionRecord {
@@ -121,13 +140,18 @@ interface VisualReviewSessionRecord {
   sessionToken: string;
   conversationKey: string;
   projectId: string | null;
+  projectName: string | null;
   subAgentId: string | null;
+  taskCardId: string | null;
+  taskCardCode: string | null;
+  taskCardTitle: string | null;
   title: string;
   targetKind: VisualReviewTargetKind;
   targetUrl: string | null;
   targetOrigin: string | null;
   targetDir: string | null;
   realTargetDir: string | null;
+  normalizedTarget: string;
   proxyUrl: string;
   proxyPort: number;
   status: "active" | "closed";
@@ -238,12 +262,244 @@ export function validateVisualReviewTargetDir(rawDir: string): { resolvedDir: st
   };
 }
 
-function isPathInsideRoot(realRoot: string, candidate: string): boolean {
+export function isPathInsideRoot(realRoot: string, candidate: string): boolean {
   const rel = relative(realRoot, candidate);
   if (rel === "") return true;
   if (rel === ".." || rel.startsWith("..\\") || rel.startsWith("../")) return false;
   if (isAbsolute(rel)) return false;
   return true;
+}
+
+const DISCOVER_IGNORED_DIRS = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  ".worktrees",
+  ".anna",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+  ".parcel-cache",
+  ".vite",
+  ".idea",
+  ".vscode",
+  "node_modules",
+  "target",
+  "vendor",
+  "__pycache__",
+  ".venv",
+  "venv",
+  "coverage",
+  "test",
+  "tests",
+  "__tests__",
+  "fixtures",
+  "tmp",
+  "temp",
+  "logs",
+]);
+
+const DISCOVER_PRIORITY_CHILD_DIRS = new Set([
+  "apps",
+  "dist",
+  "website",
+  "web",
+  "build",
+  "out",
+  "public",
+  "packages",
+]);
+
+const DISCOVER_DIST_SEGMENTS = new Set(["dist", "build", "out", "www", "bundle", "web"]);
+
+function canonicalFsKey(p: string): string {
+  return process.platform === "win32" ? p.toLowerCase() : p;
+}
+
+function classifyDiscoveredTarget(
+  relativePath: string,
+  entries: readonly Dirent[],
+): VisualReviewDiscoveredTargetKind {
+  const hasWasm = entries.some((e) => e.isFile() && /\.wasm$/i.test(e.name));
+  const lowerRel = relativePath.toLowerCase();
+  if (hasWasm || (lowerRel.includes("nsh") && lowerRel.includes("web"))) {
+    return "nsh_web";
+  }
+  const segments = lowerRel.split("/").filter(Boolean);
+  if (segments.some((seg) => DISCOVER_DIST_SEGMENTS.has(seg))) {
+    return "dist";
+  }
+  return "static";
+}
+
+function scoreDiscoveredTarget(relativePath: string, kind: VisualReviewDiscoveredTargetKind): number {
+  const lower = relativePath.toLowerCase();
+  if (kind === "nsh_web") return 0;
+  if (lower === "apps/website" || lower === "website") return 1;
+  if (
+    lower === "dist" ||
+    lower.startsWith("dist/") ||
+    /^apps\/[^/]+\/dist(?:\/|$)/.test(lower) ||
+    lower === "build" ||
+    lower === "out"
+  ) {
+    return 2;
+  }
+  if (lower.startsWith("apps/") || lower === "public" || lower === ".") return 3;
+  return 4;
+}
+
+export interface DiscoverVisualReviewTargetsOptions {
+  projectName?: string | null;
+  maxDepth?: number;
+  maxResults?: number;
+  maxVisitedDirs?: number;
+}
+
+/**
+ * Bounded BFS discovery of static / `nsh --target web` directories containing `index.html`
+ * inside `rootPath`. Enforces depth/dir/result caps and blocks symlink escapes & cycles.
+ */
+export function discoverVisualReviewTargets(
+  rootPath: string,
+  options?: DiscoverVisualReviewTargetsOptions,
+): VisualReviewDiscoveredTargetDTO[] {
+  const trimmed = rootPath.trim();
+  if (!trimmed || trimmed.includes("\0") || !existsSync(trimmed)) {
+    return [];
+  }
+
+  let realRoot: string;
+  try {
+    const rootStat = statSync(trimmed);
+    if (!rootStat.isDirectory()) return [];
+    realRoot = realpathSync(trimmed);
+  } catch {
+    return [];
+  }
+
+  const maxDepth = Math.max(0, options?.maxDepth ?? VISUAL_REVIEW_LIMITS.maxDiscoverDepth);
+  const maxResults = Math.max(1, options?.maxResults ?? VISUAL_REVIEW_LIMITS.maxDiscoverResults);
+  const maxVisitedDirs = Math.max(
+    1,
+    options?.maxVisitedDirs ?? VISUAL_REVIEW_LIMITS.maxDiscoverVisitedDirs,
+  );
+  const projectName = options?.projectName?.trim() || null;
+
+  const visitedRealDirs = new Set<string>([canonicalFsKey(realRoot)]);
+  const foundRealDirs = new Set<string>();
+  const candidates: Array<{ dto: VisualReviewDiscoveredTargetDTO; depth: number; score: number }> = [];
+
+  const queue: Array<{ realDir: string; depth: number; relativePath: string }> = [
+    { realDir: realRoot, depth: 0, relativePath: "." },
+  ];
+
+  while (queue.length > 0) {
+    const node = queue.shift()!;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(node.realDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    const indexEntry = entries.find((e) => e.name.toLowerCase() === "index.html");
+    if (indexEntry) {
+      const indexPath = join(node.realDir, indexEntry.name);
+      try {
+        const realIndex = realpathSync(indexPath);
+        if (
+          isPathInsideRoot(realRoot, realIndex) &&
+          isPathInsideRoot(node.realDir, realIndex)
+        ) {
+          const st = statSync(realIndex);
+          if (st.isFile()) {
+            const dirKey = canonicalFsKey(node.realDir);
+            if (!foundRealDirs.has(dirKey)) {
+              foundRealDirs.add(dirKey);
+              const kind = classifyDiscoveredTarget(node.relativePath, entries);
+              const label =
+                node.relativePath === "."
+                  ? projectName || basename(realRoot) || "."
+                  : node.relativePath;
+              const rawTitle = projectName
+                ? `${projectName} · ${node.relativePath === "." ? "首页" : node.relativePath}`
+                : `预览 ${label}`;
+              candidates.push({
+                dto: {
+                  label,
+                  relativePath: node.relativePath,
+                  dirPath: node.realDir,
+                  kind,
+                  suggestedTitle: rawTitle.slice(0, VISUAL_REVIEW_LIMITS.maxTitleChars),
+                  updatedAt: Math.round(st.mtimeMs),
+                },
+                depth: node.depth,
+                score: scoreDiscoveredTarget(node.relativePath, kind),
+              });
+            }
+          }
+        }
+      } catch {
+        // Broken symlink or unreadable index.html: skip safely
+      }
+    }
+
+    if (node.depth >= maxDepth) continue;
+    if (candidates.length >= maxResults * 2) continue;
+
+    const childEntries = entries
+      .filter((entry) => {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) return false;
+        if (entry.name.startsWith(".")) return false;
+        if (DISCOVER_IGNORED_DIRS.has(entry.name.toLowerCase())) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aPrio = DISCOVER_PRIORITY_CHILD_DIRS.has(a.name.toLowerCase()) ? 0 : 1;
+        const bPrio = DISCOVER_PRIORITY_CHILD_DIRS.has(b.name.toLowerCase()) ? 0 : 1;
+        if (aPrio !== bPrio) return aPrio - bPrio;
+        return a.name.localeCompare(b.name);
+      });
+
+    for (const entry of childEntries) {
+      if (visitedRealDirs.size >= maxVisitedDirs) break;
+      const childPath = join(node.realDir, entry.name);
+      let realChild: string;
+      try {
+        realChild = realpathSync(childPath);
+        if (!isPathInsideRoot(realRoot, realChild)) {
+          // Symlink / junction escapes project root: strictly skip
+          continue;
+        }
+        const st = statSync(realChild);
+        if (!st.isDirectory()) continue;
+      } catch {
+        continue;
+      }
+
+      const childKey = canonicalFsKey(realChild);
+      if (visitedRealDirs.has(childKey)) continue;
+      visitedRealDirs.add(childKey);
+
+      const childRel = node.relativePath === "." ? entry.name : `${node.relativePath}/${entry.name}`;
+      queue.push({
+        realDir: realChild,
+        depth: node.depth + 1,
+        relativePath: childRel,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    if (a.dto.updatedAt !== b.dto.updatedAt) return b.dto.updatedAt - a.dto.updatedAt;
+    return a.dto.relativePath.localeCompare(b.dto.relativePath);
+  });
+
+  return candidates.slice(0, maxResults).map((c) => c.dto);
 }
 
 export type StaticFileResolveResult =
@@ -390,7 +646,11 @@ export class VisualReviewService {
       id: rec.id,
       conversationKey: rec.conversationKey,
       projectId: rec.projectId,
+      projectName: rec.projectName,
       subAgentId: rec.subAgentId,
+      taskCardId: rec.taskCardId,
+      taskCardCode: rec.taskCardCode,
+      taskCardTitle: rec.taskCardTitle,
       title: rec.title,
       targetKind: rec.targetKind,
       targetUrl: rec.targetUrl,
@@ -447,28 +707,51 @@ export class VisualReviewService {
     }
   }
 
+  private findReusableSession(params: {
+    projectId: string | null;
+    taskCardId: string | null;
+    targetKind: VisualReviewTargetKind;
+    normalizedTarget: string;
+  }): VisualReviewSessionRecord | null {
+    for (const rec of this.sessions.values()) {
+      if (rec.status !== "active") continue;
+      if (
+        rec.projectId === params.projectId &&
+        rec.taskCardId === params.taskCardId &&
+        rec.targetKind === params.targetKind &&
+        rec.normalizedTarget === params.normalizedTarget
+      ) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
   public open(input: {
     targetUrl?: string;
     targetDir?: string;
     conversationKey?: string;
     projectId?: string;
+    projectName?: string;
     subAgentId?: string;
+    taskCardId?: string;
+    taskCardCode?: string;
+    taskCardTitle?: string;
     title?: string;
+    openWindow?: boolean;
     openBrowserApp?: boolean;
     autoSendToConversation?: boolean;
-  }): { session: VisualReviewSessionDTO } {
-    if (this.countActiveSessions() >= VISUAL_REVIEW_LIMITS.maxActiveSessions) {
-      throw new AnnaRpcError(
-        "CONFLICT",
-        `Maximum active visual review sessions (${VISUAL_REVIEW_LIMITS.maxActiveSessions}) reached; close an existing session first`,
-        JSON_RPC_ERRORS.INVALID_PARAMS,
-      );
-    }
-
-    const conversationKey = (input.conversationKey ?? "anna:global").trim() || "anna:global";
+  }): { session: VisualReviewSessionDTO; reused: boolean } {
+    const rawConversationKey = input.conversationKey?.trim();
+    const conversationKey = rawConversationKey || "anna:global";
     const parsedKey = parseConversationKey(conversationKey);
     let projectId = input.projectId?.trim() || null;
+    let projectName = input.projectName?.trim() || null;
     let subAgentId = input.subAgentId?.trim() || null;
+    let taskCardId = input.taskCardId?.trim() || null;
+    let taskCardCode = input.taskCardCode?.trim() || null;
+    let taskCardTitle = input.taskCardTitle?.trim() || null;
+
     if (parsedKey) {
       if (parsedKey.channel === "project" && !projectId) {
         projectId = parsedKey.id;
@@ -480,11 +763,51 @@ export class VisualReviewService {
       }
     }
 
+    // Resolve project early so taskCardCode lookup has canonical projectId when available
+    if (projectId && this.deps.resolveProject) {
+      const proj = this.deps.resolveProject(projectId);
+      if (proj) {
+        projectId = proj.id;
+        if (!projectName) projectName = proj.name;
+      }
+    }
+
+    // Resolve task card from store (by taskCardId, taskCardCode, or active worker card)
+    const cardRef = taskCardId || taskCardCode;
+    if (cardRef && this.deps.resolveTaskCard) {
+      const card = this.deps.resolveTaskCard(cardRef, projectId);
+      if (card) {
+        taskCardId = card.id;
+        if (!taskCardCode) taskCardCode = card.code;
+        if (!taskCardTitle) taskCardTitle = card.title;
+        if (!projectId) projectId = card.projectId;
+        if (!subAgentId && card.subAgentId) subAgentId = card.subAgentId;
+      }
+    } else if (!taskCardId && !taskCardCode && subAgentId && this.deps.resolveActiveTaskCardBySubAgent) {
+      const activeCard = this.deps.resolveActiveTaskCardBySubAgent(subAgentId);
+      if (activeCard) {
+        taskCardId = activeCard.id;
+        taskCardCode = activeCard.code;
+        taskCardTitle = activeCard.title;
+        if (!projectId) projectId = activeCard.projectId;
+      }
+    }
+
+    // Re-check projectName in case projectId was inferred from taskCard
+    if (projectId && !projectName && this.deps.resolveProject) {
+      const proj = this.deps.resolveProject(projectId);
+      if (proj) {
+        projectId = proj.id;
+        projectName = proj.name;
+      }
+    }
+
     let targetKind: VisualReviewTargetKind;
     let targetUrl: string | null = null;
     let targetOrigin: string | null = null;
     let targetDir: string | null = null;
     let realTargetDir: string | null = null;
+    let normalizedTarget: string;
     let defaultTitle: string;
 
     if (input.targetUrl) {
@@ -493,17 +816,65 @@ export class VisualReviewService {
       targetKind = "url";
       targetUrl = parsedUrl.toString();
       targetOrigin = parsedUrl.origin;
+      normalizedTarget = parsedUrl.toString();
       defaultTitle = `预览 ${parsedUrl.host}`;
     } else if (input.targetDir) {
       const dirInfo = validateVisualReviewTargetDir(input.targetDir);
       targetKind = "dir";
       targetDir = dirInfo.resolvedDir;
       realTargetDir = dirInfo.realDir;
+      normalizedTarget = canonicalFsKey(dirInfo.realDir);
       defaultTitle = `预览 ${basename(dirInfo.resolvedDir) || dirInfo.resolvedDir}`;
     } else {
       throw new AnnaRpcError(
         "INVALID_PARAMS",
         "Either targetUrl or targetDir must be provided",
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+
+    const shouldOpenWindow =
+      input.openWindow !== undefined
+        ? input.openWindow
+        : input.openBrowserApp !== undefined
+          ? input.openBrowserApp
+          : true;
+
+    // Idempotent reuse: same (projectId, taskCardId, targetKind, normalizedTarget) reuses live proxy port
+    const existing = this.findReusableSession({
+      projectId,
+      taskCardId,
+      targetKind,
+      normalizedTarget,
+    });
+    if (existing) {
+      if (input.title?.trim()) {
+        existing.title = input.title.trim().slice(0, VISUAL_REVIEW_LIMITS.maxTitleChars);
+      }
+      if (projectName) existing.projectName = projectName;
+      if (taskCardCode) existing.taskCardCode = taskCardCode;
+      if (taskCardTitle) existing.taskCardTitle = taskCardTitle;
+      if (subAgentId && !existing.subAgentId) existing.subAgentId = subAgentId;
+      if (rawConversationKey && (rawConversationKey !== "anna:global" || existing.conversationKey === "anna:global")) {
+        existing.conversationKey = rawConversationKey;
+      }
+      if (input.autoSendToConversation !== undefined) {
+        existing.autoSendToConversation = Boolean(input.autoSendToConversation);
+      }
+      if (shouldOpenWindow) {
+        const launched = this.browserLauncher(existing.proxyUrl);
+        existing.browserAppLaunched = launched.launched;
+        existing.browserCommand = launched.command;
+      }
+      existing.updatedAt = Date.now();
+      const dto = this.emitSessionUpdated(existing);
+      return { session: dto, reused: true };
+    }
+
+    if (this.countActiveSessions() >= VISUAL_REVIEW_LIMITS.maxActiveSessions) {
+      throw new AnnaRpcError(
+        "CONFLICT",
+        `Maximum active visual review sessions (${VISUAL_REVIEW_LIMITS.maxActiveSessions}) reached; close an existing session first`,
         JSON_RPC_ERRORS.INVALID_PARAMS,
       );
     }
@@ -519,13 +890,18 @@ export class VisualReviewService {
       sessionToken,
       conversationKey,
       projectId,
+      projectName,
       subAgentId,
+      taskCardId,
+      taskCardCode,
+      taskCardTitle,
       title,
       targetKind,
       targetUrl,
       targetOrigin,
       targetDir,
       realTargetDir,
+      normalizedTarget,
       proxyUrl: "",
       proxyPort: 0,
       status: "active",
@@ -557,7 +933,7 @@ export class VisualReviewService {
     rec.proxyPort = proxyPort;
     rec.proxyUrl = `http://127.0.0.1:${proxyPort}${initialPath.startsWith("/") ? initialPath : `/${initialPath}`}`;
 
-    if (input.openBrowserApp !== false) {
+    if (shouldOpenWindow) {
       const launched = this.browserLauncher(rec.proxyUrl);
       rec.browserAppLaunched = launched.launched;
       rec.browserCommand = launched.command;
@@ -565,22 +941,77 @@ export class VisualReviewService {
 
     this.sessions.set(id, rec);
     const dto = this.emitSessionUpdated(rec);
-    return { session: dto };
+    return { session: dto, reused: false };
   }
 
-  public list(filter?: { conversationKey?: string; includeClosed?: boolean }): {
+  public list(filter?: {
+    conversationKey?: string;
+    projectId?: string;
+    taskCardId?: string;
+    includeClosed?: boolean;
+  }): {
     sessions: VisualReviewSessionDTO[];
   } {
     const includeClosed = Boolean(filter?.includeClosed);
     const convKey = filter?.conversationKey?.trim();
+    const rawProjectId = filter?.projectId?.trim();
+    const resolvedProjectId =
+      rawProjectId && this.deps.resolveProject
+        ? (this.deps.resolveProject(rawProjectId)?.id ?? rawProjectId)
+        : rawProjectId;
+    const rawTaskCardId = filter?.taskCardId?.trim();
+    const resolvedTaskCard =
+      rawTaskCardId && this.deps.resolveTaskCard
+        ? this.deps.resolveTaskCard(rawTaskCardId, resolvedProjectId ?? null)
+        : null;
+
     const out: VisualReviewSessionDTO[] = [];
     for (const rec of this.sessions.values()) {
       if (!includeClosed && rec.status !== "active") continue;
       if (convKey && rec.conversationKey !== convKey) continue;
+      if (resolvedProjectId && rec.projectId !== resolvedProjectId) continue;
+      if (rawTaskCardId) {
+        const matchesId =
+          rec.taskCardId === rawTaskCardId ||
+          (resolvedTaskCard !== null && rec.taskCardId === resolvedTaskCard.id);
+        const matchesCode =
+          Boolean(rec.taskCardCode) &&
+          rec.taskCardCode!.toUpperCase() === rawTaskCardId.toUpperCase();
+        if (!matchesId && !matchesCode) continue;
+      }
       out.push(this.toDto(rec));
     }
     out.sort((a, b) => b.updatedAt - a.updatedAt);
     return { sessions: out };
+  }
+
+  public discoverTargets(projectId: string): {
+    projectId: string;
+    projectName: string | null;
+    rootPath: string;
+    targets: VisualReviewDiscoveredTargetDTO[];
+  } {
+    const ref = projectId.trim();
+    if (!ref) {
+      throw new AnnaRpcError("INVALID_PARAMS", "projectId is required", JSON_RPC_ERRORS.INVALID_PARAMS);
+    }
+    const proj = this.deps.resolveProject?.(ref) ?? null;
+    if (!proj) {
+      throw new AnnaRpcError(
+        "NOT_FOUND",
+        `Project not found: ${ref}`,
+        JSON_RPC_ERRORS.NOT_FOUND,
+      );
+    }
+    const targets = discoverVisualReviewTargets(proj.rootPath, {
+      projectName: proj.name,
+    });
+    return {
+      projectId: proj.id,
+      projectName: proj.name,
+      rootPath: proj.rootPath,
+      targets,
+    };
   }
 
   public async submit(
@@ -627,6 +1058,9 @@ export class VisualReviewService {
       rec.targetKind === "url" ? (rec.targetUrl ?? rec.proxyUrl) : (rec.targetDir ?? "");
     const summaryMd = formatVisualReviewSummaryMd({
       title: rec.title,
+      projectName: rec.projectName,
+      taskCardCode: rec.taskCardCode,
+      taskCardTitle: rec.taskCardTitle,
       targetKind: rec.targetKind,
       targetUrl: rec.targetUrl,
       targetDir: rec.targetDir,
@@ -658,6 +1092,11 @@ export class VisualReviewService {
       submissionId: uuidv7("vrsub"),
       sessionId: rec.id,
       conversationKey: rec.conversationKey,
+      projectId: rec.projectId,
+      projectName: rec.projectName,
+      taskCardId: rec.taskCardId,
+      taskCardCode: rec.taskCardCode,
+      taskCardTitle: rec.taskCardTitle,
       targetKind: rec.targetKind,
       targetLabel,
       targetUrl: rec.targetUrl,
@@ -799,6 +1238,11 @@ export class VisualReviewService {
           sessionId: rec.id,
           title: rec.title,
           conversationKey: rec.conversationKey,
+          projectId: rec.projectId,
+          projectName: rec.projectName,
+          taskCardId: rec.taskCardId,
+          taskCardCode: rec.taskCardCode,
+          taskCardTitle: rec.taskCardTitle,
           targetKind: rec.targetKind,
           targetLabel: rec.targetKind === "url" ? rec.targetUrl : rec.targetDir,
           autoSendToConversation: rec.autoSendToConversation,

@@ -12,7 +12,7 @@ import { createTestDaemon, createTestGitRepo, TestWsClient, waitUntil } from "./
 
 describe("Worker Execution Status Monitor & ANNA Auto-Wake Failure Escalation", () => {
   // ==========================================================================
-  // 1. Unit tests for Paseo-inspired classifier & empty-turn detector
+  // 1. Unit tests for failure classifier & empty-turn detector
   // ==========================================================================
   test("classifies quota/rate-limit, network, auth, model_unavailable, and extracts reset window", () => {
     const quota = classifyWorkerErrorText(

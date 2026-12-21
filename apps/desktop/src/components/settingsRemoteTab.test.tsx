@@ -21,7 +21,7 @@ test("Settings -> Remote tab hides LAN IP noise and configures pure-relay host s
   expect(app.layout("id:remote-card-devices")).not.toBeNull();
   expect(app.layout("id:remote-card-peers")).not.toBeNull();
 
-  // Paseo pure-relay: NO LAN IP guess list, NO LAN toggle, NO static tokenPreview
+  // Pure-relay: NO LAN IP guess list, NO LAN toggle, NO static tokenPreview
   expect(app.layout("id:remote-lan-url-0")).toBeNull();
   expect(app.layout("id:remote-lan-toggle")).toBeNull();
   expect(app.texts().join("\n")).not.toContain("192.168.1.42/m");
@@ -33,9 +33,9 @@ test("Settings -> Remote tab hides LAN IP noise and configures pure-relay host s
   expect(app.texts()).toContain("已连接");
 
   // Edit & save host name (app.type appends to existing value)
-  await app.type("id:remote-host-name-input", "-ALEX");
+  await app.type("id:remote-host-name-input", "-DEMO");
   await app.press("id:remote-host-name-save-btn");
-  expect(app.value("id:remote-host-name-input")).toBe("ANNA-WORKSTATION-ALEX");
+  expect(app.value("id:remote-host-name-input")).toBe("ANNA-WORKSTATION-DEMO");
   expect(app.texts()).toContain("已保存");
 
   // Update Relay URL & optional secret -> stays connected in demo mode
@@ -45,7 +45,7 @@ test("Settings -> Remote tab hides LAN IP noise and configures pure-relay host s
   expect(app.texts()).toContain("已连接");
 });
 
-test("Settings -> Remote tab generates Paseo-style temporary QR and 6-digit code with countdown", async () => {
+test("Settings -> Remote tab generates temporary QR and 6-digit code with countdown", async () => {
   const app = await open("../../App.demo.tsx", {
     width: 1440,
     height: 900,
@@ -92,13 +92,19 @@ test("Settings -> Remote tab manages paired devices and cross-machine peers end-
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-remote");
 
-  // 1. Revoke demo paired device
+  // 1. Paired device starts collapsed -> expand -> revoke demo paired device
   expect(app.layout("id:remote-device-row-dev_demo_iphone")).not.toBeNull();
+  expect(app.layout("id:remote-device-body-dev_demo_iphone")).toBeNull();
+  await app.press("id:remote-device-header-dev_demo_iphone");
+  expect(app.layout("id:remote-device-body-dev_demo_iphone")).not.toBeNull();
   await app.press("id:remote-device-revoke-dev_demo_iphone");
   expect(app.layout("id:remote-devices-empty")).not.toBeNull();
 
-  // 2. Inspect existing demo remote peer snapshot & send cross-machine message
+  // 2. Remote peer starts collapsed -> expand -> inspect snapshot & send cross-machine message
   expect(app.layout("id:remote-peer-row-peer_demo_studio")).not.toBeNull();
+  expect(app.layout("id:remote-peer-body-peer_demo_studio")).toBeNull();
+  await app.press("id:remote-peer-header-peer_demo_studio");
+  expect(app.layout("id:remote-peer-body-peer_demo_studio")).not.toBeNull();
   await app.press("id:remote-peer-snapshot-btn-peer_demo_studio");
   expect(app.layout("id:remote-peer-snapshot-panel-peer_demo_studio")).not.toBeNull();
 
@@ -134,11 +140,12 @@ test("Settings -> Remote tab shows hostId/clientId/transport, manages multi-rela
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-remote");
 
-  // 1. Persistent hostId, device clientId, and live LAN transport badge are displayed
+  // 1. Persistent hostId, device transport badge on collapsed header, and clientId in expanded body
   expect(app.layout("id:remote-host-id-value")).not.toBeNull();
   expect(app.texts()).toContain("host_demo_local_01");
   expect(app.layout("id:remote-device-transport-dev_demo_iphone")).not.toBeNull();
   expect(app.texts()).toContain("局域网");
+  await app.press("id:remote-device-expand-dev_demo_iphone");
   expect(app.texts().some((t) => t.includes("devid_demo_iphone_01"))).toBe(true);
 
   // 2. Multi-relay management: add backup relay, pin it, switch back to auto

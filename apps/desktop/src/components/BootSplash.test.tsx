@@ -837,11 +837,11 @@ test("C-115 Cold-start zero-flash custom external JSON theme — 0ms Frame 0 exa
         },
       }),
       "tokyo-night.json",
-      "C:/Users/demo/.anna/themes/tokyo-night.json",
+      "C:/Users/dev/.anna/themes/tokyo-night.json",
     );
     if (!parsed.ok || parsed.kind !== "surface") throw new Error("expected valid custom theme");
     return mergeThemeCatalog({
-      themesDir: "C:/Users/demo/.anna/themes",
+      themesDir: "C:/Users/dev/.anna/themes",
       externalSurfaces: [parsed.theme],
       externalAccents: [],
       errors: [],
@@ -987,13 +987,13 @@ test("C-115 Cold-start zero-flash custom external JSON theme — 0ms Frame 0 exa
   });
   await tick();
   const brokenCatalog = mergeThemeCatalog({
-    themesDir: "C:/Users/demo/.anna/themes",
+    themesDir: "C:/Users/dev/.anna/themes",
     externalSurfaces: [],
     externalAccents: [],
     errors: [
       {
         fileName: "tokyo-night.json",
-        filePath: "C:/Users/demo/.anna/themes/tokyo-night.json",
+        filePath: "C:/Users/dev/.anna/themes/tokyo-night.json",
         message: "Invalid JSON: Unexpected end of input",
       },
     ],
@@ -1001,12 +1001,12 @@ test("C-115 Cold-start zero-flash custom external JSON theme — 0ms Frame 0 exa
   });
   fake4.findRpc("theme.list")[0]!.deferred.resolve(brokenCatalog);
   await tick();
-  expect(store4.triRolePreset()).toBe("ocean");
-  expect(store4.surfaceTheme()).toBe("ocean");
-  expect(resolvePaletteFor(store4, "dark").surfaceId).toBe("ocean");
+  expect(store4.triRolePreset()).toBe("stone");
+  expect(store4.surfaceTheme()).toBe("stone");
+  expect(resolvePaletteFor(store4, "dark").surfaceId).toBe("stone");
   expect(themeLoadErrors().length).toBe(1);
-  expect(await Storage.getItem(THEME_SURFACE_STORAGE_KEY)).toBe("ocean");
-  expect(await Storage.getItem(THEME_TRI_ROLE_PRESET_STORAGE_KEY)).toBe("ocean");
+  expect(await Storage.getItem(THEME_SURFACE_STORAGE_KEY)).toBe("stone");
+  expect(await Storage.getItem(THEME_TRI_ROLE_PRESET_STORAGE_KEY)).toBe("stone");
   expect(await Storage.getItem(THEME_CATALOG_STORAGE_KEY)).toBe("");
   store4.disposeConnection();
 
@@ -1020,12 +1020,12 @@ test("C-115 Cold-start zero-flash custom external JSON theme — 0ms Frame 0 exa
       dark: { bgBase: "#1B2230" },
     }),
     "forest.json",
-    "C:/Users/demo/.anna/themes/forest.json",
+    "C:/Users/dev/.anna/themes/forest.json",
   );
   expect(parsedForestOverride.ok && parsedForestOverride.kind === "surface").toBe(true);
   if (parsedForestOverride.ok && parsedForestOverride.kind === "surface") {
     const overrideCatalog = mergeThemeCatalog({
-      themesDir: "C:/Users/demo/.anna/themes",
+      themesDir: "C:/Users/dev/.anna/themes",
       externalSurfaces: [parsedForestOverride.theme],
       externalAccents: [],
       errors: [],

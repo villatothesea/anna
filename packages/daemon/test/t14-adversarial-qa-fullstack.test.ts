@@ -445,7 +445,7 @@ process.exit(0);
         deleteBranch: true,
       });
 
-      // 6. Orca Arena fanout (with empty specMd fallback) -> pickWinner merges & cleans loser branch
+      // 6. Arena fanout (with empty specMd fallback) -> pickWinner merges & cleans loser branch
       const arenaRes = await client.call("arena.fanout", {
         projectId: project.id,
         title: "Implement feature X",
@@ -565,13 +565,13 @@ process.exit(0);
       const acc1 = await client.call("cli.account.add", {
         cli: "claude",
         label: "Personal",
-        email: "me@anna.dev",
+        email: "user@example.com",
         plan: "Max",
       });
       const acc2 = await client.call("cli.account.add", {
         cli: "claude",
         label: "Studio",
-        email: "studio@example.com",
+        email: "team@example.com",
         plan: "Team",
       });
       await client.call("cli.account.login", { cli: "claude", accountId: acc1.account.id });

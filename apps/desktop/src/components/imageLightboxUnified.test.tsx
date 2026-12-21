@@ -60,16 +60,16 @@ test("Image path & URI helpers: all 8 image extensions + Windows absolute path /
   }
 
   // Windows path -> canonical file:/// URI
-  expect(toFileUri("C:\\Workspace\\anna\\docs\\01_A_baseline_dark.png")).toBe(
-    "file:///C:/Workspace/anna/docs/01_A_baseline_dark.png",
+  expect(toFileUri("C:\\workspace\\project\\docs\\01_A_baseline_dark.png")).toBe(
+    "file:///C:/workspace/project/docs/01_A_baseline_dark.png",
   );
-  expect(resolveLocalImageSrc("C:/Workspace/anna/docs/01_A_baseline_dark.png")).toBe(
-    "file:///C:/Workspace/anna/docs/01_A_baseline_dark.png",
+  expect(resolveLocalImageSrc("C:/workspace/project/docs/01_A_baseline_dark.png")).toBe(
+    "file:///C:/workspace/project/docs/01_A_baseline_dark.png",
   );
 
   // Already file:/// URI does NOT double-prefix or double-encode
-  expect(resolveLocalImageSrc("file:///C:/Workspace/font-lab/01_A_baseline_dark.png")).toBe(
-    "file:///C:/Workspace/font-lab/01_A_baseline_dark.png",
+  expect(resolveLocalImageSrc("file:///C:/workspace/font-lab/01_A_baseline_dark.png")).toBe(
+    "file:///C:/workspace/font-lab/01_A_baseline_dark.png",
   );
   expect(resolveLocalImageSrc("file:///E:/my%20shots/01%20%23dark.png")).toBe(
     "file:///E:/my%20shots/01%20%23dark.png",
@@ -93,8 +93,8 @@ test("Image path & URI helpers: all 8 image extensions + Windows absolute path /
   expect(resolveLocalImageSrc("asset:/icon.png")).toBe("asset:/icon.png");
 
   // stripFileUriPath reverses file:/// back to native Windows path
-  expect(stripFileUriPath("file:///C:/Workspace/font%20lab/01_A_baseline_dark.png")).toBe(
-    "C:\\Workspace\\font lab\\01_A_baseline_dark.png",
+  expect(stripFileUriPath("file:///C:/workspace/font%20lab/01_A_baseline_dark.png")).toBe(
+    "C:\\workspace\\font lab\\01_A_baseline_dark.png",
   );
 });
 
@@ -105,13 +105,13 @@ test("Store unified lightbox routing: openLocalImageLightbox, openLocalFileEntry
 
   // 1. Direct Windows absolute path
   await store.openLocalImageLightbox(
-    "C:\\Workspace\\anna\\docs\\font-lab\\01_A_baseline_dark.png",
+    "C:\\workspace\\project\\docs\\font-lab\\01_A_baseline_dark.png",
     "01_A_baseline_dark.png",
   );
   expect(store.lightboxImage()).toEqual({
-    src: "file:///C:/Workspace/anna/docs/font-lab/01_A_baseline_dark.png",
+    src: "file:///C:/workspace/project/docs/font-lab/01_A_baseline_dark.png",
     name: "01_A_baseline_dark.png",
-    path: "C:\\Workspace\\anna\\docs\\font-lab\\01_A_baseline_dark.png",
+    path: "C:\\workspace\\project\\docs\\font-lab\\01_A_baseline_dark.png",
   });
   expect(store.rightPaneOpen()).toBe(false);
   expect(store.rightView().kind).toBe("overview");
@@ -177,7 +177,7 @@ test("UI: Clicking image FileLinkChip in chat opens borderless ImageLightbox ins
         senderKind: "anna",
         senderName: "ANNA",
         contentMd:
-          "对比截图已生成：[01_A_baseline_dark.png](file:///C:/Workspace/anna/docs/font-lab/01_A_baseline_dark.png)\n\n相关源码：[annaClient.ts](file:///E:/Repo/src/annaClient.ts)。",
+          "对比截图已生成：[01_A_baseline_dark.png](file:///C:/workspace/project/docs/font-lab/01_A_baseline_dark.png)\n\n相关源码：[annaClient.ts](file:///E:/Repo/src/annaClient.ts)。",
         createdAt: Date.now(),
       },
     },

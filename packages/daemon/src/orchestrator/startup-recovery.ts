@@ -1,5 +1,5 @@
 /**
- * Paseo-style Startup Recovery Coordinator.
+ * Startup Recovery Coordinator.
  *
  * Runs asynchronously right after `AnnaDaemon.start()` finishes HTTP/WS/MCP initialization:
  *  1. Collects interrupted sessions from the persistent `recovery_tasks` ledger plus any legacy

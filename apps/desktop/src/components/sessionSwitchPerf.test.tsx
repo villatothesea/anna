@@ -22,7 +22,7 @@ function makeMsgs(prefix: string, count: number): ChatMessage[] {
     id: `${prefix}-${i + 1}`,
     seqId: i + 1,
     kind: i % 2 === 0 ? "human" : "worker",
-    sender: i % 2 === 0 ? "ALEX" : prefix.toUpperCase(),
+    sender: i % 2 === 0 ? "Alex" : prefix.toUpperCase(),
     subtag: "",
     time: "12:00",
     text: `msg ${i + 1}`,

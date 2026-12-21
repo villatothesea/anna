@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { AnnaDaemon } from "../src/daemon.ts";
+import { seedDefaultRoleProfilesAndGroups } from "../src/db/schema.ts";
 import { enforceSpawnWorkerBoundaryGuardrail } from "../src/orchestrator/mcp-bridge.ts";
 import { McpToolError } from "../src/mcp/errors.ts";
 import { createTempDir, createTestGitRepo } from "./helpers.ts";
@@ -81,6 +82,7 @@ describe("t113: Remote Peer Custom Naming & Orchestration Role/Model Hard Guardr
 
   test("enforceSpawnWorkerBoundaryGuardrail hard-blocks out-of-policy roleId and unauthorized model overrides", async () => {
     const { daemon, tempRoot } = await bootDaemon("anna-guardrail-");
+    seedDefaultRoleProfilesAndGroups(daemon.sqlite.db);
     const repoPath = await createTestGitRepo(tempRoot, "guarded-repo");
     const created = await daemon.projectService.createProject({
       name: "GuardedProj",

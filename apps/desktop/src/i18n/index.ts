@@ -26,7 +26,7 @@ export type {
 } from "./types";
 export { en, zh };
 
-export const DEFAULT_LOCALE: Locale = "zh";
+export const DEFAULT_LOCALE: Locale = "en";
 
 export const SUPPORTED_LOCALES: readonly Locale[] = ["zh", "en"] as const;
 

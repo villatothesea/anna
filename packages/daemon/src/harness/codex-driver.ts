@@ -1,6 +1,5 @@
 /**
  * OpenAI Codex CLI 0.163 JSONL driver.
- * Inspired by huacnlee/noop (MIT) src/codex-output.ts.
  */
 import type { AgentTurnDriver, AgentTurnRequest, AgentTurnResult } from "./driver.interface.ts";
 import { makeLog } from "./driver.interface.ts";

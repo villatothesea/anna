@@ -10,6 +10,7 @@ import {
   type RpcResultMap,
 } from "@anna/shared";
 import { buildAnnaGlobalSystemPrompt, buildSubAgentSystemPrompt } from "../src/harness/prompt-builder.ts";
+import { seedDefaultRoleProfilesAndGroups } from "../src/db/schema.ts";
 import { resolveWorkerSpawnRouting } from "../src/orchestrator/role-routing.ts";
 import { isDocsOrTestsOnlyChangedFiles } from "../src/orchestrator/task-card-service.ts";
 import { createTestDaemon, createTestGitRepo, type TestEnv } from "./helpers.ts";
@@ -39,19 +40,39 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
     }
   });
 
-  async function boot(): Promise<TestEnv> {
+  async function boot(opts?: { seedRoles?: boolean }): Promise<TestEnv> {
     const env = await createTestDaemon({ useFixtures: true });
+    if (opts?.seedRoles !== false) {
+      seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
+    }
     envs.push(env);
     return env;
   }
 
   test(
-    "seeds 5 built-in global Role Profiles, supports RPC CRUD, and syncs in system.hello",
+    "fresh DB starts with 0 roles/groups & empty modelConcurrencyLimits; seeded roles support RPC CRUD and sync in system.hello",
     async () => {
-    const env = await boot();
+    const env = await boot({ seedRoles: false });
     const { daemon } = env;
 
-    // 1. Default 6 built-in roles (5 coding + OPS) and 2 default groups (编程 + 未分组) exist in DB and snapshot
+    // 0. Fresh DB has zero pre-seeded roles, zero role groups, and empty modelConcurrencyLimits
+    const emptyList = await callRpc(env, "roleProfile.list", {});
+    expect(emptyList.profiles).toEqual([]);
+    expect(emptyList.groups).toEqual([]);
+    const emptyHello = await callRpc(env, "system.hello", {
+      clientName: "anna-desktop-nsh",
+      clientVersion: "0.1.00",
+      lastSeqId: 0,
+    });
+    expect(emptyHello.snapshot?.roleProfiles).toEqual([]);
+    expect(emptyHello.snapshot?.roleGroups).toEqual([]);
+    expect(emptyHello.snapshot?.settings?.orchestrationSettings?.releaseMode).toBe("batch_on_release");
+    expect(emptyHello.snapshot?.settings?.orchestrationSettings?.mergePolicy).toBe("on_demand");
+    expect(emptyHello.snapshot?.settings?.orchestrationSettings?.headlessUiTestRedline).toBe(true);
+    expect(emptyHello.snapshot?.settings?.orchestrationSettings?.modelConcurrencyLimits).toEqual({});
+
+    // 1. Explicit seed helper populates the 6 built-in roles (5 coding + OPS) and 2 groups (编程 + 未分组)
+    seedDefaultRoleProfilesAndGroups(daemon.sqlite.db);
     const listRes = await callRpc(env, "roleProfile.list", {});
     expect(listRes.profiles.length).toBe(DEFAULT_ROLE_PROFILE_SEEDS.length);
     const codes = listRes.profiles.map((p) => p.code).sort();
@@ -82,9 +103,7 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
     expect(hello.snapshot?.settings?.orchestrationSettings?.releaseMode).toBe("batch_on_release");
     expect(hello.snapshot?.settings?.orchestrationSettings?.mergePolicy).toBe("on_demand");
     expect(hello.snapshot?.settings?.orchestrationSettings?.headlessUiTestRedline).toBe(true);
-    expect(hello.snapshot?.settings?.orchestrationSettings?.modelConcurrencyLimits).toEqual({
-      "claude-opus-5-5": 2,
-    });
+    expect(hello.snapshot?.settings?.orchestrationSettings?.modelConcurrencyLimits).toEqual({});
 
     // 2. Create custom role
     const created = await callRpc(env, "roleProfile.create", {

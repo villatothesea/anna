@@ -416,7 +416,7 @@ test("bookmarks: normalize, filter by category + keywords, unsupported-RPC detec
   expect(isOpenableUrl("file:///E:/docs/spec.md")).toBe(true);
   expect(isOpenableUrl("file:///E:/designs/scene.amf")).toBe(true);
   expect(isOpenableUrl("C:\\Workspace\\report.md")).toBe(true);
-  expect(isOpenableUrl("/Users/demo/notes.md")).toBe(true);
+  expect(isOpenableUrl("/Users/dev/notes.md")).toBe(true);
   expect(isOpenableUrl("javascript:alert(1)")).toBe(false);
   expect(isOpenableUrl("plain-note")).toBe(false);
   expect(isRpcUnsupportedError(new Error("RPC method not found: bookmark.list"))).toBe(true);

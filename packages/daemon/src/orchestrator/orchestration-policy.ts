@@ -24,7 +24,7 @@ import { normalizeScopePattern } from "../worktree/scope-fence.ts";
 // Consolidates all code-level orchestration guardrails into a single auditable
 // policy module so discipline no longer depends on LLM memory or scattered patches:
 //   1. Role Whitelist, Model Override & Directory/Domain Boundary (`spawn` + `send`)
-//   2. 4-Level Slot Reuse & Anti-Duplicate State Machine (Orca-inspired)
+//   2. 4-Level Slot Reuse & Anti-Duplicate State Machine
 //   3. Global & Per-Model Concurrency Hard Gate (`spawn` + `send` wake)
 //   4. Mode A (`batch_on_release`) Formal Release Confirmation Lock
 // ============================================================================
@@ -791,7 +791,7 @@ export function evaluateSendDomainBoundary(input: {
 }
 
 /**
- * Pillar 2: Orca-inspired 4-Level Slot Reuse & Anti-Duplicate State Machine.
+ * Pillar 2: 4-Level Slot Reuse & Anti-Duplicate State Machine.
  *
  *  - Level 1 (`level_1_exact_code`): Exact active `code` collision
  *      - busy / dirty / incompatible existing slot -> HARD REJECT (`DUPLICATE_WORKER_SLOT`)

@@ -372,10 +372,10 @@ test("annaClient: delta_replay auto-fetches ANNA history when empty and empty sn
 
 test("daemonLauncher: self-heal goes through the detached launcher; failed respawns back off exponentially", async () => {
   // `--detach`: annad re-creates itself outside nsh's KILL_ON_JOB_CLOSE job with the full env.
-  expect(buildDaemonLaunchArgs("C:\\Program Files\\ANNA\\nsh\\annad.js")).toEqual([
+  expect(buildDaemonLaunchArgs("C:\\Programs\\ANNA\\nsh\\annad.js")).toEqual([
     "--smol",
     "run",
-    "C:\\Program Files\\ANNA\\nsh\\annad.js",
+    "C:\\Programs\\ANNA\\nsh\\annad.js",
     "--detach",
   ]);
 

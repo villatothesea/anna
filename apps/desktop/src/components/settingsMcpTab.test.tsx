@@ -16,18 +16,22 @@ test("Settings -> MCP tab renders server list, built-in anna notice, toggles, de
   expect(app.layout("id:mcp-builtin-anna-notice")).not.toBeNull();
   expect(app.texts().join("\n")).toContain("anna");
 
-  // Demo servers rendered
+  // Demo servers rendered collapsed by default (Plugin-style collapsible row)
   expect(app.layout("id:mcp-server-row-mcp_demo_context7")).not.toBeNull();
   expect(app.layout("id:mcp-server-row-mcp_demo_filesystem")).not.toBeNull();
+  expect(app.layout("id:mcp-server-body-mcp_demo_context7")).toBeNull();
+  expect(app.layout("id:mcp-server-body-mcp_demo_filesystem")).toBeNull();
   expect(app.texts()).toContain("context7");
   expect(app.texts()).toContain("filesystem");
 
-  // Toggle context7 off via the [ 启用 | 停用 ] SegmentedControl (C-029)
+  // Toggle context7 off via the [ 启用 | 停用 ] SegmentedControl (C-029) right on the collapsed header
   expect(app.accessibility("id:mcp-toggle-mcp_demo_context7-on")?.selected).toBe(true);
   await app.press("id:mcp-toggle-mcp_demo_context7-off");
   expect(app.accessibility("id:mcp-toggle-mcp_demo_context7-off")?.selected).toBe(true);
 
-  // Delete filesystem -> removed from list
+  // Expand filesystem card -> delete -> removed from list
+  await app.press("id:mcp-server-header-mcp_demo_filesystem");
+  expect(app.layout("id:mcp-server-body-mcp_demo_filesystem")).not.toBeNull();
   await app.press("id:mcp-delete-mcp_demo_filesystem");
   expect(app.layout("id:mcp-server-row-mcp_demo_filesystem")).toBeNull();
 
@@ -103,12 +107,13 @@ test("Settings -> MCP tab creates stdio/http servers with targeted bindings and 
 
   await app.press("id:mcp-form-save");
 
-  // Form closes and new targeted server appears in list
+  // Form closes and new targeted server appears collapsed in list; expand to inspect endpoint
   expect(app.layout("id:mcp-form-card")).toBeNull();
-  const joined = app.texts().join("\n");
-  expect(joined).toContain("postgres");
-  expect(joined).toContain("uvx mcp-server-postgres --readonly");
-  expect(joined).toContain("1 项目 · 1 Agent");
+  expect(app.texts().join("\n")).toContain("postgres");
+  expect(app.texts().join("\n")).toContain("1 项目 · 1 Agent");
+  // Expand the created postgres card (find its header by pressing or verifying after expand)
+  await app.press("text:postgres");
+  expect(app.texts().join("\n")).toContain("uvx mcp-server-postgres --readonly");
 
   // 3. Create an HTTP MCP server with headers
   await app.press("id:mcp-open-add-btn");
@@ -122,6 +127,7 @@ test("Settings -> MCP tab creates stdio/http servers with targeted bindings and 
 
   expect(app.layout("id:mcp-form-card")).toBeNull();
   expect(app.texts()).toContain("linear-mcp");
+  await app.press("text:linear-mcp");
   expect(app.texts()).toContain("https://mcp.linear.app/mcp");
 });
 

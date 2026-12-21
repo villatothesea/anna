@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [string]$SourceRepo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
-  [string]$InstallDir = "C:\Program Files\ANNA",
+  [string]$InstallDir = "C:\Programs\ANNA",
   [string]$PrebuiltDir = "",
   [switch]$NoLaunch
 )

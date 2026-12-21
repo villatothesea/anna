@@ -1,8 +1,8 @@
 /**
- * T15: Orca Automations Full-Stack Verification & Real Live CLI Self-Hosting Bug-Fix E2E
+ * T15: Scheduled Automations Full-Stack Verification & Real Live CLI Self-Hosting Bug-Fix E2E
  *
  * Covers:
- * - T15.1: Orca Schedules (precheck_cmd exit 0 vs non-0 -> skipped_precheck zero-token,
+ * - T15.1: Scheduled Automations (precheck_cmd exit 0 vs non-0 -> skipped_precheck zero-token,
  *          once auto-disable, missed_run_grace_minutes catch-up vs skip, session_mode fresh/reuse,
  *          results_to bot/debrief/group:<id>, and v3->v4 legacy SQLite DB migration)
  * - T15.2: Dynamic .anna/endpoint.cmd generation & restart refresh, Hook env injection,
@@ -37,8 +37,8 @@ import {
   waitUntil,
 } from "./helpers.ts";
 
-describe("T15: Orca Automations, Dynamic endpoint.cmd, Full Feature Sweep & Live CLI Self-Hosting E2E", () => {
-  test("T15.1: Orca Schedules (precheck_cmd, skipped_precheck, once, missed_run_grace_minutes, session_mode, results_to, v3->v4 migration)", async () => {
+describe("T15: Scheduled Automations, Dynamic endpoint.cmd, Full Feature Sweep & Live CLI Self-Hosting E2E", () => {
+  test("T15.1: Scheduled Automations (precheck_cmd, skipped_precheck, once, missed_run_grace_minutes, session_mode, results_to, v3->v4 migration)", async () => {
     const driverCalls: Array<{
       prompt: string;
       externalSid: string | null | undefined;
@@ -381,7 +381,7 @@ describe("T15: Orca Automations, Dynamic endpoint.cmd, Full Feature Sweep & Live
       const calAdd = await client.call("calendar.addEvent", {
         date: "2026-12-11",
         time: "10:00",
-        title: "Orca 全功能验收",
+        title: "自动化调度全功能验收",
         tag: "研发",
         botId: project.id,
       });

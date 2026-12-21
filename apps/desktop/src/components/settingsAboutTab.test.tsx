@@ -2,7 +2,12 @@ import { expect, open, test } from "nsh/test";
 import { formatPlatformLabel } from "../../../../packages/shared/src/platform-label";
 import { createAnnaStore } from "../client/annaClient";
 import type { AnnaClient } from "../client/types";
-import { ANNA_WEBSITE_URL, NSH_WEBSITE_URL, OPEN_SOURCE_NOTICES } from "./SettingsAboutTab";
+import {
+  ANNA_DESKTOP_VERSION,
+  ANNA_WEBSITE_URL,
+  NSH_WEBSITE_URL,
+  OPEN_SOURCE_NOTICES,
+} from "./SettingsAboutTab";
 
 const RPC_HOST = {
   handlers: {
@@ -107,34 +112,58 @@ test("formatPlatformLabel accurately distinguishes Windows 11/10 by build number
   ).toBe("Linux 6.8.0 (x64)");
 });
 
-test("OPEN_SOURCE_NOTICES lists only real bundled/runtime dependencies and standard SPDX license identifiers", () => {
+test("OPEN_SOURCE_NOTICES lists complete dependencies, assets, tools, and credits sorted strictly A-Z with standard licenses", () => {
+  expect(ANNA_DESKTOP_VERSION).toBe("0.1.00");
   const byId = new Map(OPEN_SOURCE_NOTICES.map((item) => [item.id, item]));
-  expect(OPEN_SOURCE_NOTICES.length).toBe(12);
+  expect(OPEN_SOURCE_NOTICES.length).toBe(18);
 
-  // Retained real components
-  expect(byId.get("nsh")).toMatchObject({ name: "nsh", license: "Apache-2.0" });
-  expect(byId.get("fastsh")).toMatchObject({ name: "QwinkleTee/fastsh", license: "MIT" });
-  expect(byId.get("helix-mono")).toMatchObject({ name: "Helix Mono", license: "SIL OFL 1.1" });
-
-  // Added real runtime/bundled core dependencies
+  // Core runtime, bundled assets, managed tools, and architectural references
+  expect(byId.get("acp-sdk")).toMatchObject({
+    name: "Agent Client Protocol SDK (@agentclientprotocol/sdk)",
+    license: "Apache-2.0",
+  });
   expect(byId.get("bun")).toMatchObject({ name: "Bun", license: "MIT" });
-  expect(byId.get("mcp-sdk")).toMatchObject({ name: "@modelcontextprotocol/sdk", license: "MIT" });
-  expect(byId.get("acp-sdk")).toMatchObject({ name: "@agentclientprotocol/sdk", license: "Apache-2.0" });
-  expect(byId.get("zod")).toMatchObject({ name: "Zod", license: "MIT" });
+  expect(byId.get("capacitor")).toMatchObject({ name: "Capacitor", license: "MIT" });
   expect(byId.get("croner")).toMatchObject({ name: "croner", license: "MIT" });
+  expect(byId.get("eta")).toMatchObject({ name: "eta (0xfe-project/eta)", license: "MIT" });
+  expect(byId.get("fastsh")).toMatchObject({ name: "FastSH (QwinkleTee/fastsh)", license: "MIT" });
+  expect(byId.get("helix-mono")).toMatchObject({ name: "Helix Mono", license: "SIL OFL 1.1" });
+  expect(byId.get("huacnlee-cargo")).toMatchObject({
+    name: "huacnlee/cargo",
+    license: "MIT OR Apache-2.0",
+  });
+  expect(byId.get("noop")).toMatchObject({ name: "huacnlee/noop", license: "MIT" });
+  expect(byId.get("jsqr")).toMatchObject({ name: "jsQR", license: "Apache-2.0" });
+  expect(byId.get("mcp-sdk")).toMatchObject({
+    name: "Model Context Protocol SDK (@modelcontextprotocol/sdk)",
+    license: "MIT",
+  });
+  expect(byId.get("nsh")).toMatchObject({ name: "nsh", license: "Apache-2.0" });
   expect(byId.get("parse-diff")).toMatchObject({ name: "parse-diff", license: "MIT" });
   expect(byId.get("react")).toMatchObject({ name: "React", license: "MIT" });
-  expect(byId.get("capacitor")).toMatchObject({ name: "Capacitor", license: "MIT" });
-  expect(byId.get("jsqr")).toMatchObject({ name: "jsQR", license: "Apache-2.0" });
+  expect(byId.get("solar-icons")).toMatchObject({ name: "Solar Icons", license: "CC BY 4.0" });
+  expect(byId.get("sqlite")).toMatchObject({ name: "SQLite", license: "Public Domain" });
+  expect(byId.get("orca")).toMatchObject({ name: "stablyai/orca", license: "MIT" });
+  expect(byId.get("zod")).toMatchObject({ name: "Zod", license: "MIT" });
 
-  // Removed non-code inspiration-only projects and unbundled fonts
-  for (const excluded of ["0xfe-project/eta", "huacnlee/noop", "stablyai/orca", "JetBrains"]) {
-    expect(OPEN_SOURCE_NOTICES.some((item) => item.name.includes(excluded))).toBe(false);
+  // Strictly sorted A-Z (case-insensitive)
+  for (let i = 1; i < OPEN_SOURCE_NOTICES.length; i += 1) {
+    const prev = OPEN_SOURCE_NOTICES[i - 1]!.name.toLowerCase();
+    const cur = OPEN_SOURCE_NOTICES[i]!.name.toLowerCase();
+    expect(prev < cur).toBe(true);
+    expect(OPEN_SOURCE_NOTICES[i - 1]!.name.localeCompare(OPEN_SOURCE_NOTICES[i]!.name, "en", { sensitivity: "base" })).toBeLessThan(0);
   }
 
-  const allowedSpdx = new Set(["Apache-2.0", "MIT", "SIL OFL 1.1"]);
+  const allowedLicenses = new Set([
+    "Apache-2.0",
+    "CC BY 4.0",
+    "MIT",
+    "MIT OR Apache-2.0",
+    "Public Domain",
+    "SIL OFL 1.1",
+  ]);
   for (const item of OPEN_SOURCE_NOTICES) {
-    expect(allowedSpdx.has(item.license)).toBe(true);
+    expect(allowedLicenses.has(item.license)).toBe(true);
   }
 });
 
@@ -343,6 +372,7 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   expect(app.openedUrls()).toContain(NSH_WEBSITE_URL);
 
   const zhJoined = app.texts().join("\n");
+  expect(zhJoined).toContain("v0.1.00");
   expect(zhJoined).toContain("TALK TO ME.");
   expect(zhJoined).not.toContain("本地优先 · 两层直控 AI 软件工程编排指挥台");
   expect(zhJoined).toContain("nsh · Rust Native GPUI / Direct2D");
@@ -351,13 +381,15 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   expect(zhJoined).toContain("检查更新");
   expect(zhJoined).toContain("访问官网");
   expect(zhJoined).toContain("开源致谢");
+  expect(zhJoined).toContain("按项目名称首字母顺序排列（A–Z）");
   expect(zhJoined).not.toContain("THIRD_PARTY_NOTICES");
   // Never mislabel Windows as "Windows 10.0"
   expect(zhJoined).not.toContain("Windows 10.0");
 
-  // Notices drawer: expanded by default, title flush with hero left edge, lists bundled Helix Mono font
+  // Notices drawer: expanded by default, title flush with hero left edge, lists all 18 items strictly A-Z
   const noticesTitle = app.layout("id:settings-about-notices-title");
   expect(noticesTitle).not.toBeNull();
+  expect(app.layout("id:settings-about-notices-sort-note")).not.toBeNull();
   if (aboutWordmark && noticesTitle) {
     expect(noticesTitle.x).toBe(aboutWordmark.x);
   }
@@ -365,9 +397,6 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   for (const item of OPEN_SOURCE_NOTICES) {
     expect(app.layout(`id:settings-about-notice-${item.id}`)).not.toBeNull();
   }
-  expect(app.layout("id:settings-about-notice-eta")).toBeNull();
-  expect(app.layout("id:settings-about-notice-noop")).toBeNull();
-  expect(app.layout("id:settings-about-notice-orca")).toBeNull();
   const noticesTexts = app.texts().join("\n");
   expect(noticesTexts).toContain("Helix Mono");
   expect(noticesTexts).toContain("Bun");
@@ -375,9 +404,12 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   expect(noticesTexts).toContain("@agentclientprotocol/sdk");
   expect(noticesTexts).toContain("Capacitor");
   expect(noticesTexts).toContain("jsQR");
-  expect(noticesTexts).not.toContain("0xfe-project/eta");
-  expect(noticesTexts).not.toContain("huacnlee/noop");
-  expect(noticesTexts).not.toContain("stablyai/orca");
+  expect(noticesTexts).toContain("huacnlee/cargo");
+  expect(noticesTexts).toContain("Solar Icons");
+  expect(noticesTexts).toContain("SQLite");
+  expect(noticesTexts).toContain("0xfe-project/eta");
+  expect(noticesTexts).toContain("huacnlee/noop");
+  expect(noticesTexts).toContain("stablyai/orca");
   expect(noticesTexts).not.toContain("JetBrains Mono");
   const expandedCard = app.layout("id:settings-about-notices-card");
   expect(expandedCard).not.toBeNull();
@@ -456,6 +488,8 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   expect(enJoined).toContain("Native Shell");
   expect(enJoined).toContain("Check Updates");
   expect(enJoined).toContain("Website");
+  expect(enJoined).toContain("v0.1.00");
   expect(enJoined).toContain("Open Source Notices");
+  expect(enJoined).toContain("Listed alphabetically by project name (A–Z)");
   expect(enJoined).not.toContain("THIRD_PARTY_NOTICES");
 });

@@ -18,6 +18,7 @@ import {
 } from "@anna/shared";
 import { createRepositories } from "../src/db/repos/index.ts";
 import { AnnaSqlite } from "../src/db/sqlite.ts";
+import { seedDefaultRoleProfilesAndGroups } from "../src/db/schema.ts";
 import { SkillsService } from "../src/cli-supply/skills-service.ts";
 import {
   listUnifiedAgentProfileViews,
@@ -106,6 +107,7 @@ describe("Wave 2 N-P0-1: Restrained AgentProfile, Bot toolPolicy & ProjectTeamTe
   test("Opt-in bot_scoped_memory requires scopedMemory=true and never leaks into global_memory", () => {
     const { sqlite, repos } = makeTempDb();
     try {
+      seedDefaultRoleProfilesAndGroups(sqlite.db);
       repos.agentProfiles.seedBuiltinProfiles();
       // prof_pr_reviewer has scopedMemory: false -> throws
       expect(() =>
@@ -132,6 +134,7 @@ describe("Wave 2 N-P0-1: Restrained AgentProfile, Bot toolPolicy & ProjectTeamTe
   test("ProjectTeamTemplate CRUD + Built-in orchestration skills (anna-advisor/committee/handoff)", () => {
     const { dir, sqlite, repos } = makeTempDb();
     try {
+      seedDefaultRoleProfilesAndGroups(sqlite.db);
       repos.agentProfiles.seedBuiltinProfiles();
       const team = repos.agentProfiles.upsertTeam({
         projectId: null,
@@ -173,6 +176,7 @@ describe("Wave 2 N-P0-1: Restrained AgentProfile, Bot toolPolicy & ProjectTeamTe
 
     const { sqlite, repos } = makeTempDb();
     try {
+      seedDefaultRoleProfilesAndGroups(sqlite.db);
       repos.agentProfiles.seedBuiltinProfiles();
       const freshFrontend = repos.agentProfiles.getProfile("prof_frontend_craft")!;
       expect(isBuiltinAgentProfileModified(freshFrontend)).toBe(false);
@@ -219,6 +223,7 @@ describe("Wave 2 N-P0-1: Restrained AgentProfile, Bot toolPolicy & ProjectTeamTe
   test("C-113: Unified role_profiles absorbs toolPolicy/scopedMemory, resolves legacy aliases safely, and supports scoped memory", () => {
     const { sqlite, repos } = makeTempDb();
     try {
+      seedDefaultRoleProfilesAndGroups(sqlite.db);
       repos.agentProfiles.seedBuiltinProfiles();
 
       // 1. Built-in unified roles have deduplicated default read-only / writable policies

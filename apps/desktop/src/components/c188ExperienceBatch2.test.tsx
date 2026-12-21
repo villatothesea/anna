@@ -544,9 +544,11 @@ test("C-188 chk_94 · Settings Tools tab custom CLI tools UI: dynamic select/tog
   await app.press("id:settings-tab-fastsh");
   await app.waitUntil(() => app.layout("id:settings-custom-tools-section") !== null);
 
-  // 1. Seeded demo custom CLI tool renders with dynamic select/toggle/text fields
+  // 1. Seeded demo custom CLI tool renders collapsed by default; expand to access dynamic fields
   expect(app.layout("id:custom-tool-card-uv-python")).not.toBeNull();
   expect(app.layout("id:custom-tool-status-uv-python")).not.toBeNull();
+  expect(app.layout("id:custom-tool-body-uv-python")).toBeNull();
+  await app.press("id:custom-tool-header-uv-python");
   expect(app.layout("id:custom-tool-fields-uv-python")).not.toBeNull();
 
   // 2. Select preset change persists via tools.upsertCustom (runApply=true) & shows apply notice
@@ -631,6 +633,8 @@ test("C-188 chk_94 · Settings Tools tab custom CLI tools UI: dynamic select/tog
 
   expect(app.layout("id:custom-tools-empty")).toBeNull();
   expect(app.layout("id:custom-tool-card-sccache")).not.toBeNull();
+  expect(app.layout("id:custom-tool-body-sccache")).toBeNull();
+  await app.press("id:custom-tool-expand-sccache");
   expect(app.layout("id:custom-tool-fields-sccache")).not.toBeNull();
   expect(
     toolRpcs().some(

@@ -159,10 +159,10 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
 
     // 1. Update hostName & persist
     const updated = await client.call("remote.updateConfig", {
-      hostName: "WORKSTATION-PC",
+      hostName: "DEMO-PC",
       relayUrl: "https://relay.example.com",
     });
-    expect(updated.config.hostName).toBe("WORKSTATION-PC");
+    expect(updated.config.hostName).toBe("DEMO-PC");
     expect(updated.config.relayUrl).toBe("https://relay.example.com");
     const hostId = updated.config.hostId;
 
@@ -170,7 +170,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     const { pairing } = await client.call("remote.createPairing", {});
     expect(pairing.pairingCode).toMatch(/^\d{6}$/);
     expect(pairing.hostId).toBe(hostId);
-    expect(pairing.hostName).toBe("WORKSTATION-PC");
+    expect(pairing.hostName).toBe("DEMO-PC");
     expect(pairing.hostPubKey).toBeTruthy();
     expect(pairing.relayUrl).toBe("https://relay.example.com");
     expect(pairing.qrPayload).toBeTruthy();
@@ -230,7 +230,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     expect(exchanged.deviceToken.startsWith("anna_dev_")).toBe(true);
     expect(exchanged.device.name).toBe("Pixel Fold");
     expect(exchanged.device.deviceType).toBe("mobile");
-    expect(exchanged.hostName).toBe("WORKSTATION-PC");
+    expect(exchanged.hostName).toBe("DEMO-PC");
 
     // 4. Reusing the same pairing code must fail (one-time)
     let replayErr: unknown = null;
@@ -277,7 +277,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     const restarted = createDaemonInstance({ annaHome: env.annaHome });
     const persistedCfg = restarted.daemon.remoteService.getConfig();
     expect(persistedCfg.hostId).toBe(hostId);
-    expect(persistedCfg.hostName).toBe("WORKSTATION-PC");
+    expect(persistedCfg.hostName).toBe("DEMO-PC");
     expect(persistedCfg.relayUrl).toBe("https://relay.example.com");
   });
 
@@ -383,7 +383,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
 
     const env = createDaemonInstance();
     env.daemon.remoteService.updateConfig({
-      hostName: "WORKSTATION-PC",
+      hostName: "DEMO-PC",
       relayEnabled: true,
       relayUrl: relayInfo.httpUrl,
       relaySecret: "e2e-relay-secret",
@@ -412,7 +412,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
       device: { id: string };
       hostName: string;
     };
-    expect(pairData.hostName).toBe("WORKSTATION-PC");
+    expect(pairData.hostName).toBe("DEMO-PC");
 
     // 2. Connect remote client WS via Relay with deviceToken
     const remoteWs = await openRawWs(
@@ -425,18 +425,18 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     const cfgReply = JSON.parse(await cfgReplyPromise) as {
       result?: { config?: { hostName: string; relayStatus: string } };
     };
-    expect(cfgReply.result?.config?.hostName).toBe("WORKSTATION-PC");
+    expect(cfgReply.result?.config?.hostName).toBe("DEMO-PC");
     expect(cfgReply.result?.config?.relayStatus).toBe("connected");
 
     // 4. Broadcast journal event from Daemon reaches remote client via Relay
     const eventPromise = waitWsMessage(remoteWs, (raw) => raw.includes("remote.configUpdated"));
-    env.daemon.remoteService.updateConfig({ hostName: "ALEX-WORKSTATION" });
+    env.daemon.remoteService.updateConfig({ hostName: "DEMO-WORKSTATION" });
     const eventMsg = JSON.parse(await eventPromise) as {
       method: string;
       params: { type: string; payload: { config: { hostName: string } } };
     };
     expect(eventMsg.method).toBe("anna.event");
-    expect(eventMsg.params.payload.config.hostName).toBe("ALEX-WORKSTATION");
+    expect(eventMsg.params.payload.config.hostName).toBe("DEMO-WORKSTATION");
 
     // 5. Revoking device kicks client through Relay
     const kickPromise = waitWsClose(remoteWs);
@@ -450,10 +450,10 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     const relayInfo = relay.start();
     registerCleanup(() => relay.stop());
 
-    // Host A: Windows ANNA ("WORKSTATION-PC")
+    // Host A: Windows ANNA ("DEMO-PC")
     const winEnv = createDaemonInstance();
     winEnv.daemon.remoteService.updateConfig({
-      hostName: "WORKSTATION-PC",
+      hostName: "DEMO-PC",
       relayEnabled: true,
       relayUrl: relayInfo.httpUrl,
     });
@@ -510,7 +510,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     const sent = await winClient.call("remote.sendToPeer", {
       peerId: added.peer.id,
       channel: "anna",
-      text: "Hello Mac ANNA from WORKSTATION-PC!",
+      text: "Hello Mac ANNA from DEMO-PC!",
     });
     expect(sent.ok).toBe(true);
     expect(sent.hostName).toBe("MacBook Pro");
@@ -518,7 +518,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     // Verify message arrived in Mac ANNA's chat history
     await waitForCondition(() => {
       const history = macEnv.daemon.repos.messages.listHistory({ channel: "anna", limit: 20 });
-      return history.messages.some((m) => m.contentMd.includes("Hello Mac ANNA from WORKSTATION-PC!"));
+      return history.messages.some((m) => m.contentMd.includes("Hello Mac ANNA from DEMO-PC!"));
     });
 
     // Remove peer cleanly
@@ -527,17 +527,17 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
     expect(removed.peers).toHaveLength(0);
   });
 
-  test("Paseo pure-relay 6-digit code exchange (without hostId) + E2EE X25519/AES-GCM tunnel", async () => {
-    const relay = new AnnaRelayServer({ host: "127.0.0.1", port: 0, relaySecret: "paseo-secret" });
+  test("Pure-relay 6-digit code exchange (without hostId) + E2EE X25519/AES-GCM tunnel", async () => {
+    const relay = new AnnaRelayServer({ host: "127.0.0.1", port: 0, relaySecret: "relay-test-secret" });
     const relayInfo = relay.start();
     registerCleanup(() => relay.stop());
 
     const env = createDaemonInstance();
-    // Saving relayUrl auto-enables relayEnabled in Paseo pure-relay mode
+    // Saving relayUrl auto-enables relayEnabled in pure-relay mode
     const cfg = env.daemon.remoteService.updateConfig({
-      hostName: "ALEX-DESK",
+      hostName: "DEMO-DESK",
       relayUrl: relayInfo.httpUrl,
-      relaySecret: "paseo-secret",
+      relaySecret: "relay-test-secret",
     });
     expect(cfg.relayEnabled).toBe(true);
     expect(cfg.hostPubKey.length).toBeGreaterThan(20);
@@ -576,7 +576,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
       relayUrl: string;
     };
     expect(exchanged.hostId).toBe(cfg.hostId);
-    expect(exchanged.hostName).toBe("ALEX-DESK");
+    expect(exchanged.hostName).toBe("DEMO-DESK");
     expect(exchanged.hostPubKey).toBe(cfg.hostPubKey);
     expect(exchanged.deviceToken.startsWith("anna_dev_")).toBe(true);
 
@@ -629,7 +629,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
       result?: { config?: { hostName: string } };
     };
     expect(decryptedRes.id).toBe(77);
-    expect(decryptedRes.result?.config?.hostName).toBe("ALEX-DESK");
+    expect(decryptedRes.result?.config?.hostName).toBe("DEMO-DESK");
 
     // 6. Plaintext request or replayed seq=1 after E2EE upgrade must be rejected
     const rejectPlainPromise = waitWsMessage(mobileWs);
@@ -644,7 +644,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
 
     // 7. Journal broadcast arrives encrypted with AES-GCM
     const encEventPromise = waitWsMessage(mobileWs);
-    env.daemon.remoteService.updateConfig({ hostName: "ALEX-DESK-E2EE" });
+    env.daemon.remoteService.updateConfig({ hostName: "DEMO-DESK-E2EE" });
     const encEventRaw = JSON.parse(await encEventPromise);
     expect(isE2eeEnvelope(encEventRaw)).toBe(true);
     const decryptedEvent = JSON.parse(await decryptE2eePayload(sessionKey, encEventRaw, "s2c")) as {
@@ -652,7 +652,7 @@ describe("T53 Remote Relay, Pairing, Auth & Cross-Machine Peers", () => {
       params: { payload: { config: { hostName: string } } };
     };
     expect(decryptedEvent.method).toBe("anna.event");
-    expect(decryptedEvent.params.payload.config.hostName).toBe("ALEX-DESK-E2EE");
+    expect(decryptedEvent.params.payload.config.hostName).toBe("DEMO-DESK-E2EE");
   });
 
   test("LAN-only pairing (no Relay configured) exchanges 6-digit code via POST /api/remote/pair with complete hostId & deviceToken", async () => {

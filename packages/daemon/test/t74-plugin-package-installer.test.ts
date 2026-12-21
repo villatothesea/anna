@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   ANNA_PLUGIN_HOST_APP,
   isAnnaPluginFileName,
@@ -90,7 +90,7 @@ function makeService(opts?: {
     pluginsDir,
     journal,
     platform: opts?.platform ?? "win32",
-    resolveDefaultExePath: () => (opts && "exePath" in opts ? opts.exePath ?? null : "C:\\Program Files\\ANNA\\ANNA.exe"),
+    resolveDefaultExePath: () => (opts && "exePath" in opts ? opts.exePath ?? null : "C:\\Programs\\ANNA\\ANNA.exe"),
     runRegCommand: opts?.runRegCommand,
     listProjectRoots: opts?.listProjectRoots,
   });
@@ -262,7 +262,7 @@ describe("t74: .annaplugin package installer, validator, association & IPC", () 
 
     const { service } = makeService({
       platform: "win32",
-      exePath: "C:\\Program Files\\ANNA\\ANNA.exe",
+      exePath: "C:\\Programs\\ANNA\\ANNA.exe",
       runRegCommand: mockReg,
     });
 
@@ -273,10 +273,10 @@ describe("t74: .annaplugin package installer, validator, association & IPC", () 
     const ensured = service.ensureFileAssociation();
     expect(ensured.registered).toBe(true);
     expect(ensured.progId).toBe(ANNA_PLUGIN_PROG_ID);
-    expect(ensured.command).toBe('"C:\\Program Files\\ANNA\\ANNA.exe" --install-plugin "%1"');
+    expect(ensured.command).toBe('"C:\\Programs\\ANNA\\ANNA.exe" --install-plugin "%1"');
     expect(store.get("HKCU\\Software\\Classes\\.annaplugin::(Default)")).toBe(ANNA_PLUGIN_PROG_ID);
     expect(store.get(`HKCU\\Software\\Classes\\${ANNA_PLUGIN_PROG_ID}\\shell\\open\\command::(Default)`)).toBe(
-      '"C:\\Program Files\\ANNA\\ANNA.exe" --install-plugin "%1"',
+      '"C:\\Programs\\ANNA\\ANNA.exe" --install-plugin "%1"',
     );
 
     const after = service.getAssociationStatus();
@@ -351,7 +351,7 @@ describe("t74: .annaplugin package installer, validator, association & IPC", () 
   });
 
   test("validates the real standalone anna-mathfield.annaplugin package artifact when present", () => {
-    const mathfieldPkg = "C:\\Workspace\\anna\\dist\\plugins\\anna-mathfield.annaplugin";
+    const mathfieldPkg = resolve(import.meta.dir, "../../../dist/plugins/anna-mathfield.annaplugin");
     if (!existsSync(mathfieldPkg)) return;
     const { pluginsDir, service } = makeService();
     const preview = service.inspect({ filePath: mathfieldPkg });

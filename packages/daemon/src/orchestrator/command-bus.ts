@@ -53,6 +53,7 @@ import {
 } from "./attachment-helpers.ts";
 import { detectProjectLogo } from "../config/logo-detector.ts";
 import type { AnnaPaths } from "../config/paths.ts";
+import type { VisualReviewService } from "../server/visual-review-service.ts";
 import type { EventJournal } from "../db/event-journal.ts";
 import type { ProjectRecord, Repositories } from "../db/repos/index.ts";
 import {
@@ -223,6 +224,8 @@ export interface CommandBusDeps {
   cargoCacheManager?: CargoCacheManager;
   /** Optional declarative custom CLI tool registry (`~/.anna/tools/*.json`) for Worker env & prompt hints. */
   customToolsService?: CustomToolsService;
+  /** Lazy accessor for daemon-hosted VisualReviewService (used by `anna_open_visual_review` MCP tool). */
+  getVisualReviewService?: () => VisualReviewService | undefined;
 }
 
 function conversationKeyFromTraceScope(scope: AgentTraceScopeDTO): string | null {
@@ -1899,7 +1902,7 @@ export class CommandBus {
       this.deps.networkRecovery?.cancelSession(conv);
     }
     const mode: ChatDeliveryMode =
-      input.deliveryMode ?? this.deps.repos.settings.getFullSettings().defaultBusySendMode ?? "queue";
+      input.deliveryMode ?? this.deps.repos.settings.getFullSettings().defaultBusySendMode ?? "steer";
     const enqueue = (override?: { mode?: ChatDeliveryMode; prioritize?: boolean }) =>
       this.enqueueChat(target, {
         text: input.text,
@@ -5310,7 +5313,7 @@ export class CommandBus {
   }
 
   /**
-   * Transitions a Worker to `failed` with structured Paseo-style failure diagnostics,
+   * Transitions a Worker to `failed` with structured failure diagnostics,
    * persists a red system message into the Worker's chat stream, and immediately escalates
    * to ANNA Global via `[ANNA SubAgent Auto-Wake]` (unless the turn was explicitly aborted).
    */

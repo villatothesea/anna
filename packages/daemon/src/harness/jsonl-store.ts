@@ -1,6 +1,5 @@
 /**
  * Cold JSONL disk logger for raw high-frequency CLI stream frames.
- * Inspired by 0xfe-project/eta (MIT) packages/eta-storage-jsonl.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";

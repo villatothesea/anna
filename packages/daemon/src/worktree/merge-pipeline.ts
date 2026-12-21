@@ -1,6 +1,5 @@
 /**
  * 4-Step Controlled Merge & Verification Pipeline.
- * Inspired by huacnlee/noop (MIT) src/merge.ts.
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";

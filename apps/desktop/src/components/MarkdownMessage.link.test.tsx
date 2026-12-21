@@ -113,8 +113,8 @@ test("SelectionSnapshotTracker suppresses link press during/after drag selection
 });
 
 test("isHtmlFilePath accurately distinguishes local .html/.htm files from code, Markdown, images, and binaries", () => {
-  expect(isHtmlFilePath("C:\\Workspace\\anna\\docs\\brand\\mathfield-logo\\index.html")).toBe(true);
-  expect(isHtmlFilePath("file:///C:/Workspace/anna/docs/brand/mathfield-logo/index.html")).toBe(true);
+  expect(isHtmlFilePath("C:\\workspace\\project\\docs\\brand\\mathfield-logo\\index.html")).toBe(true);
+  expect(isHtmlFilePath("file:///C:/workspace/project/docs/brand/mathfield-logo/index.html")).toBe(true);
   expect(isHtmlFilePath("file:///E:/docs/page.htm#hero")).toBe(true);
   expect(isHtmlFilePath("E:\\docs\\PREVIEW.HTML?v=1#top")).toBe(true);
   expect(isHtmlFilePath("E:\\docs\\index.html:12")).toBe(true);
@@ -148,12 +148,12 @@ test("resolveMarkdownLinkAction & dispatchMarkdownLinkAction route .html/.htm to
 
   // 1. Local .html & .htm (both file:/// URI and bare Windows path chips) -> browser_file
   dispatchMarkdownLinkAction(
-    resolveMarkdownLinkAction("file:///C:/Workspace/anna/docs/brand/mathfield-logo/index.html"),
+    resolveMarkdownLinkAction("file:///C:/workspace/project/docs/brand/mathfield-logo/index.html"),
     handlers,
   );
   dispatchMarkdownLinkAction(
     resolveFileChipClickAction({
-      path: "C:\\Workspace\\anna\\docs\\brand\\mathfield-logo\\index.htm",
+      path: "C:\\workspace\\project\\docs\\brand\\mathfield-logo\\index.htm",
       label: "index.htm",
     }),
     handlers,
@@ -187,11 +187,11 @@ test("resolveMarkdownLinkAction & dispatchMarkdownLinkAction route .html/.htm to
   expect(calls).toEqual([
     {
       handler: "browser_file",
-      target: "C:\\Workspace\\anna\\docs\\brand\\mathfield-logo\\index.html",
+      target: "C:\\workspace\\project\\docs\\brand\\mathfield-logo\\index.html",
     },
     {
       handler: "browser_file",
-      target: "C:\\Workspace\\anna\\docs\\brand\\mathfield-logo\\index.htm",
+      target: "C:\\workspace\\project\\docs\\brand\\mathfield-logo\\index.htm",
     },
     { handler: "right_pane", target: "E:\\Repo\\src\\annaClient.ts" },
     { handler: "right_pane", target: "E:\\Repo\\README.md" },
@@ -246,7 +246,7 @@ test("UI: clicking Markdown & bare http/https links opens OS default browser via
         senderKind: "anna",
         senderName: "ANNA",
         contentMd:
-          "[DocsSite](https://example.com/docs)\n\nhttp://127.0.0.1:4173/app\n\n[index.html](file:///C:/Workspace/anna/docs/brand/mathfield-logo/index.html)\n\n[legacy.htm](file:///C:/Workspace/anna/docs/legacy.htm)\n\n裸路径：C:\\Workspace\\anna\\docs\\report.html\n\n[annaClient.ts](file:///E:/Repo/src/annaClient.ts)",
+          "[DocsSite](https://example.com/docs)\n\nhttp://127.0.0.1:4173/app\n\n[index.html](file:///C:/workspace/project/docs/brand/mathfield-logo/index.html)\n\n[legacy.htm](file:///C:/workspace/project/docs/legacy.htm)\n\n裸路径：C:\\workspace\\project\\docs\\report.html\n\n[annaClient.ts](file:///E:/Repo/src/annaClient.ts)",
         createdAt: Date.now(),
       },
     },
@@ -261,21 +261,21 @@ test("UI: clicking Markdown & bare http/https links opens OS default browser via
   const openedCountBeforeHtml = app.openedUrls().length;
   await app.press("id:md-file-link-index.html");
   expect(fsOpenCalls().at(-1)?.params).toEqual({
-    path: "C:\\Workspace\\anna\\docs\\brand\\mathfield-logo\\index.html",
+    path: "C:\\workspace\\project\\docs\\brand\\mathfield-logo\\index.html",
     mode: "browser",
   });
   expect(app.layout("id:right-code-pane")).toBeNull();
 
   await app.press("id:md-file-link-legacy.htm");
   expect(fsOpenCalls().at(-1)?.params).toEqual({
-    path: "C:\\Workspace\\anna\\docs\\legacy.htm",
+    path: "C:\\workspace\\project\\docs\\legacy.htm",
     mode: "browser",
   });
   expect(app.layout("id:right-code-pane")).toBeNull();
 
-  await app.press("id:md-file-link-E_Demo_VibeCoding_ANNA_docs_report.html");
+  await app.press("id:md-file-link-C_workspace_project_docs_report.html");
   expect(fsOpenCalls().at(-1)?.params).toEqual({
-    path: "C:\\Workspace\\anna\\docs\\report.html",
+    path: "C:\\workspace\\project\\docs\\report.html",
     mode: "browser",
   });
   expect(app.layout("id:right-code-pane")).toBeNull();

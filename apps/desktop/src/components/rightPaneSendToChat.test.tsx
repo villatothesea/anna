@@ -281,7 +281,7 @@ test("RightPane MD & Code preview context menu uses ContextMenuHost, jumps to ge
         taskTitle: "撰写产品方案",
         status: "waiting",
         branch: "wt/writer-ctx",
-        worktreePath: "C:\\Workspace\\anna\\.worktrees\\wt-writer-ctx",
+        worktreePath: "C:\\workspace\\project\\.worktrees\\wt-writer-ctx",
         isolationMode: "worktree",
       },
     },
@@ -298,7 +298,7 @@ test("RightPane MD & Code preview context menu uses ContextMenuHost, jumps to ge
         senderKind: "anna",
         senderName: "ANNA",
         contentMd:
-          "方案初稿：[PROPOSAL.md](file:///C:/Workspace/anna/.worktrees/wt-writer-ctx/docs/PROPOSAL.md)\n\n代码：[index.ts](file:///C:/Workspace/anna/.worktrees/wt-writer-ctx/src/index.ts#L5-L12)",
+          "方案初稿：[PROPOSAL.md](file:///C:/workspace/project/.worktrees/wt-writer-ctx/docs/PROPOSAL.md)\n\n代码：[index.ts](file:///C:/workspace/project/.worktrees/wt-writer-ctx/src/index.ts#L5-L12)",
         createdAt: Date.now(),
       },
     },
@@ -321,7 +321,7 @@ test("RightPane MD & Code preview context menu uses ContextMenuHost, jumps to ge
   await app.press("id:ctx-right-copy");
   expect(app.layout("id:anna-context-menu")).toBeNull();
   expect(app.clipboard()).toBe(
-    "C:\\Workspace\\anna\\.worktrees\\wt-writer-ctx\\docs\\PROPOSAL.md",
+    "C:\\workspace\\project\\.worktrees\\wt-writer-ctx\\docs\\PROPOSAL.md",
   );
 
   // 4. Right-click -> Send to Chat: automatically switches left session to WRITER-BOT, keeps RightPane MD open, and populates composer quote bar without auto-sending

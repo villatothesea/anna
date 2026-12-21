@@ -547,6 +547,7 @@ export const RPC_PERMISSION_MATRIX: Record<RpcMethodName, RpcMethodPolicy> = {
   // ---- Web / `nsh` Independent Visual Pin Annotator ----
   "visualReview.open": localExec("visual_review:open"),
   "visualReview.list": readHuman("visual_review:read"),
+  "visualReview.discoverTargets": readHuman("visual_review:read"),
   "visualReview.submit": writeOp("visual_review:write"),
   "visualReview.close": writeOp("visual_review:write"),
 };

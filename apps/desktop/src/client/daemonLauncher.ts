@@ -314,8 +314,8 @@ async function resolveDaemonEntryScript(): Promise<string | null> {
   }
 
   // Standard Windows portable installation fallback
-  pushUnique("C:\\Program Files\\ANNA\\nsh\\annad.js");
-  pushUnique("C:/Program Files/ANNA/nsh/annad.js");
+  pushUnique("C:\\Programs\\ANNA\\nsh\\annad.js");
+  pushUnique("C:/Programs/ANNA/nsh/annad.js");
 
   for (const candidate of candidates) {
     try {

@@ -1,5 +1,5 @@
 /**
- * Cross-runtime End-to-End Encryption (E2EE) & Paseo-style Pairing URI helpers.
+ * Cross-runtime End-to-End Encryption (E2EE) & Pairing URI helpers.
  * Uses standard Web Crypto API (X25519 + HKDF-SHA256 + AES-256-GCM) with zero Node-only deps,
  * so Daemon (Bun), Desktop (WebView), and Mobile (Browser/Capacitor) share the exact same logic.
  */

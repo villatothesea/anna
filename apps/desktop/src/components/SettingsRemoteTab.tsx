@@ -15,12 +15,19 @@ import type {
   RemotePeerStatus,
 } from "../client/types";
 import { t, type Locale, type NoParamTranslationKey } from "../i18n";
-import { HOVER_TRANSITION } from "../theme/motion";
+import { HOVER_TRANSITION, isAppMotionReduced } from "../theme/motion";
 import { FONT_MONO, FONT_SANS, type NordPalette, fs } from "../theme/nord";
 import { resolveCardChrome } from "./BriefingBoard";
 import { statusBadgeBoxStyle, statusBadgeTextStyle } from "./Badge";
 import { structuralActionButtonStyle } from "./Button";
 import { SolarIcon } from "./Icons";
+import { LazyCollapsible } from "./MeasuredReveal";
+import {
+  SettingsExpandChevron,
+  settingsCollapsibleBodyStyle,
+  settingsCollapsibleCardStyle,
+  settingsCollapsibleIconBoxStyle,
+} from "./SettingsCollapsibleCard";
 import { SegmentedControl } from "./SlidingTabs";
 
 export interface SettingsRemoteTabProps {
@@ -137,6 +144,17 @@ export function SettingsRemoteTab(props: SettingsRemoteTabProps) {
   const peerAddBusy = signal(false);
   const peerAddError = signal<string | null>(null);
 
+  // Per-device / per-peer collapsible card expansion (default collapsed, matching Settings -> Plugins)
+  const expandedDevices = signal<Record<string, boolean>>({});
+  const isDeviceExpanded = (deviceId: string) => Boolean(expandedDevices()[deviceId]);
+  const toggleDeviceExpanded = (deviceId: string) => {
+    expandedDevices.update((cur) => ({ ...cur, [deviceId]: !cur[deviceId] }));
+  };
+  const expandedPeers = signal<Record<string, boolean>>({});
+  const isPeerCardExpanded = (peerId: string) => Boolean(expandedPeers()[peerId]);
+  const togglePeerCardExpanded = (peerId: string) => {
+    expandedPeers.update((cur) => ({ ...cur, [peerId]: !cur[peerId] }));
+  };
   // Per-peer expanded snapshot & message composer state
   const expandedPeerId = signal<string | null>(null);
   const snapshotLoadingPeerId = signal<string | null>(null);
@@ -1023,7 +1041,7 @@ export function SettingsRemoteTab(props: SettingsRemoteTabProps) {
       </View>
 
       {/* =================================================================
-          SECTION 2: 手机配对 (Paseo-style Pure-Relay QR + 6-digit code)
+          SECTION 2: 手机配对 (Pure-Relay QR + 6-digit code)
           ================================================================= */}
       <View testID="remote-card-pairing" style={cardStyle()}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -1277,7 +1295,7 @@ export function SettingsRemoteTab(props: SettingsRemoteTabProps) {
         </If>
 
         <If when={activeDevices().length > 0}>
-          <View testID="remote-devices-list" style={{ gap: 6 }}>
+          <View testID="remote-devices-list" style={{ gap: 8 }}>
             <Each of={activeDevices()} key={(d: PairedDeviceDTO) => d.id}>
               {(devAccessor) => {
                 const dev = () => devAccessor();
@@ -1286,108 +1304,156 @@ export function SettingsRemoteTab(props: SettingsRemoteTabProps) {
                     ? Boolean(dev().online)
                     : isDeviceRecentlyOnline(dev().lastSeenAt);
                 const transport = () => (isOnline() ? (dev().transport ?? null) : null);
+                const expanded = () => isDeviceExpanded(dev().id);
                 return (
                   <View
                     testID={`remote-device-row-${dev().id}`}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      paddingHorizontal: 9,
-                      paddingVertical: 7,
-                      borderRadius: props.palette().radius.sm,
-                      backgroundColor: props.palette().bgInput,
-                      borderWidth: 1,
-                      borderColor: props.palette().lineSubtle,
-                    }}
+                    style={settingsCollapsibleCardStyle(props.palette())}
                   >
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                        <View
-                          style={{
-                            width: 7,
-                            height: 7,
-                            borderRadius: 4,
-                            backgroundColor: isOnline()
-                              ? props.palette().greenText
-                              : props.palette().textMuted,
-                          }}
-                        />
-                        <Text
-                          style={{
-                            fontFamily: FONT_SANS,
-                            fontSize: fs(12),
-                            fontWeight: "600",
-                            color: props.palette().textPrimary,
-                          }}
-                        >
-                          {dev().name}
-                        </Text>
-                        <View style={statusBadgeBoxStyle(props.palette(), "neutral", { compact: true })}>
-                          <Text style={statusBadgeTextStyle(props.palette(), "neutral", { mono: true, compact: true })}>
-                            {t(
-                              store.locale(),
-                              dev().deviceType === "desktop"
-                                ? "settings.remoteDeviceTypeDesktop"
-                                : "settings.remoteDeviceTypeMobile",
-                            )}
-                          </Text>
-                        </View>
-                        {(() => {
-                          const trTone = () =>
-                            transport() === "lan" || (transport() !== "relay" && isOnline())
-                              ? ("success" as const)
-                              : ("neutral" as const);
-                          return (
-                            <View
-                              testID={`remote-device-transport-${dev().id}`}
-                              style={statusBadgeBoxStyle(props.palette(), trTone(), { compact: true })}
-                            >
-                              <Text style={statusBadgeTextStyle(props.palette(), trTone(), { mono: true, compact: true })}>
-                                {transport() === "lan"
-                                  ? t(store.locale(), "settings.remoteDeviceTransportLan")
-                                  : transport() === "relay"
-                                    ? t(store.locale(), "settings.remoteDeviceTransportRelay")
-                                    : t(
-                                        store.locale(),
-                                        isOnline()
-                                          ? "settings.remoteDeviceStatusOnline"
-                                          : "settings.remoteDeviceStatusOffline",
-                                      )}
-                              </Text>
-                            </View>
-                          );
-                        })()}
-                      </View>
-                      <Text
-                        testID={`remote-device-meta-${dev().id}`}
-                        style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}
-                      >
-                        {dev().clientId
-                          ? `${t(store.locale(), "settings.remoteDeviceClientId")}: ${dev().clientId} · ${formatRelativeTime(dev().lastSeenAt, store.locale())}`
-                          : formatRelativeTime(dev().lastSeenAt, store.locale())}
-                      </Text>
-                    </View>
                     <View
-                      role="button"
-                      testID={`remote-device-revoke-${dev().id}`}
-                      onPress={() => void store.revokeRemoteDevice(dev().id)}
-                      hoverStyle={{ backgroundColor: props.palette().redTint }}
                       style={{
-                        ...HOVER_TRANSITION,
-                        paddingHorizontal: 8,
-                        paddingVertical: 4,
-                        borderRadius: props.palette().radius.sm,
-                        borderWidth: 1,
-                        borderColor: props.palette().red,
-                        cursor: "pointer",
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        rowGap: 6,
+                        columnGap: 8,
                       }}
                     >
-                      <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().redText }}>
-                        {t(store.locale(), "settings.remoteDeviceRevoke")}
-                      </Text>
+                      <View
+                        role="button"
+                        testID={`remote-device-header-${dev().id}`}
+                        accessibilityState={{ expanded: expanded() }}
+                        onPress={() => toggleDeviceExpanded(dev().id)}
+                        hoverStyle={{ opacity: 0.88 }}
+                        style={{
+                          ...HOVER_TRANSITION,
+                          flexGrow: 1,
+                          flexShrink: 1,
+                          minWidth: 140,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <View style={settingsCollapsibleIconBoxStyle(props.palette())}>
+                          <SolarIcon
+                            name={dev().deviceType === "desktop" ? "terminal" : "widget"}
+                            size={15}
+                            color={props.palette().textPrimary}
+                          />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                          <View
+                            style={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: 4,
+                              backgroundColor: isOnline()
+                                ? props.palette().greenText
+                                : props.palette().textMuted,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <Text
+                            style={{
+                              fontFamily: FONT_SANS,
+                              fontSize: fs(12.5),
+                              fontWeight: "700",
+                              color: props.palette().textPrimary,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {dev().name}
+                          </Text>
+                          <View style={statusBadgeBoxStyle(props.palette(), "neutral", { compact: true })}>
+                            <Text style={statusBadgeTextStyle(props.palette(), "neutral", { mono: true, compact: true })}>
+                              {t(
+                                store.locale(),
+                                dev().deviceType === "desktop"
+                                  ? "settings.remoteDeviceTypeDesktop"
+                                  : "settings.remoteDeviceTypeMobile",
+                              )}
+                            </Text>
+                          </View>
+                          {(() => {
+                            const trTone = () =>
+                              transport() === "lan" || (transport() !== "relay" && isOnline())
+                                ? ("success" as const)
+                                : ("neutral" as const);
+                            return (
+                              <View
+                                testID={`remote-device-transport-${dev().id}`}
+                                style={statusBadgeBoxStyle(props.palette(), trTone(), { compact: true })}
+                              >
+                                <Text style={statusBadgeTextStyle(props.palette(), trTone(), { mono: true, compact: true })}>
+                                  {transport() === "lan"
+                                    ? t(store.locale(), "settings.remoteDeviceTransportLan")
+                                    : transport() === "relay"
+                                      ? t(store.locale(), "settings.remoteDeviceTransportRelay")
+                                      : t(
+                                          store.locale(),
+                                          isOnline()
+                                            ? "settings.remoteDeviceStatusOnline"
+                                            : "settings.remoteDeviceStatusOffline",
+                                        )}
+                                </Text>
+                              </View>
+                            );
+                          })()}
+                        </View>
+                      </View>
+
+                      <SettingsExpandChevron
+                        testID={`remote-device-expand-${dev().id}`}
+                        expanded={expanded}
+                        onPress={() => toggleDeviceExpanded(dev().id)}
+                        palette={props.palette}
+                      />
                     </View>
+
+                    <LazyCollapsible
+                      open={expanded}
+                      reveal={() => !isAppMotionReduced()}
+                      testID={`remote-device-reveal-${dev().id}`}
+                      content={() => (
+                        <View
+                          testID={`remote-device-body-${dev().id}`}
+                          style={settingsCollapsibleBodyStyle(props.palette())}
+                        >
+                          <Text
+                            testID={`remote-device-meta-${dev().id}`}
+                            style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}
+                          >
+                            {dev().clientId
+                              ? `${t(store.locale(), "settings.remoteDeviceClientId")}: ${dev().clientId} · ${formatRelativeTime(dev().lastSeenAt, store.locale())}`
+                              : formatRelativeTime(dev().lastSeenAt, store.locale())}
+                          </Text>
+                          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
+                            <View
+                              role="button"
+                              testID={`remote-device-revoke-${dev().id}`}
+                              onPress={() => void store.revokeRemoteDevice(dev().id)}
+                              hoverStyle={{ backgroundColor: props.palette().redTint }}
+                              style={{
+                                ...HOVER_TRANSITION,
+                                paddingHorizontal: 8,
+                                paddingVertical: 4,
+                                borderRadius: props.palette().radius.sm,
+                                borderWidth: 1,
+                                borderColor: props.palette().red,
+                                cursor: "pointer",
+                              }}
+                            >
+                              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().redText }}>
+                                {t(store.locale(), "settings.remoteDeviceRevoke")}
+                              </Text>
+                            </View>
+                          </View>
+                        </View>
+                      )}
+                    />
                   </View>
                 );
               }}
@@ -1546,41 +1612,65 @@ export function SettingsRemoteTab(props: SettingsRemoteTabProps) {
             <Each of={store.remotePeers()} key={(p: RemotePeerDTO) => p.id}>
               {(peerAccessor) => {
                 const peer = () => peerAccessor();
-                const isExpanded = () => expandedPeerId() === peer().id;
+                const isCardExpanded = () => isPeerCardExpanded(peer().id);
+                const isSnapshotExpanded = () => expandedPeerId() === peer().id;
                 const snapshot = () => store.remotePeerSnapshots()[peer().id] ?? null;
                 const sendFeedback = () => peerSendStatus()[peer().id] ?? null;
                 const meta = () => peerStatusMeta(peer().status, props.palette());
                 return (
                   <View
                     testID={`remote-peer-row-${peer().id}`}
-                    style={{
-                      padding: 9,
-                      gap: 8,
-                      borderRadius: props.palette().radius.sm,
-                      backgroundColor: props.palette().bgInput,
-                      borderWidth: 1,
-                      borderColor: props.palette().lineSubtle,
-                    }}
+                    style={settingsCollapsibleCardStyle(props.palette())}
                   >
-                    {/* Peer Header Row */}
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                    {/* Compact Plugin-style single-row collapsible header */}
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        rowGap: 6,
+                        columnGap: 8,
+                      }}
+                    >
+                      <View
+                        role="button"
+                        testID={`remote-peer-header-${peer().id}`}
+                        accessibilityState={{ expanded: isCardExpanded() }}
+                        onPress={() => togglePeerCardExpanded(peer().id)}
+                        hoverStyle={{ opacity: 0.88 }}
+                        style={{
+                          ...HOVER_TRANSITION,
+                          flexGrow: 1,
+                          flexShrink: 1,
+                          minWidth: 140,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <View style={settingsCollapsibleIconBoxStyle(props.palette())}>
+                          <SolarIcon name="globe" size={15} color={props.palette().textPrimary} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                           <View
                             style={{
                               width: 7,
                               height: 7,
                               borderRadius: 4,
                               backgroundColor: meta().dotColor,
+                              flexShrink: 0,
                             }}
                           />
                           <Text
                             testID={`remote-peer-display-name-${peer().id}`}
                             style={{
                               fontFamily: FONT_SANS,
-                              fontSize: fs(12),
-                              fontWeight: "600",
+                              fontSize: fs(12.5),
+                              fontWeight: "700",
                               color: props.palette().textPrimary,
+                              numberOfLines: 1,
                             }}
                           >
                             {peer().customName?.trim() || peer().hostName}
@@ -1596,7 +1686,7 @@ export function SettingsRemoteTab(props: SettingsRemoteTabProps) {
                               style={{
                                 fontFamily: FONT_MONO,
                                 fontSize: fs(10.5),
-                                color: props.palette().textMuted,
+                                color: props.palette().textFaint,
                               }}
                             >
                               {`(${peer().hostName})`}
@@ -1611,209 +1701,238 @@ export function SettingsRemoteTab(props: SettingsRemoteTabProps) {
                             </Text>
                           </View>
                         </View>
-                        <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}>
-                          {t(store.locale(), "settings.remotePeerSummary", {
-                            projects: peer().projectCount,
-                            workers: peer().activeWorkerCount,
-                          })}
-                        </Text>
                       </View>
 
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                        <View
-                          role="button"
-                          testID={`remote-peer-rename-btn-${peer().id}`}
-                          onPress={() =>
-                            renamingPeerId() === peer().id
-                              ? cancelRenamePeer()
-                              : startRenamePeer(peer())
-                          }
-                          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                          style={subtleBtnStyle()}
-                        >
-                          <SolarIcon name="edit" size={11} color={props.palette().textSecondary} />
-                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textSecondary }}>
-                            {t(store.locale(), "settings.remotePeerRenameBtn")}
-                          </Text>
-                        </View>
-                        <View
-                          role="button"
-                          testID={`remote-peer-snapshot-btn-${peer().id}`}
-                          onPress={() => void handleInspectPeer(peer().id)}
-                          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                          style={subtleBtnStyle()}
-                        >
-                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textSecondary }}>
-                            {t(store.locale(), "settings.remotePeerSnapshotBtn")}
-                          </Text>
-                        </View>
-                        <View
-                          role="button"
-                          testID={`remote-peer-remove-btn-${peer().id}`}
-                          onPress={() => void store.removeRemotePeer(peer().id)}
-                          hoverStyle={{ backgroundColor: props.palette().redTint }}
-                          style={{
-                            ...HOVER_TRANSITION,
-                            paddingHorizontal: 8,
-                            paddingVertical: 5,
-                            borderRadius: props.palette().radius.sm,
-                            borderWidth: 1,
-                            borderColor: props.palette().red,
-                            cursor: "pointer",
-                          }}
-                        >
-                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().redText }}>
-                            {t(store.locale(), "settings.remotePeerRemoveBtn")}
-                          </Text>
-                        </View>
-                      </View>
+                      <SettingsExpandChevron
+                        testID={`remote-peer-expand-${peer().id}`}
+                        expanded={isCardExpanded}
+                        onPress={() => togglePeerCardExpanded(peer().id)}
+                        palette={props.palette}
+                      />
                     </View>
 
-                    <If when={renamingPeerId() === peer().id}>
-                      <View
-                        testID={`remote-peer-rename-bar-${peer().id}`}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
-                      >
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Input
-                            testID={`remote-peer-rename-input-${peer().id}`}
-                            value={renamePeerDraft()}
-                            onChange={(e) => renamePeerDraft.set(e.value)}
-                            onSubmit={() => void saveRenamePeer(peer().id)}
-                            placeholder={t(store.locale(), "settings.remotePeerRenamePlaceholder")}
-                            style={inputStyle()}
-                          />
-                        </View>
+                    <LazyCollapsible
+                      open={isCardExpanded}
+                      reveal={() => !isAppMotionReduced()}
+                      testID={`remote-peer-reveal-${peer().id}`}
+                      content={() => (
                         <View
-                          role="button"
-                          testID={`remote-peer-rename-save-${peer().id}`}
-                          onPress={() => void saveRenamePeer(peer().id)}
-                          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                          style={primaryBtnStyle()}
+                          testID={`remote-peer-body-${peer().id}`}
+                          style={settingsCollapsibleBodyStyle(props.palette())}
                         >
-                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), fontWeight: "600", color: props.palette().structuralActionFg }}>
-                            {t(store.locale(), "settings.remotePeerRenameSave")}
-                          </Text>
-                        </View>
-                        <View
-                          role="button"
-                          testID={`remote-peer-rename-cancel-${peer().id}`}
-                          onPress={() => cancelRenamePeer()}
-                          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                          style={subtleBtnStyle()}
-                        >
-                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textSecondary }}>
-                            {t(store.locale(), "settings.remotePeerRenameCancel")}
-                          </Text>
-                        </View>
-                      </View>
-                    </If>
-
-                    <If when={Boolean(peer().lastError)}>
-                      <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().redText }}>
-                        {peer().lastError}
-                      </Text>
-                    </If>
-
-                    {/* Remote Snapshot Summary Drawer */}
-                    <If when={isExpanded()}>
-                      <View
-                        testID={`remote-peer-snapshot-panel-${peer().id}`}
-                        style={{
-                          padding: 8,
-                          gap: 6,
-                          borderRadius: props.palette().radius.sm,
-                          backgroundColor: props.palette().bgHeader,
-                          borderWidth: 1,
-                          borderColor: props.palette().lineSubtle,
-                        }}
-                      >
-                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}>
-                            {peer().hostId}
-                          </Text>
                           <View
-                            role="button"
-                            onPress={() => void handleInspectPeer(peer().id, true)}
-                            style={{ cursor: "pointer" }}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              flexWrap: "wrap",
+                              gap: 8,
+                            }}
                           >
-                            <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), color: props.palette().accentText }}>
-                              {t(store.locale(), "settings.remotePeerSnapshotRefresh")}
+                            <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}>
+                              {t(store.locale(), "settings.remotePeerSummary", {
+                                projects: peer().projectCount,
+                                workers: peer().activeWorkerCount,
+                              })}
                             </Text>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                              <View
+                                role="button"
+                                testID={`remote-peer-rename-btn-${peer().id}`}
+                                onPress={() =>
+                                  renamingPeerId() === peer().id
+                                    ? cancelRenamePeer()
+                                    : startRenamePeer(peer())
+                                }
+                                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                style={subtleBtnStyle()}
+                              >
+                                <SolarIcon name="edit" size={11} color={props.palette().textSecondary} />
+                                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textSecondary }}>
+                                  {t(store.locale(), "settings.remotePeerRenameBtn")}
+                                </Text>
+                              </View>
+                              <View
+                                role="button"
+                                testID={`remote-peer-snapshot-btn-${peer().id}`}
+                                onPress={() => void handleInspectPeer(peer().id)}
+                                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                style={subtleBtnStyle()}
+                              >
+                                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textSecondary }}>
+                                  {t(store.locale(), "settings.remotePeerSnapshotBtn")}
+                                </Text>
+                              </View>
+                              <View
+                                role="button"
+                                testID={`remote-peer-remove-btn-${peer().id}`}
+                                onPress={() => void store.removeRemotePeer(peer().id)}
+                                hoverStyle={{ backgroundColor: props.palette().redTint }}
+                                style={{
+                                  ...HOVER_TRANSITION,
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 5,
+                                  borderRadius: props.palette().radius.sm,
+                                  borderWidth: 1,
+                                  borderColor: props.palette().red,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().redText }}>
+                                  {t(store.locale(), "settings.remotePeerRemoveBtn")}
+                                </Text>
+                              </View>
+                            </View>
                           </View>
-                        </View>
 
-                        <If when={snapshotLoadingPeerId() === peer().id}>
-                          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textMuted }}>
-                            …
-                          </Text>
-                        </If>
+                          <If when={renamingPeerId() === peer().id}>
+                            <View
+                              testID={`remote-peer-rename-bar-${peer().id}`}
+                              style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+                            >
+                              <View style={{ flex: 1, minWidth: 0 }}>
+                                <Input
+                                  testID={`remote-peer-rename-input-${peer().id}`}
+                                  value={renamePeerDraft()}
+                                  onChange={(e) => renamePeerDraft.set(e.value)}
+                                  onSubmit={() => void saveRenamePeer(peer().id)}
+                                  placeholder={t(store.locale(), "settings.remotePeerRenamePlaceholder")}
+                                  style={inputStyle()}
+                                />
+                              </View>
+                              <View
+                                role="button"
+                                testID={`remote-peer-rename-save-${peer().id}`}
+                                onPress={() => void saveRenamePeer(peer().id)}
+                                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                style={primaryBtnStyle()}
+                              >
+                                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), fontWeight: "600", color: props.palette().structuralActionFg }}>
+                                  {t(store.locale(), "settings.remotePeerRenameSave")}
+                                </Text>
+                              </View>
+                              <View
+                                role="button"
+                                testID={`remote-peer-rename-cancel-${peer().id}`}
+                                onPress={() => cancelRenamePeer()}
+                                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                style={subtleBtnStyle()}
+                              >
+                                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textSecondary }}>
+                                  {t(store.locale(), "settings.remotePeerRenameCancel")}
+                                </Text>
+                              </View>
+                            </View>
+                          </If>
 
-                        <If when={Boolean(snapshot()) && snapshot()!.projects.length === 0}>
-                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textMuted }}>
-                            {t(store.locale(), "settings.remotePeerSnapshotEmpty")}
-                          </Text>
-                        </If>
+                          <If when={Boolean(peer().lastError)}>
+                            <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().redText }}>
+                              {peer().lastError}
+                            </Text>
+                          </If>
 
-                        <If when={Boolean(snapshot()) && snapshot()!.projects.length > 0}>
-                          <View style={{ gap: 4 }}>
-                            <Each of={snapshot()?.projects ?? []} key={(proj) => proj.id}>
-                              {(projAccessor) => (
-                                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11.5), color: props.palette().textPrimary }}>
-                                    {projAccessor().name}
-                                  </Text>
-                                  <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}>
-                                    {`${projAccessor().activeWorkers}/${projAccessor().totalWorkers}`}
+                          {/* Remote Snapshot Summary Drawer */}
+                          <If when={isSnapshotExpanded()}>
+                            <View
+                              testID={`remote-peer-snapshot-panel-${peer().id}`}
+                              style={{
+                                padding: 8,
+                                gap: 6,
+                                borderRadius: props.palette().radius.sm,
+                                backgroundColor: props.palette().bgHeader,
+                                borderWidth: 1,
+                                borderColor: props.palette().lineSubtle,
+                              }}
+                            >
+                              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}>
+                                  {peer().hostId}
+                                </Text>
+                                <View
+                                  role="button"
+                                  onPress={() => void handleInspectPeer(peer().id, true)}
+                                  style={{ cursor: "pointer" }}
+                                >
+                                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), color: props.palette().accentText }}>
+                                    {t(store.locale(), "settings.remotePeerSnapshotRefresh")}
                                   </Text>
                                 </View>
-                              )}
-                            </Each>
+                              </View>
+
+                              <If when={snapshotLoadingPeerId() === peer().id}>
+                                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textMuted }}>
+                                  …
+                                </Text>
+                              </If>
+
+                              <If when={Boolean(snapshot()) && snapshot()!.projects.length === 0}>
+                                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textMuted }}>
+                                  {t(store.locale(), "settings.remotePeerSnapshotEmpty")}
+                                </Text>
+                              </If>
+
+                              <If when={Boolean(snapshot()) && snapshot()!.projects.length > 0}>
+                                <View style={{ gap: 4 }}>
+                                  <Each of={snapshot()?.projects ?? []} key={(proj) => proj.id}>
+                                    {(projAccessor) => (
+                                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                                        <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11.5), color: props.palette().textPrimary }}>
+                                          {projAccessor().name}
+                                        </Text>
+                                        <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textMuted }}>
+                                          {`${projAccessor().activeWorkers}/${projAccessor().totalWorkers}`}
+                                        </Text>
+                                      </View>
+                                    )}
+                                  </Each>
+                                </View>
+                              </If>
+                            </View>
+                          </If>
+
+                          {/* Cross-Machine Message / Command Bar */}
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Input
+                                testID={`remote-peer-msg-input-${peer().id}`}
+                                value={peerMsgDrafts()[peer().id] ?? ""}
+                                onChange={(e) =>
+                                  peerMsgDrafts.update((m) => ({ ...m, [peer().id]: e.value }))
+                                }
+                                onSubmit={() => void handleSendToPeer(peer().id)}
+                                placeholder={t(store.locale(), "settings.remotePeerMsgPlaceholder")}
+                                style={inputStyle()}
+                              />
+                            </View>
+                            <View
+                              role="button"
+                              testID={`remote-peer-send-btn-${peer().id}`}
+                              onPress={() => void handleSendToPeer(peer().id)}
+                              hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                              style={primaryBtnStyle()}
+                            >
+                              <SolarIcon name="send" size={11} color={props.palette().structuralActionFg} />
+                              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), fontWeight: "600", color: props.palette().structuralActionFg }}>
+                                {t(store.locale(), "settings.remotePeerSendBtn")}
+                              </Text>
+                            </View>
                           </View>
-                        </If>
-                      </View>
-                    </If>
 
-                    {/* Cross-Machine Message / Command Bar */}
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Input
-                          testID={`remote-peer-msg-input-${peer().id}`}
-                          value={peerMsgDrafts()[peer().id] ?? ""}
-                          onChange={(e) =>
-                            peerMsgDrafts.update((m) => ({ ...m, [peer().id]: e.value }))
-                          }
-                          onSubmit={() => void handleSendToPeer(peer().id)}
-                          placeholder={t(store.locale(), "settings.remotePeerMsgPlaceholder")}
-                          style={inputStyle()}
-                        />
-                      </View>
-                      <View
-                        role="button"
-                        testID={`remote-peer-send-btn-${peer().id}`}
-                        onPress={() => void handleSendToPeer(peer().id)}
-                        hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                        style={primaryBtnStyle()}
-                      >
-                        <SolarIcon name="send" size={11} color={props.palette().structuralActionFg} />
-                        <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), fontWeight: "600", color: props.palette().structuralActionFg }}>
-                          {t(store.locale(), "settings.remotePeerSendBtn")}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <If when={Boolean(sendFeedback())}>
-                      <Text
-                        testID={`remote-peer-send-status-${peer().id}`}
-                        style={{
-                          fontFamily: FONT_MONO,
-                          fontSize: fs(10.5),
-                          color: sendFeedback()!.ok ? props.palette().greenText : props.palette().redText,
-                        }}
-                      >
-                        {sendFeedback()!.text}
-                      </Text>
-                    </If>
+                          <If when={Boolean(sendFeedback())}>
+                            <Text
+                              testID={`remote-peer-send-status-${peer().id}`}
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10.5),
+                                color: sendFeedback()!.ok ? props.palette().greenText : props.palette().redText,
+                              }}
+                            >
+                              {sendFeedback()!.text}
+                            </Text>
+                          </If>
+                        </View>
+                      )}
+                    />
                   </View>
                 );
               }}

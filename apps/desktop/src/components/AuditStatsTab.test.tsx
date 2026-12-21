@@ -420,7 +420,7 @@ test("C-114 chk_17 pure helpers: project roll-up pins ANNA first, caps at top 5,
 
   const projects = [
     { id: "proj-anna", name: "PROJECT ANNA" },
-    { id: "proj-qm", name: "QuairMatrix" },
+    { id: "proj-qm", name: "Web-Portal" },
     { id: "proj-sb", name: "SkillBro" },
     { id: "proj-ops", name: "Win-Ops" },
     { id: "proj-doc", name: "Docs" },
@@ -432,7 +432,7 @@ test("C-114 chk_17 pure helpers: project roll-up pins ANNA first, caps at top 5,
   expect(top5.length).toBe(5);
   expect(top5.map((r) => ({ kind: r.kind, name: r.name, turns: r.turns }))).toEqual([
     { kind: "anna", name: "ANNA", turns: 1 },
-    { kind: "project", name: "QuairMatrix", turns: 1 },
+    { kind: "project", name: "Web-Portal", turns: 1 },
     { kind: "project", name: "PROJECT ANNA", turns: 2 },
     { kind: "project", name: "SkillBro", turns: 1 },
     { kind: "project", name: "Win-Ops", turns: 1 },
@@ -443,7 +443,7 @@ test("C-114 chk_17 pure helpers: project roll-up pins ANNA first, caps at top 5,
   expect(legacyTop5.length).toBe(5);
   expect(legacyTop5.map((r) => ({ kind: r.kind, name: r.name, turns: r.turns }))).toEqual([
     { kind: "anna", name: "ANNA", turns: 1 },
-    { kind: "project", name: "QuairMatrix", turns: 1 },
+    { kind: "project", name: "Web-Portal", turns: 1 },
     { kind: "project", name: "PROJECT ANNA", turns: 2 },
     { kind: "project", name: "SkillBro", turns: 1 },
     { kind: "project", name: "Win-Ops", turns: 1 },

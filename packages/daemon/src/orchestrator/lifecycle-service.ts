@@ -1,7 +1,6 @@
 /**
- * Sub-Agent Lifecycle Primitives: Spawn, Orca-style Fork (with dirty state clone),
+ * Sub-Agent Lifecycle Primitives: Spawn, Fork (with dirty state clone),
  * Retry (reset to clean base keeping junctions), Discard, Control, and Line Annotation Rework.
- * Inspired by stablyai/orca (MIT) and huacnlee/noop (MIT).
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -1301,7 +1300,7 @@ export class LifecycleService {
   }
 
   /**
-   * Orca-style Fork: clones the source sub-agent's full working tree (committed + uncommitted dirty edits)
+   * Fork: clones the source sub-agent's full working tree (committed + uncommitted dirty edits)
    * into a new isolated worktree & branch, supporting both same-CLI native `--fork` and cross-CLI brain-swap.
    */
   public async forkSubAgent(input: {
@@ -1575,7 +1574,7 @@ export class LifecycleService {
   }
 
   /**
-   * Orca-style Retry: kills active process tree, resets worktree to clean baseCommit
+   * Retry: kills active process tree, resets worktree to clean baseCommit
    * (preserving node_modules junction and .env*), increments retryCount, and optionally switches CLI.
    */
   public async retrySubAgent(input: {
@@ -1669,7 +1668,7 @@ export class LifecycleService {
   }
 
   /**
-   * Orca-style Discard: kills process tree, stops watcher & ConPTY, runs .anna/teardown,
+   * Discard: kills process tree, stops watcher & ConPTY, runs .anna/teardown,
    * unlinks junction, removes worktree (or queues pending_gc if locked), and deletes temp branch.
    */
   public async discardSubAgent(input: {

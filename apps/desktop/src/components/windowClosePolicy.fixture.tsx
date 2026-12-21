@@ -54,15 +54,15 @@ host.on("close.trigger", (data) => {
 });
 
 host.on("tray.trigger", (data) => {
-  const action = (data as { action?: "click" | "show" | "hide_ui" | "full_quit" })?.action;
+  const action = (data as { action?: "click" | "show" | "settings" | "full_quit" })?.action;
   if (action === "click") {
     lastTrayOpts?.onClick?.({ bounds: null });
     return;
   }
   const items = getTrayMenuItems();
   if (action === "show") items[0]?.onSelect?.();
-  else if (action === "hide_ui") items[2]?.onSelect?.();
-  else if (action === "full_quit") items[3]?.onSelect?.();
+  else if (action === "settings") items[1]?.onSelect?.();
+  else if (action === "full_quit") items[2]?.onSelect?.();
 });
 
 host.on("close.setAction", (data) => {

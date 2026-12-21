@@ -4,6 +4,7 @@ import { DECISION_ACTION_HINT_MAX_LENGTH, TaskChecklistStatusSchema } from "@ann
 import type { McpOrchestratorBridge, McpSessionContext } from "../types.ts";
 import { registerPushScratchpadTool } from "./scratchpad.tool.ts";
 import { registerReadThreadTool } from "./read-thread.tool.ts";
+import { registerOpenVisualReviewTool } from "./visual-review.tool.ts";
 
 function textResult(data: unknown) {
   return {
@@ -299,6 +300,13 @@ export function registerSubAgentTools(
   });
 
   registerReadThreadTool(server, bridge, {
+    callerScope: "sub_agent",
+    getProjectId: () => session.projectId,
+    getSubAgentId: () => session.subAgentId,
+    guardTool,
+  });
+
+  registerOpenVisualReviewTool(server, bridge, {
     callerScope: "sub_agent",
     getProjectId: () => session.projectId,
     getSubAgentId: () => session.subAgentId,

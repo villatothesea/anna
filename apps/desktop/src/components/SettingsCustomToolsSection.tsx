@@ -10,13 +10,20 @@ import {
 } from "../client/types";
 import { t, type Locale } from "../i18n";
 import { glideScroll } from "../theme/glideScroll";
-import { HOVER_TRANSITION } from "../theme/motion";
+import { HOVER_TRANSITION, isAppMotionReduced } from "../theme/motion";
 import { floatingSurfaceStyle, FONT_MONO, FONT_SANS, fs, type NordPalette } from "../theme/nord";
 import { statusBadgeBoxStyle, statusBadgeTextStyle, type StatusBadgeTone } from "./Badge";
 import { resolveCardChrome } from "./BriefingBoard";
 import { structuralActionButtonStyle } from "./Button";
 import { SolarIcon } from "./Icons";
 import { openExternalWebUrl } from "./MarkdownMessage";
+import { LazyCollapsible } from "./MeasuredReveal";
+import {
+  SettingsExpandChevron,
+  settingsCollapsibleBodyStyle,
+  settingsCollapsibleCardStyle,
+  settingsCollapsibleIconBoxStyle,
+} from "./SettingsCollapsibleCard";
 import { SegmentedControl } from "./SlidingTabs";
 
 export interface SettingsCustomToolsSectionProps {
@@ -311,6 +318,11 @@ export function SettingsCustomToolsSection(props: SettingsCustomToolsSectionProp
   const deleteTarget = signal<CustomToolEntryDTO | null>(null);
   const deleting = signal(false);
   const textFieldDrafts = signal<Record<string, string>>({});
+  const expandedTools = signal<Record<string, boolean>>({});
+  const isToolExpanded = (toolId: string) => Boolean(expandedTools()[toolId]);
+  const toggleToolExpanded = (toolId: string) => {
+    expandedTools.update((cur) => ({ ...cur, [toolId]: !cur[toolId] }));
+  };
   const notice = signal<{ text: string; tone: "ok" | "error" } | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -704,108 +716,77 @@ export function SettingsCustomToolsSection(props: SettingsCustomToolsSectionProp
               const badge = () => resolveCustomToolBadgeState(entry(), isDetecting(), loc());
               const envCount = () => Object.keys(status().resolvedEnv ?? {}).length;
               const fields = () => manifest().fields ?? [];
+              const expanded = () => isToolExpanded(id());
 
               return (
-                <View testID={`custom-tool-card-${id()}`} style={cardStyle()}>
-                  {/* Card Header */}
+                <View testID={`custom-tool-card-${id()}`} style={settingsCollapsibleCardStyle(p())}>
+                  {/* Compact Plugin-style single-row collapsible header */}
                   <View
                     style={{
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: 8,
                       flexWrap: "wrap",
+                      rowGap: 6,
+                      columnGap: 8,
                     }}
                   >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 180 }}>
-                      <View
-                        style={{
-                          width: 26,
-                          height: 26,
-                          borderRadius: p().radius.sm,
-                          backgroundColor: p().bgHeader,
-                          borderWidth: 1,
-                          borderColor: p().lineSubtle,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          flexShrink: 0,
-                        }}
-                      >
-                        <SolarIcon name="terminal" size={14} color={p().textPrimary} />
+                    <View
+                      role="button"
+                      testID={`custom-tool-header-${id()}`}
+                      accessibilityState={{ expanded: expanded() }}
+                      onPress={() => toggleToolExpanded(id())}
+                      hoverStyle={{ opacity: 0.88 }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        flexGrow: 1,
+                        flexShrink: 1,
+                        minWidth: 140,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 8,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <View style={settingsCollapsibleIconBoxStyle(p())}>
+                        <SolarIcon name="terminal" size={15} color={p().textPrimary} />
                       </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          <Text
-                            testID={`custom-tool-name-${id()}`}
-                            style={{
-                              fontFamily: FONT_SANS,
-                              fontSize: fs(12.5),
-                              fontWeight: "700",
-                              color: p().textPrimary,
-                            }}
-                          >
-                            {manifest().name}
+                      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <Text
+                          testID={`custom-tool-name-${id()}`}
+                          style={{
+                            fontFamily: FONT_SANS,
+                            fontSize: fs(12.5),
+                            fontWeight: "700",
+                            color: p().textPrimary,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {manifest().name}
+                        </Text>
+                        <Text
+                          style={{
+                            fontFamily: FONT_MONO,
+                            fontSize: fs(10.5),
+                            color: p().textFaint,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {id()}
+                        </Text>
+                        <View
+                          testID={`custom-tool-status-${id()}`}
+                          style={statusBadgeBoxStyle(p(), badge().tone, { compact: true })}
+                        >
+                          <Text style={statusBadgeTextStyle(p(), badge().tone, { compact: true })}>
+                            {badge().label}
                           </Text>
-                          <Text
-                            style={{
-                              fontFamily: FONT_MONO,
-                              fontSize: fs(10),
-                              color: p().textFaint,
-                            }}
-                          >
-                            {id()}
-                          </Text>
-                          <View
-                            testID={`custom-tool-status-${id()}`}
-                            style={statusBadgeBoxStyle(p(), badge().tone, { compact: true })}
-                          >
-                            <Text style={statusBadgeTextStyle(p(), badge().tone, { compact: true })}>
-                              {badge().label}
-                            </Text>
-                          </View>
                         </View>
-                        <If when={Boolean(manifest().description?.trim())}>
-                          <Text
-                            style={{
-                              fontFamily: FONT_SANS,
-                              fontSize: fs(11),
-                              color: p().textMuted,
-                              marginTop: 1,
-                            }}
-                          >
-                            {manifest().description}
-                          </Text>
-                        </If>
                       </View>
                     </View>
 
-                    {/* Right Header Controls: Homepage + Enable Switch */}
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                      <If when={Boolean(manifest().homepage?.trim())}>
-                        <View
-                          role="button"
-                          testID={`custom-tool-homepage-${id()}`}
-                          accessibilityLabel={manifest().homepage ?? ""}
-                          onPress={() => void openExternalWebUrl(manifest().homepage!)}
-                          hoverStyle={{ backgroundColor: p().bgHover }}
-                          style={{
-                            ...HOVER_TRANSITION,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 4,
-                            paddingHorizontal: 7,
-                            paddingVertical: 4,
-                            borderRadius: p().radius.sm,
-                            borderWidth: 1,
-                            borderColor: p().lineSubtle,
-                            backgroundColor: p().bgHeader,
-                            cursor: "pointer",
-                          }}
-                        >
-                          <SolarIcon name="external-link" size={11} color={p().textSecondary} />
-                        </View>
-                      </If>
-
+                    {/* Right Header Controls: Enable Switch + Chevron */}
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0, flexWrap: "wrap" }}>
                       <SegmentedControl<"off" | "on">
                         testID={`custom-tool-toggle-${id()}`}
                         mono
@@ -829,8 +810,75 @@ export function SettingsCustomToolsSection(props: SettingsCustomToolsSectionProp
                           },
                         ]}
                       />
+
+                      <SettingsExpandChevron
+                        testID={`custom-tool-expand-${id()}`}
+                        expanded={expanded}
+                        onPress={() => toggleToolExpanded(id())}
+                        palette={p}
+                      />
                     </View>
                   </View>
+
+                  <LazyCollapsible
+                    open={expanded}
+                    reveal={() => !isAppMotionReduced()}
+                    testID={`custom-tool-reveal-${id()}`}
+                    content={() => (
+                      <View testID={`custom-tool-body-${id()}`} style={settingsCollapsibleBodyStyle(p())}>
+                        <If when={Boolean(manifest().description?.trim() || manifest().homepage?.trim())}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <If when={Boolean(manifest().description?.trim())}>
+                              <Text
+                                style={{
+                                  fontFamily: FONT_SANS,
+                                  fontSize: fs(11),
+                                  color: p().textSecondary,
+                                  flex: 1,
+                                  minWidth: 140,
+                                }}
+                              >
+                                {manifest().description}
+                              </Text>
+                            </If>
+                            <If when={Boolean(manifest().homepage?.trim())}>
+                              <View
+                                role="button"
+                                testID={`custom-tool-homepage-${id()}`}
+                                accessibilityLabel={manifest().homepage ?? ""}
+                                onPress={() => void openExternalWebUrl(manifest().homepage!)}
+                                hoverStyle={{ backgroundColor: p().bgHover }}
+                                style={{
+                                  ...HOVER_TRANSITION,
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  paddingHorizontal: 7,
+                                  paddingVertical: 4,
+                                  borderRadius: p().radius.sm,
+                                  borderWidth: 1,
+                                  borderColor: p().lineSubtle,
+                                  backgroundColor: p().bgHeader,
+                                  cursor: "pointer",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <SolarIcon name="external-link" size={11} color={p().textSecondary} />
+                                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: p().textSecondary }}>
+                                  {t(loc(), "settings.toolsRepoLink")}
+                                </Text>
+                              </View>
+                            </If>
+                          </View>
+                        </If>
 
                   {/* Metadata Strip: detectCmd / resolvedEnv count / agentHint / detect error */}
                   <If
@@ -1202,6 +1250,9 @@ export function SettingsCustomToolsSection(props: SettingsCustomToolsSectionProp
                       </Text>
                     </View>
                   </View>
+                      </View>
+                    )}
+                  />
                 </View>
               );
             }}

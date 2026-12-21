@@ -1,6 +1,6 @@
 /**
  * Cron & Heartbeat Scheduler powered by the mature `croner` library (zero hand-rolled Cron parsing!).
- * Enhanced with Orca Automations:
+ * Enhanced with Scheduled Automations:
  * - Zero-token local shell `precheck_cmd` gate (`skipped_precheck` on non-zero exit)
  * - Windows sleep/reboot `missed_run_grace_minutes` catch-up window
  * - One-shot `once` schedules (auto-delete after successful run; auto-pause on error for retry)

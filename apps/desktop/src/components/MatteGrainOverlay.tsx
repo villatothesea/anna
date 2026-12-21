@@ -15,11 +15,31 @@ export interface MatteGrainOverlayProps {
   zIndex?: number;
 }
 
+/** Upper bounds for tiled matte-grain coverage (at 256px tile -> covers up to 6144×4096, full 4K/5K/ultrawide). */
+export const MATTE_GRAIN_MAX_COLS = 24;
+export const MATTE_GRAIN_MAX_ROWS = 16;
+
+export function computeMatteGrainGrid(
+  width: number,
+  height: number,
+  tileSize: number,
+): { cols: number; rows: number } {
+  const safeTile = Math.max(1, tileSize);
+  const safeW = Math.max(1, Number.isFinite(width) ? width : 1);
+  const safeH = Math.max(1, Number.isFinite(height) ? height : 1);
+  return {
+    cols: Math.max(1, Math.min(MATTE_GRAIN_MAX_COLS, Math.ceil(safeW / safeTile))),
+    rows: Math.max(1, Math.min(MATTE_GRAIN_MAX_ROWS, Math.ceil(safeH / safeTile))),
+  };
+}
+
 /**
- * Lightweight native tiled matte-grain overlay (C-198):
+ * Lightweight native tiled matte-grain overlay (C-198 / C-223):
  * - Zero nodes mounted when disabled, out of scope, or opacity === 0.
- * - Uses a pre-generated & cached RGBA PNG tile (`getMatteGrainTile`) shared across all tiles so
- *   `nsh` decodes/uploads one single GPU texture (zero per-frame CPU recomputation, 120Hz safe).
+ * - Uses a pre-generated & cached seamless RGBA PNG tile (`getMatteGrainTile`) shared across all tiles
+ *   so `nsh` decodes/uploads one single GPU texture (zero per-frame CPU recomputation, 120Hz safe).
+ * - Tile dimensions are multiples of 32 DIPs so adjacent `<Image>` bounds snap to exact physical pixels
+ *   at 100%/125%/150%/175%/200% DPI without subpixel seams, and smooth filtering avoids Moiré striping.
  * - Strictly `pointerEvents: "none"` so it never intercepts mouse, scroll, drag, or input events.
  * - Never combines `borderRadius` + `overflow: "hidden"` (obeys D2D PushLayer perf guardrail).
  */
@@ -32,15 +52,12 @@ export function MatteGrainOverlay(props: MatteGrainOverlayProps) {
   const tile = computed(() => getMatteGrainTile(props.config().density, props.themeMode()));
 
   const containerSize = signal<{ width: number; height: number }>(
-    props.targetScope === "sidebar" ? { width: 320, height: 960 } : { width: 1440, height: 960 },
+    props.targetScope === "sidebar" ? { width: 320, height: 1080 } : { width: 1920, height: 1080 },
   );
 
   const gridCounts = computed(() => {
     const sz = containerSize();
-    const ts = tile().tileSize;
-    const cols = Math.max(1, Math.min(12, Math.ceil(sz.width / ts)));
-    const rows = Math.max(1, Math.min(8, Math.ceil(sz.height / ts)));
-    return { cols, rows };
+    return computeMatteGrainGrid(sz.width, sz.height, tile().tileSize);
   });
 
   const rowIndices = computed(() => {
@@ -61,15 +78,13 @@ export function MatteGrainOverlay(props: MatteGrainOverlayProps) {
           text: `${props.config().density}:${clampMatteGrainOpacity(props.config().opacity)}:${props.config().scope}`,
         }}
         onLayout={(e) => {
-          const nextW = Math.max(1, Math.round(e.bounds.size.width));
-          const nextH = Math.max(1, Math.round(e.bounds.size.height));
+          const nextW = Math.max(1, Math.ceil(e.bounds.size.width));
+          const nextH = Math.max(1, Math.ceil(e.bounds.size.height));
           const ts = untracked(tile).tileSize;
           const prev = untracked(containerSize);
-          const prevCols = Math.max(1, Math.min(12, Math.ceil(prev.width / ts)));
-          const prevRows = Math.max(1, Math.min(8, Math.ceil(prev.height / ts)));
-          const nextCols = Math.max(1, Math.min(12, Math.ceil(nextW / ts)));
-          const nextRows = Math.max(1, Math.min(8, Math.ceil(nextH / ts)));
-          if (nextCols !== prevCols || nextRows !== prevRows) {
+          const prevGrid = computeMatteGrainGrid(prev.width, prev.height, ts);
+          const nextGrid = computeMatteGrainGrid(nextW, nextH, ts);
+          if (nextGrid.cols !== prevGrid.cols || nextGrid.rows !== prevGrid.rows) {
             containerSize.set({ width: nextW, height: nextH });
           }
         }}
@@ -90,6 +105,8 @@ export function MatteGrainOverlay(props: MatteGrainOverlayProps) {
           {() => (
             <View
               style={{
+                width: tile().tileSize * colIndices().length,
+                height: tile().tileSize,
                 flexDirection: "row",
                 flexShrink: 0,
                 pointerEvents: "none",

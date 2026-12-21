@@ -80,6 +80,7 @@ describe("T25: running-turn message queue & steer", () => {
     const env = await createTestDaemon({ fixtureHandler: fx.handler });
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
+      await client.call("settings.update", { defaultBusySendMode: "queue" });
       const h1 = await client.call("system.hello", { clientName: "t25", clientVersion: "1", lastSeqId: 0 });
       expect(h1.snapshot?.chatQueues).toEqual({});
 
@@ -148,6 +149,7 @@ describe("T25: running-turn message queue & steer", () => {
     const env = await createTestDaemon({ fixtureHandler: fx.handler });
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
+      await client.call("settings.update", { defaultBusySendMode: "queue" });
       await client.call("chat.send", { channel: "anna", text: "busy [slow]" });
       await waitUntil(() => fx.calls.length === 1);
       const ids: string[] = [];
@@ -187,6 +189,7 @@ describe("T25: running-turn message queue & steer", () => {
     const env = await createTestDaemon({ fixtureHandler: fx.handler });
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
+      await client.call("settings.update", { defaultBusySendMode: "queue" });
       const repoDir = await createTestGitRepo(env.tempRoot, "SteerProj");
       const { project } = await client.call("project.create", { name: "SteerProj", rootPath: repoDir });
       // Legacy channel="project" redirects transparently to anna:global with project context
@@ -244,6 +247,7 @@ describe("T25: running-turn message queue & steer", () => {
     const env = await createTestDaemon({ fixtureHandler: fx.handler });
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
+      await client.call("settings.update", { defaultBusySendMode: "queue" });
       const bus = env.daemon.commandBus;
       const countPrompt = (p: string) => fx.calls.filter((c) => c.prompt === p).length;
 
@@ -321,6 +325,7 @@ describe("T25: running-turn message queue & steer", () => {
     const env = await createTestDaemon({ fixtureHandler: fx.handler });
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
+      await client.call("settings.update", { defaultBusySendMode: "queue" });
       await client.call("chat.send", { channel: "anna", text: "first [slow] [boom]" });
       // [boom] throws before blocking → the turn errors immediately; send while it may still be busy.
       await client.call("chat.send", { channel: "anna", text: "after error" });
@@ -356,7 +361,7 @@ describe("T25: running-turn message queue & steer", () => {
     let daemon2: AnnaDaemon | null = null;
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
-      await client.call("settings.update", { autoResumeOnRestart: false });
+      await client.call("settings.update", { autoResumeOnRestart: false, defaultBusySendMode: "queue" });
       await client.call("chat.send", { channel: "anna", text: "boot [slow]" });
       await waitUntil(() => fx.pendingSlow() === 1);
       const survivor = (await client.call("chat.send", { channel: "anna", text: "survivor" })).queued!;
@@ -401,6 +406,7 @@ describe("T25: running-turn message queue & steer", () => {
     const env = await createTestDaemon({ fixtureHandler: fx.handler });
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
+      await client.call("settings.update", { defaultBusySendMode: "queue" });
       const repoDir = await createTestGitRepo(env.tempRoot, "MailProj");
       const { project } = await client.call("project.create", { name: "MailProj", rootPath: repoDir });
 

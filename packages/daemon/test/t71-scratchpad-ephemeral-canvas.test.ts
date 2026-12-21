@@ -298,8 +298,8 @@ describe("T71: Ephemeral Freeform Scratchpad Canvas (RAM-only + MCP Push + Skill
   });
 
   test("T71.4: System prompts embed Drawing Skill + Anti-Spam Gate without truncation or KV-cache drift", () => {
-    const p1 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "ALEX" });
-    const p2 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "ALEX" });
+    const p1 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "Alex" });
+    const p2 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "Alex" });
     // Byte-identical across turns (Prefix KV-Cache safe)
     expect(p1).toBe(p2);
     expect(p1).not.toContain("truncated to preserve O(1) token budget");
@@ -357,7 +357,7 @@ describe("T71: Ephemeral Freeform Scratchpad Canvas (RAM-only + MCP Push + Skill
       } as unknown as Parameters<typeof buildSubAgentSystemPrompt>[0]["subAgent"],
       globalMemory: [],
       upstreamHandoffs: [],
-      userName: "ALEX",
+      userName: "Alex",
     });
     expect(wp).toContain(SCRATCHPAD_DRAWING_SKILL_BLOCK);
     expect(SCRATCHPAD_TOOL_DESCRIPTION).toContain("ANTI-SPAM GATE");

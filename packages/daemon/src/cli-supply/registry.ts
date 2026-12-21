@@ -3,13 +3,14 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { client, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
-import type {
-  CliDetectedModelDTO,
-  CliDriverId,
-  CliSupplyItemDTO,
-  ContextWindow,
-  ThinkingLevel,
-  TransportMode,
+import {
+  ANNA_DAEMON_VERSION,
+  type CliDetectedModelDTO,
+  type CliDriverId,
+  type CliSupplyItemDTO,
+  type ContextWindow,
+  type ThinkingLevel,
+  type TransportMode,
 } from "@anna/shared";
 import { WINDOWS_BASE_AGENT_ENV } from "../worktree/git.ts";
 import { Win32ProcessTreeGuard } from "../harness/win32-job.ts";
@@ -651,7 +652,7 @@ const THINKING_ORDER: ThinkingLevel[] = ["off", "low", "medium", "high", "extra"
 
 /**
  * Splits merged ACP model identifiers such as `gemini-4-neon-high` or `claude-opus-5-5-medium`
- * into `{ baseId, thinking, baseLabel }` (matching `robbin/paseo-antigravity` catalog discovery).
+ * into `{ baseId, thinking, baseLabel }` for unified ACP model catalog discovery.
  * Exported for unit testing.
  */
 export function splitMergedAcpModelId(
@@ -953,7 +954,7 @@ async function discoverAntigravityAcpCatalog(
         await acpClient.connectWith(stream, async (agent) => {
           await agent.request("initialize", {
             protocolVersion: PROTOCOL_VERSION,
-            clientInfo: { name: "annad-catalog-probe", version: "1.0.0" },
+            clientInfo: { name: "annad-catalog-probe", version: ANNA_DAEMON_VERSION },
             clientCapabilities: {},
           });
           const sessRes = (await agent.request("session/new", {

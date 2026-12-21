@@ -4,7 +4,7 @@ import {
   ACCENTS_THEME_FILE_NAME,
   BUILTIN_ACCENT_GROUPS,
   BUILTIN_ACCENT_THEMES,
-  BUILTIN_TRI_ROLE_PRESETS,
+  BUILTIN_TRI_ROLE_PRESETS as SHARED_BUILTIN_TRI_ROLE_PRESETS,
   CUSTOM_ACCENT_GROUP_ID,
   DEFAULT_ACCENT_THEME_ID,
   DEFAULT_SIDEBAR_RAIL_STYLE,
@@ -16,7 +16,7 @@ import {
   contrastRatio,
   deriveAccentTokens,
   deserializeThemeCatalogCache,
-  getTriRolePreset,
+  getTriRolePreset as sharedGetTriRolePreset,
   isLegacyThemeId,
   isTriRolePresetId,
   listAccentGroupIds,
@@ -27,10 +27,10 @@ import {
   resolveSidebarStructuralTokens,
   resolveThemeDescription,
   resolveThemeDisplayName,
-  resolveTriRolePaletteTokens,
+  resolveTriRolePaletteTokens as sharedResolveTriRolePaletteTokens,
   serializeThemeCatalogCache,
   themeDisplayNameKey,
-  BUILTIN_SURFACE_THEMES,
+  BUILTIN_SURFACE_THEMES as SHARED_BUILTIN_SURFACE_THEMES,
   CORNER_RADIUS_DEFAULT,
   CORNER_RADIUS_MAX,
   CORNER_RADIUS_MIN,
@@ -43,7 +43,7 @@ import {
   clampCornerRadius,
   cornerRadius,
   cornerStyleFromRadius,
-  createDefaultThemeCatalog,
+  createDefaultThemeCatalog as sharedCreateDefaultThemeCatalog,
   formatCornerRadius,
   getCornerRadii,
   getElevationTokens,
@@ -53,7 +53,7 @@ import {
   parseThemeTokenFile,
   resolveCornerRadius,
   resolveSurfaceModeTokens,
-  resolveThemePalette,
+  resolveThemePalette as sharedResolveThemePalette,
   type AccentGroupId,
   type AccentGroupMeta,
   type AccentThemeId,
@@ -89,7 +89,6 @@ export {
   ACCENTS_THEME_FILE_NAME,
   BUILTIN_ACCENT_GROUPS,
   BUILTIN_ACCENT_THEMES,
-  BUILTIN_TRI_ROLE_PRESETS,
   CUSTOM_ACCENT_GROUP_ID,
   DEFAULT_ACCENT_THEME_ID,
   DEFAULT_SIDEBAR_RAIL_STYLE,
@@ -101,7 +100,6 @@ export {
   contrastRatio,
   deriveAccentTokens,
   deserializeThemeCatalogCache,
-  getTriRolePreset,
   isLegacyThemeId,
   isTriRolePresetId,
   listAccentGroupIds,
@@ -112,10 +110,8 @@ export {
   resolveSidebarStructuralTokens,
   resolveThemeDescription,
   resolveThemeDisplayName,
-  resolveTriRolePaletteTokens,
   serializeThemeCatalogCache,
   themeDisplayNameKey,
-  BUILTIN_SURFACE_THEMES,
   CORNER_RADIUS_DEFAULT,
   CORNER_RADIUS_MAX,
   CORNER_RADIUS_MIN,
@@ -128,7 +124,6 @@ export {
   clampCornerRadius,
   cornerRadius,
   cornerStyleFromRadius,
-  createDefaultThemeCatalog,
   formatCornerRadius,
   getCornerRadii,
   getElevationTokens,
@@ -138,7 +133,6 @@ export {
   parseThemeTokenFile,
   resolveCornerRadius,
   resolveSurfaceModeTokens,
-  resolveThemePalette,
   type AccentGroupId,
   type AccentGroupMeta,
   type AccentThemeId,
@@ -170,7 +164,181 @@ export {
   type TriRoleThemePresetMeta,
 };
 
-/** Built-in surface presets (Single Source of Truth in `packages/shared/src/theme-tokens.ts`). */
+/**
+ * Stone Dark calibrated surface tokens (Plan B: #1A1D1F cold basalt charcoal + Option 2 rail):
+ * - Left structural rail (`sidebarBg`): #2B2F34
+ * - Top bar / Right pane / sub-sidebar: #171A1C
+ * - Main chat canvas (`bgBase`):        #1A1D1F
+ * - Cards / Inputs:                     #222629
+ * - Elevated / Hover surface:           #272B2F
+ */
+const STONE_DARK_PLAN_B_SURFACE: SurfaceTokens & Required<SurfaceElevationOverrides> = (() => {
+  const sharedStone =
+    SHARED_BUILTIN_SURFACE_THEMES.find((s) => s.id === "stone") ?? SHARED_BUILTIN_SURFACE_THEMES[0]!;
+  return resolveSurfaceModeTokens("dark", {
+    ...sharedStone.dark,
+    bgBase: "#1A1D1F",
+    bgTitlebar: "#171A1C",
+    bgSidebar: "#171A1C",
+    bgSurface: "#171A1C",
+    bgFloatingPane: "#171A1C",
+    bgHeader: "#222629",
+    bgDiff: "#222629",
+    bgInput: "#222629",
+    bgHuddle: "#222629",
+    diffHunkBg: "#222629",
+    bgModal: "#222629",
+    bgElevated: "#272B2F",
+    bgHover: "#272B2F",
+    bgActive: "#2D3237",
+    bgTerm: "#121416",
+    bgResolved: "#1E2624",
+    bgBackdrop: "rgba(10, 12, 14, 0.72)",
+    lineSubtle: "rgba(255, 255, 255, 0.08)",
+    lineDefault: "#2A2F33",
+    lineStrong: "#383E45",
+    lineFloat: "#32373D",
+    textPrimary: "#E9ECEF",
+    textBody: "#DCE1E6",
+    textSecondary: "#C2C9D0",
+    textMuted: "#8E969E",
+    textFaint: "#7E8790",
+  });
+})();
+
+const STONE_DARK_PLAN_B_MODE_COLORS: TriRoleModeColors = {
+  primary: "#6A9BE3",
+  secondary: "#2B2F34",
+  tint: "#1A1D1F",
+  highlight: "#6A9BE3",
+};
+
+function resolveStoneDarkSidebarTokens(
+  railStyle: SidebarRailStyle,
+  accentHex: string,
+): SidebarStructuralTokens {
+  const base = resolveSidebarStructuralTokens("dark", railStyle, {
+    secondaryHex: "#2B2F34",
+    accentHex,
+    lightRailBg: "#171A1C",
+    cardBg: "#222629",
+    textPrimary: "#E9ECEF",
+    textSecondary: "#C2C9D0",
+    textMuted: "#8E969E",
+    bgHover: "#272B2F",
+    lineSubtle: "rgba(255, 255, 255, 0.08)",
+  });
+  if (railStyle === "dark") {
+    return {
+      ...base,
+      sidebarLine: "rgba(255, 255, 255, 0.12)",
+      sidebarTextPrimary: "#E9ECEF",
+      sidebarTextSecondary: "rgba(233, 236, 239, 0.78)",
+      sidebarTextMuted: "rgba(233, 236, 239, 0.58)",
+      sidebarActiveBg: "#1A1D1F",
+      sidebarActiveText: "#E9ECEF",
+      sidebarActiveSub: "#8E969E",
+    };
+  }
+  return base;
+}
+
+export const BUILTIN_TRI_ROLE_PRESETS: readonly TriRoleThemePresetMeta[] =
+  SHARED_BUILTIN_TRI_ROLE_PRESETS.map((preset) =>
+    preset.id === "stone"
+      ? {
+          ...preset,
+          dark: { ...STONE_DARK_PLAN_B_MODE_COLORS },
+        }
+      : preset,
+  );
+
+export function getTriRolePreset(id: string | null | undefined): TriRoleThemePresetMeta | undefined {
+  const matched = sharedGetTriRolePreset(id);
+  if (!matched) return undefined;
+  return matched.id === "stone"
+    ? BUILTIN_TRI_ROLE_PRESETS.find((p) => p.id === "stone") ?? matched
+    : matched;
+}
+
+export function resolveTriRolePaletteTokens(
+  preset: TriRoleThemePresetMeta,
+  mode: ThemeMode,
+  railStyle: SidebarRailStyle = DEFAULT_SIDEBAR_RAIL_STYLE,
+): {
+  surface: SurfaceTokens & Required<SurfaceElevationOverrides>;
+  accent: AccentTokens;
+  sidebar: SidebarStructuralTokens;
+} {
+  if (preset.id === "stone" && mode === "dark") {
+    const stonePreset =
+      BUILTIN_TRI_ROLE_PRESETS.find((p) => p.id === "stone") ?? preset;
+    const base = sharedResolveTriRolePaletteTokens(stonePreset, "dark", railStyle);
+    return {
+      surface: { ...STONE_DARK_PLAN_B_SURFACE },
+      accent: base.accent,
+      sidebar: resolveStoneDarkSidebarTokens(railStyle, stonePreset.dark.primary),
+    };
+  }
+  return sharedResolveTriRolePaletteTokens(preset, mode, railStyle);
+}
+
+export const BUILTIN_SURFACE_THEMES: readonly SurfaceThemeMeta[] =
+  SHARED_BUILTIN_SURFACE_THEMES.map((theme) =>
+    theme.id === "stone"
+      ? {
+          ...theme,
+          darkPreview: "#2B2F34",
+          dark: { ...STONE_DARK_PLAN_B_SURFACE },
+        }
+      : theme,
+  );
+
+function normalizeCatalogSurfaces(surfaces: readonly SurfaceThemeMeta[]): SurfaceThemeMeta[] {
+  return surfaces.map((s) =>
+    s.id === "stone" && s.source !== "custom" && s.overridden !== true
+      ? {
+          ...s,
+          darkPreview: "#2B2F34",
+          dark: { ...STONE_DARK_PLAN_B_SURFACE },
+        }
+      : s,
+  );
+}
+
+export function createDefaultThemeCatalog(themesDir = ""): ThemeCatalogSnapshotDTO {
+  const base = sharedCreateDefaultThemeCatalog(themesDir);
+  return {
+    ...base,
+    surfaces: normalizeCatalogSurfaces(base.surfaces),
+  };
+}
+
+export function resolveThemePalette(
+  mode: ThemeMode,
+  surfaceId: SurfaceThemeId = DEFAULT_SURFACE_THEME_ID,
+  accentId: AccentThemeId = DEFAULT_ACCENT_THEME_ID,
+  cornerInput: number | CornerStyle = CORNER_RADIUS_DEFAULT,
+  catalog?: Pick<ThemeCatalogSnapshotDTO, "surfaces" | "accents"> | null,
+  options?: ResolveThemePaletteOptions,
+): NordPalette {
+  const resolved = sharedResolveThemePalette(mode, surfaceId, accentId, cornerInput, catalog, options);
+  if (resolved.mode === "dark" && resolved.triRolePresetId === "stone") {
+    const overriddenStone = catalog?.surfaces?.find(
+      (s) => s.id === "stone" && s.overridden === true,
+    );
+    if (!overriddenStone) {
+      return {
+        ...resolved,
+        ...STONE_DARK_PLAN_B_SURFACE,
+        ...resolveStoneDarkSidebarTokens(resolved.sidebarRailStyle, resolved.accent),
+      };
+    }
+  }
+  return resolved;
+}
+
+/** Built-in surface presets (Stone Dark calibrated to Plan B #1A1D1F; all others match shared tokens). */
 export const SURFACE_THEMES: readonly SurfaceThemeMeta[] = BUILTIN_SURFACE_THEMES;
 /** Built-in accent presets (Single Source of Truth in `packages/shared/src/theme-tokens.ts`). */
 export const ACCENT_THEMES: readonly AccentThemeMeta[] = BUILTIN_ACCENT_THEMES;
@@ -210,7 +378,10 @@ export function applyThemeCatalog(snapshot: ThemeCatalogSnapshotDTO): void {
   if (!snapshot || !Array.isArray(snapshot.surfaces) || !Array.isArray(snapshot.accents)) return;
   themeCatalogState.set({
     themesDir: typeof snapshot.themesDir === "string" ? snapshot.themesDir : "",
-    surfaces: snapshot.surfaces.length > 0 ? snapshot.surfaces : [...BUILTIN_SURFACE_THEMES],
+    surfaces:
+      snapshot.surfaces.length > 0
+        ? normalizeCatalogSurfaces(snapshot.surfaces)
+        : [...BUILTIN_SURFACE_THEMES],
     accents: snapshot.accents.length > 0 ? snapshot.accents : [...BUILTIN_ACCENT_THEMES],
     errors: Array.isArray(snapshot.errors) ? snapshot.errors : [],
     loadedAt: typeof snapshot.loadedAt === "number" ? snapshot.loadedAt : Date.now(),
@@ -440,7 +611,7 @@ export const TYPE_SCALE = {
 } as const;
 
 /**
- * QuairMatrix business swatch cards for Calendar event colors: Executive CMF and Swiss Editorial.
+ * Curated business swatch cards for Calendar event colors: Executive CMF and Swiss Editorial.
  * Events store the canonical `hex`; `dark` is the dark-mode rendition resolved at paint time
  * (`resolveCalendarColor`). Legacy / custom hex values pass through unchanged.
  */

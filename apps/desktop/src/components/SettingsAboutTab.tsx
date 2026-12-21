@@ -16,7 +16,7 @@ import { LazyCollapsible } from "./MeasuredReveal";
 
 export const ANNA_WEBSITE_URL = "https://anna.dev";
 export const NSH_WEBSITE_URL = "https://nsh.dev";
-export const ANNA_DESKTOP_VERSION = "0.1.0";
+export const ANNA_DESKTOP_VERSION = "0.1.00";
 export const ANNA_DESKTOP_BUILD = 1;
 
 export interface OpenSourceNoticeItem {
@@ -28,10 +28,10 @@ export interface OpenSourceNoticeItem {
 
 export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
   {
-    id: "nsh",
-    name: "nsh",
+    id: "acp-sdk",
+    name: "Agent Client Protocol SDK (@agentclientprotocol/sdk)",
     license: "Apache-2.0",
-    summaryKey: "settings.aboutNoticeNsh",
+    summaryKey: "settings.aboutNoticeAcpSdk",
   },
   {
     id: "bun",
@@ -40,34 +40,64 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
     summaryKey: "settings.aboutNoticeBun",
   },
   {
-    id: "fastsh",
-    name: "QwinkleTee/fastsh",
+    id: "capacitor",
+    name: "Capacitor",
     license: "MIT",
-    summaryKey: "settings.aboutNoticeFastsh",
-  },
-  {
-    id: "mcp-sdk",
-    name: "@modelcontextprotocol/sdk",
-    license: "MIT",
-    summaryKey: "settings.aboutNoticeMcpSdk",
-  },
-  {
-    id: "acp-sdk",
-    name: "@agentclientprotocol/sdk",
-    license: "Apache-2.0",
-    summaryKey: "settings.aboutNoticeAcpSdk",
-  },
-  {
-    id: "zod",
-    name: "Zod",
-    license: "MIT",
-    summaryKey: "settings.aboutNoticeZod",
+    summaryKey: "settings.aboutNoticeCapacitor",
   },
   {
     id: "croner",
     name: "croner",
     license: "MIT",
     summaryKey: "settings.aboutNoticeCroner",
+  },
+  {
+    id: "eta",
+    name: "eta (0xfe-project/eta)",
+    license: "MIT",
+    summaryKey: "settings.aboutNoticeEta",
+  },
+  {
+    id: "fastsh",
+    name: "FastSH (QwinkleTee/fastsh)",
+    license: "MIT",
+    summaryKey: "settings.aboutNoticeFastsh",
+  },
+  {
+    id: "helix-mono",
+    name: "Helix Mono",
+    license: "SIL OFL 1.1",
+    summaryKey: "settings.aboutNoticeFont",
+  },
+  {
+    id: "huacnlee-cargo",
+    name: "huacnlee/cargo",
+    license: "MIT OR Apache-2.0",
+    summaryKey: "settings.aboutNoticeCargo",
+  },
+  {
+    id: "noop",
+    name: "huacnlee/noop",
+    license: "MIT",
+    summaryKey: "settings.aboutNoticeNoop",
+  },
+  {
+    id: "jsqr",
+    name: "jsQR",
+    license: "Apache-2.0",
+    summaryKey: "settings.aboutNoticeJsQr",
+  },
+  {
+    id: "mcp-sdk",
+    name: "Model Context Protocol SDK (@modelcontextprotocol/sdk)",
+    license: "MIT",
+    summaryKey: "settings.aboutNoticeMcpSdk",
+  },
+  {
+    id: "nsh",
+    name: "nsh",
+    license: "Apache-2.0",
+    summaryKey: "settings.aboutNoticeNsh",
   },
   {
     id: "parse-diff",
@@ -82,22 +112,28 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
     summaryKey: "settings.aboutNoticeReact",
   },
   {
-    id: "capacitor",
-    name: "Capacitor",
+    id: "solar-icons",
+    name: "Solar Icons",
+    license: "CC BY 4.0",
+    summaryKey: "settings.aboutNoticeSolarIcons",
+  },
+  {
+    id: "sqlite",
+    name: "SQLite",
+    license: "Public Domain",
+    summaryKey: "settings.aboutNoticeSqlite",
+  },
+  {
+    id: "orca",
+    name: "stablyai/orca",
     license: "MIT",
-    summaryKey: "settings.aboutNoticeCapacitor",
+    summaryKey: "settings.aboutNoticeOrca",
   },
   {
-    id: "jsqr",
-    name: "jsQR",
-    license: "Apache-2.0",
-    summaryKey: "settings.aboutNoticeJsQr",
-  },
-  {
-    id: "helix-mono",
-    name: "Helix Mono",
-    license: "SIL OFL 1.1",
-    summaryKey: "settings.aboutNoticeFont",
+    id: "zod",
+    name: "Zod",
+    license: "MIT",
+    summaryKey: "settings.aboutNoticeZod",
   },
 ];
 
@@ -163,7 +199,7 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
   const currentCommit = () => (store.updateStatus()?.currentCommit ?? "").trim();
 
   const buildVersionSummary = () => {
-    const base = `${daemonVersion()} · Desktop v${ANNA_DESKTOP_VERSION} (#${ANNA_DESKTOP_BUILD})`;
+    const base = `v${ANNA_DESKTOP_VERSION} (#${ANNA_DESKTOP_BUILD}) · Daemon ${daemonVersion()}`;
     const sha = currentCommit();
     return sha ? `${base} · ${sha}` : base;
   };
@@ -278,7 +314,7 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
                 style={statusBadgeBoxStyle(props.palette(), "neutral", { compact: true })}
               >
                 <Text style={statusBadgeTextStyle(props.palette(), "neutral", { compact: true })}>
-                  {daemonVersion()}
+                  {`v${ANNA_DESKTOP_VERSION}`}
                 </Text>
               </View>
             </View>
@@ -620,24 +656,46 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
             cursor: "pointer",
           }}
         >
-          <Text
-            testID="settings-about-notices-title"
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text
+              testID="settings-about-notices-title"
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(12),
+                fontWeight: "600",
+                color: props.palette().textPrimary,
+              }}
+            >
+              {t(loc(), "settings.aboutNoticesTitle")}
+            </Text>
+            <Text
+              testID="settings-about-notices-sort-note"
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(10.5),
+                lineHeight: lh(14),
+                color: props.palette().textMuted,
+              }}
+            >
+              {t(loc(), "settings.aboutNoticesSortNote")}
+            </Text>
+          </View>
+          <View
             style={{
-              fontFamily: FONT_SANS,
-              fontSize: fs(12),
-              fontWeight: "600",
-              color: props.palette().textPrimary,
-              flex: 1,
-              minWidth: 0,
+              width: 22,
+              height: 22,
+              borderRadius: props.palette().radius.pill,
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
             }}
           >
-            {t(loc(), "settings.aboutNoticesTitle")}
-          </Text>
-          <SolarIcon
-            name={noticesOpen() ? "chevron-up" : "chevron-down"}
-            size={13}
-            color={props.palette().textSecondary}
-          />
+            <SolarIcon
+              name={noticesOpen() ? "chevron-down" : "chevron-right"}
+              size={12}
+              color={props.palette().textMuted}
+            />
+          </View>
         </View>
 
         <LazyCollapsible

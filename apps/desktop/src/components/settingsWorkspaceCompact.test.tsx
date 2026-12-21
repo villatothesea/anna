@@ -118,9 +118,9 @@ test("Settings -> Workspace renders all segmented controls and user display name
   await app.press("id:settings-file-click-open");
   await app.press("id:guardrail-perm-askOnWrite");
   await app.press("id:guardrail-ide-cursor");
-  await app.type("id:settings-user-name-input", "ALEX");
+  await app.type("id:settings-user-name-input", "Alex");
   await app.submit("id:settings-user-name-input");
-  expect(app.value("id:settings-user-name-input")).toBe("ALEX");
+  expect(app.value("id:settings-user-name-input")).toBe("Alex");
 });
 
 test("Settings -> Workspace wraps gracefully without overlap or overflow on narrow right pane", async () => {

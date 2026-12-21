@@ -444,7 +444,7 @@ describe("T29: Portable UpdateService (staged prebuilt release detection & zero-
             buildCommit: "bbbb222",
             builtAt: "2026-12-12T00:00:00Z",
             sourceRepoPath: repoRoot,
-            installDir: "C:\\Program Files\\ANNA",
+            installDir: "C:\\Programs\\ANNA",
           },
           { omitFiles: ["nsh/annad.js"] },
         );
@@ -478,7 +478,7 @@ describe("T29: Portable UpdateService (staged prebuilt release detection & zero-
           buildCommit: "bbbb222",
           builtAt: "2026-12-12T00:00:00Z",
           sourceRepoPath: repoRoot,
-          installDir: "C:\\Program Files\\ANNA",
+          installDir: "C:\\Programs\\ANNA",
         });
 
         const okRes = Bun.spawnSync(

@@ -1,6 +1,5 @@
 /**
  * Embedded `anna-mcp` Server built on the official `@modelcontextprotocol/sdk`.
- * Inspired by 0xfe-project/eta (MIT) packages/eta-mcp.
  * Exposes role-scoped tools over Streamable HTTP at `/mcp?st=<session_token>`.
  *
  * Performance & Memory:
@@ -13,6 +12,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { ANNA_DAEMON_VERSION } from "@anna/shared";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {
   McpGatewayHealthSummary,
@@ -187,7 +187,7 @@ export class McpGateway {
 
     const server = new McpServerCtor({
       name: `anna-mcp-${scopeKey}`,
-      version: "1.0.0",
+      version: ANNA_DAEMON_VERSION,
     });
 
     const tools = new Map<string, CachedToolEntry>();
@@ -328,7 +328,7 @@ export class McpGateway {
     } = await loadMcpSdk();
     const server = new McpServerCtor({
       name: `anna-mcp-${session.roleScope}`,
-      version: "1.0.0",
+      version: ANNA_DAEMON_VERSION,
     });
 
     if (session.roleScope === "anna" || session.roleScope === "captain") {
@@ -374,7 +374,7 @@ export class McpGateway {
             },
             serverInfo: {
               name: `anna-mcp-${session.roleScope}`,
-              version: "1.0.0",
+              version: ANNA_DAEMON_VERSION,
             },
           },
         };

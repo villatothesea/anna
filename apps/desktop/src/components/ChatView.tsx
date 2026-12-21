@@ -25,6 +25,7 @@ import type {
   PasteEvent,
   ScrollEvent,
   ScrollRef,
+  Signal,
   ViewRef,
   WheelEvent,
 } from "nsh";
@@ -154,11 +155,13 @@ import {
 } from "./MessageQuotePills";
 import { ModelPicker } from "./ModelPicker";
 import { SideThreadDrawer } from "./SideThreadDrawer";
+import { VisualReviewModal } from "./VisualReviewModal";
 import {
   parseSlashSideCommand,
   type SideThreadDrawerMode,
   type SideThreadModelOverride,
 } from "../client/sideThreadStore";
+import { buildVisualReviewComposerPayload } from "../client/visualReviewStore";
 import {
   createSlidingTabs,
   GLIDE_EASING,
@@ -174,7 +177,7 @@ import {
   resolveSidebarSessionSlideDirection,
 } from "./LeftSidebar";
 import { buildRunningStartedAtByAgentId } from "./sidebarGroupsAndDrag";
-import { ChatLiveLine, formatStreamingElapsed, ProcessAuditRow } from "./TraceViews";
+import { ChatLiveLine, formatDurationMs, formatStreamingElapsed, ProcessAuditRow } from "./TraceViews";
 import { resolveWorkerErrorBadgeLabel } from "./WorkerErrorBanner";
 import { CLI_DISPLAY_NAME } from "../client/defaults";
 import { glideScroll } from "../theme/glideScroll";
@@ -219,9 +222,24 @@ export function computeToolTickerOffsets(
 }
 
 /**
- * Pure index resolver for the vertical tool ticker:
- * - Jumps/slides to the newest item when a new tool arrives (list grows or tail id changes).
- * - Otherwise clamps the active index safely within `[0, tools.length - 1]`.
+ * Pure preferred-index selector for the inline running tool status bar:
+ * - Prioritizes the latest actively `running` tool call so users immediately see what is executing now.
+ * - Falls back to the latest tool call (list tail) when no tool is currently running.
+ */
+export function resolvePreferredToolTickerIndex(tools: readonly LiveToolStep[]): number {
+  if (tools.length === 0) return 0;
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    if (tools[i]?.status === "running") {
+      return i;
+    }
+  }
+  return tools.length - 1;
+}
+
+/**
+ * Pure index resolver for the live streaming tool status bar:
+ * - Always resolves to the latest `running` tool call, or the latest item (list tail) if none is running.
+ * - Slides smoothly whenever the preferred index changes after initial mount (`prevCount > 0`).
  */
 export function resolveNextToolTickerIndex(params: {
   tools: readonly LiveToolStep[];
@@ -229,7 +247,7 @@ export function resolveNextToolTickerIndex(params: {
   prevCount: number;
   prevTailId: string;
 }): { nextIdx: number; shouldSlideToLatest: boolean; tailId: string } {
-  const { tools, currentIdx, prevCount, prevTailId } = params;
+  const { tools, currentIdx, prevCount } = params;
   if (tools.length === 0) {
     return { nextIdx: 0, shouldSlideToLatest: false, tailId: "" };
   }
@@ -238,33 +256,31 @@ export function resolveNextToolTickerIndex(params: {
   if (tools.length === 1) {
     return { nextIdx: 0, shouldSlideToLatest: false, tailId };
   }
-  const hasNewTool = tools.length > prevCount || (prevTailId !== "" && tailId !== prevTailId);
-  if (hasNewTool) {
-    return {
-      nextIdx: latestIdx,
-      shouldSlideToLatest: prevCount > 0 && latestIdx !== currentIdx,
-      tailId,
-    };
-  }
-  const clamped = Math.max(0, Math.min(currentIdx, latestIdx));
-  return { nextIdx: clamped, shouldSlideToLatest: false, tailId };
+  const nextIdx = resolvePreferredToolTickerIndex(tools);
+  return {
+    nextIdx,
+    shouldSlideToLatest: prevCount > 0 && nextIdx !== currentIdx,
+    tailId,
+  };
 }
 
 /**
- * Inline single-row vertical ticker for live tool calls during a streaming turn.
- * - Single tool: static compact badge, zero timers.
- * - Multiple tools: immediately glides to newly arriving tools and cycles vertically
- *   through the turn's tool list inside a fixed-height `overflow: "hidden"` viewport.
- * - Cleans up interval & frame timers automatically on unmount or when tools clear.
+ * Inline single-row live tool status bar during a streaming turn.
+ * - Always prioritizes the currently `running` tool call (or the latest tool call when none is running)
+ *   with accurate `current/total` position numbering (e.g. `5/5`), never regressing to stale `1/N`.
+ * - Smoothly glides when focus transitions to a newly arriving or still-running tool call.
+ * - Clickable to expand/collapse the full chronological tool call detail list.
  */
 function StreamingToolTicker(props: {
   tools: () => LiveToolStep[];
   turnId?: () => string;
   isVisible?: () => boolean;
+  expanded?: () => boolean;
+  onToggleExpand?: () => void;
   palette: () => NordPalette;
 }) {
   const TOOL_TICKER_EASING: [number, number, number, number] = [0.22, 1, 0.36, 1];
-  const activeIdx = signal(0);
+  const activeIdx = signal(resolvePreferredToolTickerIndex(untracked(props.tools)));
   const prevStep = signal<LiveToolStep | null>(null);
   const sliding = signal(false);
   const outgoingY = createAnimatedValue(0);
@@ -323,12 +339,12 @@ function StreamingToolTicker(props: {
 
   cleanup(stopMotion);
 
-  // Depend only on tool IDs sequence so in-place status updates (`running` -> `ok`/`error`)
-  // reflect immediately without resetting the carousel interval.
-  const toolIdsKey = computed(() => props.tools().map((s) => s.id).join("|"));
+  // React to both tool arrivals and status transitions (`running` <-> `ok`/`error`)
+  // so the bar immediately promotes any still-running tool or falls back to the latest tool.
+  const toolStateKey = computed(() => props.tools().map((s) => `${s.id}:${s.status}`).join("|"));
 
   effect(() => {
-    void toolIdsKey();
+    void toolStateKey();
     const visible = props.isVisible ? props.isVisible() : true;
     const curTurnId = props.turnId ? props.turnId() : "";
     const list = untracked(props.tools);
@@ -375,27 +391,7 @@ function StreamingToolTicker(props: {
       });
     }
 
-    const timer = setInterval(() => {
-      const latestList = untracked(props.tools);
-      if (latestList.length <= 1) {
-        untracked(settle);
-        return;
-      }
-      const idx = untracked(activeIdx);
-      const safeIdx = idx % latestList.length;
-      const nextIdx = (safeIdx + 1) % latestList.length;
-      const outgoing = latestList[safeIdx] ?? null;
-      const incoming = latestList[nextIdx] ?? null;
-      if (!outgoing || !incoming || outgoing.id === incoming.id) {
-        activeIdx.set(nextIdx);
-        settle();
-        return;
-      }
-      startSlide(outgoing, nextIdx);
-    }, TOOL_TICKER_INTERVAL_MS);
-
     return () => {
-      clearInterval(timer);
       stopMotion();
     };
   });
@@ -404,14 +400,14 @@ function StreamingToolTicker(props: {
     const list = props.tools();
     if (list.length === 0) return null;
     const idx = activeIdx();
-    return list[idx] ?? list[list.length - 1] ?? null;
+    return list[idx] ?? list[resolvePreferredToolTickerIndex(list)] ?? null;
   };
 
   const isSliding = () => sliding() && prevStep() !== null;
   const activePositionLabel = () => {
     const list = props.tools();
     if (list.length <= 1) return null;
-    const idx = Math.min(activeIdx(), list.length - 1);
+    const idx = Math.max(0, Math.min(activeIdx(), list.length - 1));
     return `${idx + 1}/${list.length}`;
   };
 
@@ -473,7 +469,10 @@ function StreamingToolTicker(props: {
 
   return (
     <View
+      role={props.onToggleExpand ? "button" : undefined}
       testID="chat-streaming-tool-ticker"
+      accessibilityState={props.onToggleExpand ? { expanded: Boolean(props.expanded?.()) } : undefined}
+      onPress={props.onToggleExpand}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -481,6 +480,7 @@ function StreamingToolTicker(props: {
         flex: 1,
         minWidth: 0,
         height: TOOL_TICKER_HEIGHT,
+        cursor: props.onToggleExpand ? "pointer" : "default",
       }}
     >
       <View
@@ -552,6 +552,148 @@ function StreamingToolTicker(props: {
           </Text>
         )}
       </If>
+      <If when={Boolean(props.onToggleExpand)}>
+        <View
+          testID="chat-streaming-tool-ticker-chevron"
+          style={{
+            ...CHEVRON_TRANSITION,
+            flexShrink: 0,
+            alignItems: "center",
+            justifyContent: "center",
+            rotate: props.expanded?.() ? "90deg" : "0deg",
+          }}
+        >
+          <SolarIcon
+            name="chevron-right"
+            size={10}
+            color={props.expanded?.() ? props.palette().textPrimary : props.palette().textFaint}
+          />
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/**
+ * Expandable chronological tool-call detail list rendered below `chat-streaming-status-row`
+ * ONLY when the user clicks the inline running tool ticker (zero hidden nodes while collapsed).
+ */
+function StreamingToolsExpandedPanel(props: {
+  testID?: string;
+  tools: () => LiveToolStep[];
+  palette: () => NordPalette;
+}) {
+  return (
+    <View
+      testID={props.testID ?? "chat-streaming-tools-expanded"}
+      style={{
+        borderWidth: 1,
+        borderColor: props.palette().lineSubtle,
+        backgroundColor: props.palette().bgHeader,
+        flexDirection: "column",
+      }}
+    >
+      <Each of={props.tools()} key={(s) => s.id}>
+        {(stepAcc, idxAcc) => {
+          const isRunning = () => stepAcc().status === "running";
+          const isError = () => stepAcc().status === "error";
+          const extraDetail = () => {
+            const st = stepAcc();
+            const label = (st.label || st.toolName || "").trim();
+            const raw = (st.detail || st.result || "").replace(/\s+/g, " ").trim();
+            if (!raw || raw === label) return null;
+            return raw.length > 220 ? `${raw.slice(0, 219)}…` : raw;
+          };
+          return (
+            <View
+              testID={`chat-streaming-tool-detail-${stepAcc().id}`}
+              style={{
+                borderBottomWidth: idxAcc() < props.tools().length - 1 ? 1 : 0,
+                borderBottomColor: props.palette().lineSubtle,
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                gap: 2,
+                backgroundColor: isRunning() ? props.palette().accentTint : "transparent",
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <Text
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(10),
+                    color: props.palette().textFaint,
+                    fontVariant: ["tabular-nums"],
+                    minWidth: 18,
+                    flexShrink: 0,
+                  }}
+                >
+                  {`${idxAcc() + 1}.`}
+                </Text>
+                <Text
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(11),
+                    flexShrink: 0,
+                    color: isRunning()
+                      ? props.palette().accentText
+                      : isError()
+                        ? props.palette().redText
+                        : props.palette().greenText,
+                  }}
+                >
+                  {isRunning() ? "◌" : isError() ? "✕" : "✓"}
+                </Text>
+                <Text
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(11.5),
+                    lineHeight: lh(16),
+                    color: isRunning()
+                      ? props.palette().textPrimary
+                      : isError()
+                        ? props.palette().redText
+                        : props.palette().textSecondary,
+                    flex: 1,
+                    minWidth: 0,
+                    userSelect: "text",
+                  }}
+                >
+                  {stepAcc().label || stepAcc().toolName}
+                </Text>
+                <If when={stepAcc().durationMs !== undefined}>
+                  <Text
+                    style={{
+                      fontFamily: FONT_MONO,
+                      fontSize: fs(10.5),
+                      color: props.palette().textFaint,
+                      fontVariant: ["tabular-nums"],
+                      flexShrink: 0,
+                    }}
+                  >
+                    {formatDurationMs(stepAcc().durationMs)}
+                  </Text>
+                </If>
+              </View>
+              <If when={extraDetail()}>
+                {(detailText) => (
+                  <Text
+                    style={{
+                      fontFamily: FONT_MONO,
+                      fontSize: fs(11),
+                      lineHeight: lh(15),
+                      color: props.palette().textMuted,
+                      paddingLeft: 38,
+                      userSelect: "text",
+                    }}
+                  >
+                    {detailText()}
+                  </Text>
+                )}
+              </If>
+            </View>
+          );
+        }}
+      </Each>
     </View>
   );
 }
@@ -610,6 +752,9 @@ export function createRowLayoutBatcher(
         scheduled = true;
         schedule(flush);
       }
+    },
+    delete(id: string) {
+      pending.delete(id);
     },
     flush,
     clear() {
@@ -803,7 +948,11 @@ export function shiftEpochRowLayouts(params: {
   if (!shiftedFirstRect) return null;
 
   const prevFirstId = params.prevEpoch.slice(prefix.length);
-  const baseY = params.prevRects[prevFirstId]?.y ?? params.defaultFirstRowY;
+  const prevFirstY = params.prevRects[prevFirstId]?.y;
+  const baseY =
+    prevFirstY !== undefined
+      ? Math.max(prevFirstY, params.defaultFirstRowY)
+      : params.defaultFirstRowY;
   const shiftY = shiftedFirstRect.y - baseY;
   if (shiftY <= 0) return null;
 
@@ -843,6 +992,7 @@ export function createTimelineFollowController(
   let lastOffsetY = 0;
   let lastContentHeight = 0;
   let lastViewportHeight = 0;
+  let lastLayoutViewportHeight = 0;
   let userDragging = false;
   let pendingUserUpIntent = false;
   let pendingScrollToEnd = false;
@@ -911,9 +1061,14 @@ export function createTimelineFollowController(
     },
     onViewportLayout(nextViewportHeight, isVisible) {
       if (!isVisible || nextViewportHeight <= 0) return;
+      if (lastLayoutViewportHeight > 0 && Math.abs(nextViewportHeight - lastLayoutViewportHeight) < 1) {
+        return;
+      }
+      lastLayoutViewportHeight = nextViewportHeight;
       const prevH = untracked(viewportHeight);
-      if (Math.abs(nextViewportHeight - prevH) < 0.5) return;
-      viewportHeight.set(nextViewportHeight);
+      if (Math.abs(nextViewportHeight - prevH) >= 0.5) {
+        viewportHeight.set(nextViewportHeight);
+      }
       if (untracked(followMode)) {
         scrollToBottomNative();
       }
@@ -921,7 +1076,7 @@ export function createTimelineFollowController(
     onContentLayout(nextColumnHeight, isVisible) {
       if (nextColumnHeight <= 0) return;
       const prevH = untracked(columnHeight);
-      if (Math.abs(nextColumnHeight - prevH) < 0.5) return;
+      if (Math.abs(nextColumnHeight - prevH) < 1) return;
       columnHeight.set(nextColumnHeight);
       const anchor = pendingPrependAnchor;
       if (anchor && nextColumnHeight > anchor.prevColumnHeight) {
@@ -957,7 +1112,7 @@ export function createTimelineFollowController(
       if (Math.abs(untracked(scrollOffsetY) - e.offsetY) > 1) {
         scrollOffsetY.set(e.offsetY);
       }
-      if (Math.abs(untracked(viewportHeight) - e.viewportHeight) > 1) {
+      if (untracked(viewportHeight) <= 0) {
         viewportHeight.set(e.viewportHeight);
       }
 
@@ -965,7 +1120,7 @@ export function createTimelineFollowController(
       const wasFollowing = untracked(followMode);
 
       if (wasFollowing) {
-        if (distance <= 2) {
+        if (distance <= 3) {
           pendingUserUpIntent = false;
           pendingScrollToEnd = false;
           return { autoExpandUpward: false };
@@ -991,7 +1146,7 @@ export function createTimelineFollowController(
         }
 
         // Still pinned (content/viewport changed or native scroll lagged behind bottom): let native scrollToEnd handle it.
-        if (geomChanged || (!pendingScrollToEnd && distance > 2)) {
+        if (geomChanged || (!pendingScrollToEnd && distance > 3)) {
           scrollToBottomNative();
         }
         if (distance <= stickThreshold) {
@@ -1349,6 +1504,279 @@ export async function fileToAttachmentResult(
 
 /** `>` / full-width `》` at position 0 of ANNA's composer opens the direct-mail Bot picker. */
 const DIRECT_TRIGGER_RE = /^[>》]/;
+
+export interface ComposerInputSync {
+  /** Reactive draft text consumed by JS logic (`hasComposerInput`, triggers, persistence, send). */
+  readonly draft: Signal<string>;
+  /**
+   * Controlled `value` prop bound to `<Input value={...} />`.
+   * Remains `undefined` during normal user typing & image paste so `nsh` never bounces
+   * `SetProp("value")` back into the native multiline `<Input>` (which resets scroll offset
+   * and hides the bottom line when content exceeds `maxHeight`).
+   * Temporarily carries the target string ONLY on programmatic overwrites (clear/restore/
+   * mention/skill/queue-edit/inject), then releases back to `undefined` after commit.
+   */
+  readonly nativeValueProp: Signal<string | undefined>;
+  /** Number of programmatic `value` prop pushes sent to native `<Input>` (for regression tests). */
+  readonly programmaticPushCount: () => number;
+  /** Sync JS `draft` from native user typing (`onChange`) without touching `nativeValueProp`. */
+  syncFromUserInput: (nextVal: string) => void;
+  /** Programmatically overwrite the native `<Input>` text and schedule release to uncontrolled. */
+  setProgrammatic: (nextVal: string) => void;
+  /** Clear any pending release timer on unmount. */
+  dispose: () => void;
+}
+
+/**
+ * Decouples JS reactive `draft` from the native `<Input multiline value={...} />` prop.
+ *
+ * - Normal user typing updates `draft` ONLY and never touches `nativeValueProp`, so `nsh`
+ *   never bounces `SetProp("value")` back into the native multiline `<Input>` (which resets
+ *   its internal scroll offset / hides the bottom line when content exceeds `maxHeight`).
+ * - Programmatic overwrites (clear on send, draft restore on session switch, `@mention`/`/skill`
+ *   completion, queue edit restore, handoff / visual-review injection) push explicitly via
+ *   `setProgrammatic(nextVal)` using `{ equals: false }` so repeated identical resets (e.g.
+ *   clearing to `""` on consecutive sends) always propagate cleanly.
+ */
+export function createComposerInputSync(
+  initial = "",
+  hooks?: { onProgrammaticChange?: (nextVal: string) => void },
+): ComposerInputSync {
+  const draft = signal(initial);
+  const nativeValueProp = signal<string | undefined>(
+    initial.length > 0 ? initial : undefined,
+  );
+  let pushCount = 0;
+  let twoStepTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelTwoStep = () => {
+    if (twoStepTimer !== null) {
+      clearTimeout(twoStepTimer);
+      twoStepTimer = null;
+    }
+  };
+
+  return {
+    draft,
+    nativeValueProp,
+    programmaticPushCount: () => pushCount,
+    syncFromUserInput(nextVal: string) {
+      cancelTwoStep();
+      if (untracked(draft) !== nextVal) {
+        draft.set(nextVal);
+      }
+    },
+    setProgrammatic(nextVal: string) {
+      cancelTwoStep();
+      draft.set(nextVal);
+      pushCount += 1;
+      hooks?.onProgrammaticChange?.(nextVal);
+      const prevProp = untracked(nativeValueProp);
+      if (nextVal === "") {
+        // Toggle between `""` and `undefined` so `nsh`'s prop differ always observes a
+        // distinct prop value and clears the native `<Input>` in a single commit.
+        nativeValueProp.set(prevProp === "" ? undefined : "");
+        return;
+      }
+      if (prevProp === nextVal) {
+        // Rare case: programmatic restore to the exact same non-empty string after the user
+        // edited the native input without changing `nativeValueProp`. Bounce across a tick
+        // so `nsh` commits the fresh string cleanly.
+        nativeValueProp.set(undefined);
+        twoStepTimer = setTimeout(() => {
+          twoStepTimer = null;
+          if (untracked(draft) === nextVal) {
+            nativeValueProp.set(nextVal);
+          }
+        }, 0);
+        return;
+      }
+      nativeValueProp.set(nextVal);
+    },
+    dispose() {
+      cancelTwoStep();
+    },
+  };
+}
+
+export interface ComposerScrollMetrics {
+  lineHeight: number;
+  minLines: number;
+  maxLines: number;
+}
+
+export interface ComposerScrollSync {
+  /** Clamped outer `<Scroll>` viewport height (`minH..maxH`). */
+  readonly viewportHeight: Accessor<number>;
+  /** Unclamped inner `<Input>` height (`max(minH, contentH) + 1 line` buffer). */
+  readonly inputHeight: Accessor<number>;
+  /** True only when measured text exceeds `maxH` (reveals outer scrollbar). */
+  readonly canScroll: Accessor<boolean>;
+  /** Current tracked vertical scroll offset of the outer `<Scroll>`. */
+  readonly scrollY: () => number;
+  /** Last caret vertical bounds inside `<Input>`. */
+  readonly lastCaret: () => { top: number; height: number };
+  attachScrollRef: (ref: ScrollRef | null) => void;
+  onUserScroll: (offsetY: number) => void;
+  onContentSizeChange: (height: number, opts?: { caretAtEnd?: boolean }) => void;
+  onCaretMove: (caretTop: number, caretHeight: number) => void;
+  requestRevealBottom: () => void;
+  resetScroll: () => void;
+}
+
+/**
+ * Coordinates an outer clamped `<Scroll>` viewport with an inner unbounded multiline `<Input>`.
+ *
+ * Why: `nsh`'s native multiline `<Input>` computes internal `scroll_offset_y` before Taffy
+ * finishes expanding the input's own layout box on newline/wrap, causing a stale 1-line offset
+ * and swallowing the bottom typing line near the viewport edge. Keeping `<Input>` 1 full line
+ * taller than its measured `contentSize` inside a dedicated `<Scroll>` keeps `<Input>`'s own
+ * internal scroll pinned at `0` forever and lets JS deterministically scroll the outer `<Scroll>`
+ * on `onCaretMove` / `onContentSizeChange` so the active typing line is always visible.
+ */
+export function createComposerScrollSync(
+  getMetrics: () => ComposerScrollMetrics,
+): ComposerScrollSync {
+  const rawContentHeight = signal(0);
+  const caretLineHeight = signal(0);
+  let scrollRef: ScrollRef | null = null;
+  let scrollY = 0;
+  let lastCaretTop = 0;
+  let lastCaretH = 0;
+  let pendingRevealBottom = false;
+
+  const readBounds = () => {
+    const m = untracked(getMetrics);
+    const lineH = Math.max(1, m.lineHeight);
+    const minH = lineH * Math.max(1, m.minLines);
+    const maxH = Math.max(minH, lineH * Math.max(m.minLines, m.maxLines));
+    return { lineH, minH, maxH };
+  };
+
+  const applyScrollTo = (targetY: number) => {
+    const clamped = Math.max(0, Math.round(targetY * 10) / 10);
+    if (Math.abs(clamped - scrollY) <= 0.5) return;
+    scrollY = clamped;
+    scrollRef?.scrollTo({ y: clamped, animated: false });
+  };
+
+  const viewportHeight = computed<number>(() => {
+    const m = getMetrics();
+    const lineH = Math.max(1, m.lineHeight);
+    const minH = lineH * Math.max(1, m.minLines);
+    const maxH = Math.max(minH, lineH * Math.max(m.minLines, m.maxLines));
+    return Math.min(maxH, Math.max(minH, rawContentHeight()));
+  });
+
+  const inputHeight = computed<number>(() => {
+    const m = getMetrics();
+    const lineH = Math.max(1, m.lineHeight);
+    const minH = lineH * Math.max(1, m.minLines);
+    const bufferLine = Math.max(lineH, caretLineHeight());
+    return Math.max(minH, rawContentHeight()) + bufferLine;
+  });
+
+  const canScroll = computed<boolean>(() => {
+    const m = getMetrics();
+    const lineH = Math.max(1, m.lineHeight);
+    const maxH = lineH * Math.max(1, m.maxLines);
+    return rawContentHeight() > maxH;
+  });
+
+  const ensureCaretVisible = (caretTop: number, caretH: number) => {
+    const { lineH, minH, maxH } = readBounds();
+    const effCaretH = Math.max(1, caretH || lineH);
+    const caretBottom = caretTop + effCaretH;
+    const ch = Math.max(minH, untracked(rawContentHeight));
+    const effectiveContentH = Math.max(ch, caretBottom);
+    const effectiveVh = Math.min(maxH, effectiveContentH);
+    const maxScroll = Math.max(0, effectiveContentH - effectiveVh);
+    if (maxScroll <= 0) {
+      if (scrollY > 0.5) applyScrollTo(0);
+      return;
+    }
+    if (caretBottom > scrollY + effectiveVh) {
+      applyScrollTo(Math.min(maxScroll, caretBottom - effectiveVh));
+    } else if (caretTop < scrollY) {
+      applyScrollTo(Math.max(0, caretTop));
+    }
+  };
+
+  return {
+    viewportHeight,
+    inputHeight,
+    canScroll,
+    scrollY: () => scrollY,
+    lastCaret: () => ({ top: lastCaretTop, height: lastCaretH }),
+    attachScrollRef(ref) {
+      scrollRef = ref;
+    },
+    onUserScroll(offsetY) {
+      const y = Number.isFinite(offsetY) ? Math.max(0, offsetY) : 0;
+      const { maxH } = readBounds();
+      if (untracked(rawContentHeight) <= maxH) {
+        if (y > 0.5) {
+          scrollY = 0;
+          scrollRef?.scrollTo({ y: 0, animated: false });
+        } else {
+          scrollY = 0;
+        }
+        return;
+      }
+      scrollY = y;
+    },
+    onContentSizeChange(height, opts) {
+      const nextH = Number.isFinite(height) ? Math.max(0, Math.ceil(height)) : 0;
+      const prevH = untracked(rawContentHeight);
+      if (prevH !== nextH) {
+        rawContentHeight.set(nextH);
+      }
+      const { maxH, lineH } = readBounds();
+      if (nextH <= maxH) {
+        pendingRevealBottom = false;
+        if (scrollY > 0.5) applyScrollTo(0);
+        return;
+      }
+      if (pendingRevealBottom || (opts?.caretAtEnd && nextH > prevH)) {
+        pendingRevealBottom = false;
+        applyScrollTo(Math.max(0, nextH - maxH));
+        return;
+      }
+      if (lastCaretH > 0) {
+        ensureCaretVisible(lastCaretTop, lastCaretH || lineH);
+      }
+    },
+    onCaretMove(caretTop, caretHeight) {
+      const top = Number.isFinite(caretTop) ? Math.max(0, caretTop) : 0;
+      const h = Number.isFinite(caretHeight) && caretHeight > 0 ? Math.ceil(caretHeight) : readBounds().lineH;
+      lastCaretTop = top;
+      lastCaretH = h;
+      if (h > untracked(caretLineHeight)) {
+        caretLineHeight.set(h);
+      }
+      pendingRevealBottom = false;
+      ensureCaretVisible(top, h);
+    },
+    requestRevealBottom() {
+      pendingRevealBottom = true;
+      const { maxH } = readBounds();
+      const ch = untracked(rawContentHeight);
+      if (ch > maxH) {
+        applyScrollTo(Math.max(0, ch - maxH));
+      }
+    },
+    resetScroll() {
+      pendingRevealBottom = false;
+      lastCaretTop = 0;
+      lastCaretH = 0;
+      if (untracked(rawContentHeight) !== 0) {
+        rawContentHeight.set(0);
+      }
+      scrollY = 0;
+      scrollRef?.scrollTo({ y: 0, animated: false });
+    },
+  };
+}
 /** Queued messages listed in the strip above the Composer; the rest collapse into "+N". */
 const QUEUE_STRIP_ROWS = 3;
 /** Threshold (ms) after which a stuck `steer` queue item surfaces a clickable "Force steer" retry action. */
@@ -2133,6 +2561,20 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     if (paneLevel === "global") return store.chatLiveToolsFor("global");
     return EMPTY_LIVE_TOOLS;
   });
+  const liveToolsExpanded = signal(false);
+  let lastExpandedTurnId = "";
+  effect(() => {
+    const generating = isChatGenerating();
+    const tid = paneStreamingTurnId();
+    const count = liveTools().length;
+    const turnSwitched = Boolean(tid && lastExpandedTurnId && tid !== lastExpandedTurnId);
+    if (tid) lastExpandedTurnId = tid;
+    if (!generating || count === 0 || turnSwitched) {
+      untracked(() => {
+        if (liveToolsExpanded()) liveToolsExpanded.set(false);
+      });
+    }
+  });
   const showLiveLineInChat = () => showProcess();
   const isChatGenerating = computed(
     () =>
@@ -2592,20 +3034,11 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       }, 48);
       return;
     }
-    if (typeof requestAnimationFrame === "function") {
-      rowBatchRaf = requestAnimationFrame(() => {
-        rowBatchRaf = undefined;
-        const nextCb = pendingRowBatchCb;
-        pendingRowBatchCb = null;
-        nextCb?.();
-      });
-    } else {
-      queueMicrotask(() => {
-        const nextCb = pendingRowBatchCb;
-        pendingRowBatchCb = null;
-        nextCb?.();
-      });
-    }
+    queueMicrotask(() => {
+      const nextCb = pendingRowBatchCb;
+      pendingRowBatchCb = null;
+      nextCb?.();
+    });
   };
 
   const rowLayoutBatcher = createRowLayoutBatcher(
@@ -2635,6 +3068,12 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     return sessionCache.rowHeightByConv.get(convKey)?.heights.get(rowId) ?? 0;
   };
 
+  // Rows that just transitioned `virtualized -> mounted` and are awaiting their first real
+  // post-mount `onLayout`. While non-empty, `virtualizedRowIds` refuses to newly virtualize any
+  // row so synchronous `columnHeight` growth can never bounce a stale-height row back into
+  // virtualization before its true height commits (eliminating high-speed vertical oscillation).
+  const pendingMeasureAfterMount = new Set<string>();
+
   const recordRowLayout = (id: string, y: number, h: number, isPlaceholder = false) => {
     if (!untracked(isPaneVisible) || h <= 0) return;
     const convKey = untracked(conversationKey);
@@ -2652,11 +3091,17 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     if (msgs.length > 0 && msgs[0]!.id === id && y >= 0) {
       getConvRowHeightEntry(sessionCache, convKey, lastViewportWidth).firstRowY = y;
     }
+    const wasPendingMount = !isPlaceholder && pendingMeasureAfterMount.delete(id);
     if (!isPlaceholder) {
       setConvRowHeight(sessionCache, convKey, lastViewportWidth, id, h);
+    } else if (pendingMeasureAfterMount.has(id)) {
+      return;
     }
 
-    if (curRect && Math.abs(curRect.y - y) <= 16 && Math.abs(curRect.h - h) <= 4) {
+    const heightDelta = curRect ? h - curRect.h : 0;
+    const heightChanged = curRect !== undefined && Math.abs(heightDelta) > 4;
+
+    if (curRect && Math.abs(curRect.y - y) <= 16 && !heightChanged) {
       return;
     }
     if (curLayouts.epoch !== curEpoch) {
@@ -2664,6 +3109,33 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         epoch: curEpoch,
         rects: seeded.epoch === curEpoch && seeded.totalH > 0 ? { ...seeded.rects } : {},
       });
+    }
+    // Commit real (non-placeholder) height deltas synchronously outside horizontal drag, and shift
+    // subsequent cached row `y` coordinates by `heightDelta` so `(y + h) - viewportTop` stays
+    // invariant in the same turn without a 1-frame stale-geometry bounce.
+    if (!isPlaceholder && (wasPendingMount || heightChanged) && Date.now() >= widthResizeUntilMs) {
+      rowLayoutBatcher.delete(id);
+      rowLayouts.update((cur) => {
+        if (cur.epoch !== curEpoch) return cur;
+        const prevRect = cur.rects[id];
+        if (prevRect && prevRect.y === y && prevRect.h === h) return cur;
+        const nextRects: Record<string, RowLayoutRect> = { ...cur.rects, [id]: { y, h } };
+        if (prevRect && Math.abs(h - prevRect.h) > 4) {
+          const deltaH = h - prevRect.h;
+          const idx = msgs.findIndex((m) => m.id === id);
+          if (idx >= 0) {
+            for (let i = idx + 1; i < msgs.length; i += 1) {
+              const sibId = msgs[i]!.id;
+              const sibRect = nextRects[sibId];
+              if (sibRect) {
+                nextRects[sibId] = { y: Math.max(0, sibRect.y + deltaH), h: sibRect.h };
+              }
+            }
+          }
+        }
+        return { epoch: cur.epoch, rects: nextRects };
+      });
+      return;
     }
     rowLayoutBatcher.record(id, y, h);
   };
@@ -2713,6 +3185,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       cancelHiddenTrim();
       cancelPendingRowBatch();
       rowLayoutBatcher.clear();
+      pendingMeasureAfterMount.clear();
 
       const all = allMessages();
       const total = all.length;
@@ -2881,16 +3354,15 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     wasStreamingForPacer = activeStreaming;
   });
 
-  // Content growth auto-follow (always delegates to native scrollToEnd when pinned)
+  // Structural content growth auto-follow (always delegates to native scrollToEnd when pinned;
+  // per-line text growth during streaming is driven directly by `chat-stream-column` `onLayout`).
   effect(() => {
     void conversationKey();
     void messagesToRender();
     if (paneLevel === "global") void store.allPendingDecisions();
-    void pacedStreamingText();
+    void (pacedStreamingText().length > 0);
     void paneIsStreaming();
-    void paneRunningTurn();
-    void liveStep();
-    void liveTools().length;
+    void liveToolsExpanded();
     if (paneLevel === "global") {
       void store.annaRouteReceipt();
     } else {
@@ -3016,8 +3488,17 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     if (convKey !== prevVirtConvKey) {
       prevVirtConvKey = convKey;
       prevVirtMsgCount = msgs.length;
+      pendingMeasureAfterMount.clear();
     } else if (msgs.length !== prevVirtMsgCount) {
       prevVirtMsgCount = msgs.length;
+    }
+
+    if (pendingMeasureAfterMount.size > 0) {
+      const activeIds = new Set<string>();
+      for (let i = 0; i < msgs.length; i += 1) activeIds.add(msgs[i]!.id);
+      for (const id of Array.from(pendingMeasureAfterMount)) {
+        if (!activeIds.has(id)) pendingMeasureAfterMount.delete(id);
+      }
     }
 
     const hasLiveEpoch = epochLayouts.epoch === curEpoch;
@@ -3028,7 +3509,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         const cutoff = msgs.length - VIRTUALIZE_KEEP_TAIL;
         for (let i = 0; i < cutoff; i += 1) {
           const id = msgs[i]!.id;
-          if (prev.has(id)) preserved.add(id);
+          if (prev.has(id) && getStableRowHeight(id) > 0) preserved.add(id);
         }
         if (preserved.size === prev.size) return prev;
         if (preserved.size > 0) return preserved;
@@ -3037,6 +3518,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     }
 
     const out = new Set<string>();
+    const awaitingMountMeasure = pendingMeasureAfterMount.size > 0;
     if (vh > 0 && msgs.length > VIRTUALIZE_KEEP_TAIL) {
       const layouts = hasLiveEpoch ? epochLayouts.rects : seeded.rects;
       const vt =
@@ -3059,7 +3541,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         const m = msgs[i]!;
         const r = layouts[m.id];
         if (!r || r.h <= 0) {
-          if (keepPrevMissing && prev!.has(m.id)) {
+          if (keepPrevMissing && prev!.has(m.id) && getStableRowHeight(m.id) > 0) {
             out.add(m.id);
           }
           continue;
@@ -3068,11 +3550,23 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         prevSeenY = r.y;
         const y0 = CONTENT_PAD_TOP + r.y;
         const wasVirt = prev ? prev.has(m.id) : false;
+        if (awaitingMountMeasure && !wasVirt) {
+          continue;
+        }
         const offScreen = wasVirt
           ? y0 + r.h < exitTop || y0 > exitBottom
           : y0 + r.h < enterTop || y0 > enterBottom;
         if (offScreen) {
           out.add(m.id);
+        }
+      }
+    }
+    if (prev && prev.size > 0) {
+      const activeIds = new Set<string>();
+      for (let i = 0; i < msgs.length; i += 1) activeIds.add(msgs[i]!.id);
+      for (const id of prev) {
+        if (!out.has(id) && activeIds.has(id)) {
+          pendingMeasureAfterMount.add(id);
         }
       }
     }
@@ -3425,10 +3919,22 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
                     tools={liveTools}
                     turnId={paneStreamingTurnId}
                     isVisible={isPaneVisible}
+                    expanded={liveToolsExpanded}
+                    onToggleExpand={() => {
+                      animateNextLayout(LAYOUT_FAST_TRANSITION);
+                      liveToolsExpanded.update((v) => !v);
+                    }}
                     palette={props.palette}
                   />
                 </If>
               </View>
+              <If when={liveToolsExpanded() && liveTools().length > 0}>
+                <StreamingToolsExpandedPanel
+                  testID={activeId("chat-streaming-tools-expanded")}
+                  tools={liveTools}
+                  palette={props.palette}
+                />
+              </If>
               <If when={isPaneVisible() && pacedStreamingText().length > 0}>
                 <MarkdownMessage
                   testID={activeId("chat-streaming-delta-text")}
@@ -4050,7 +4556,22 @@ export function ChatView(props: ChatViewProps) {
   const { store } = props;
   const isChatVisible = () => (props.isVisible ? props.isVisible() : store.centerTab() === "chat");
   const sessionCache = getChatSessionCache(store);
-  const draft = signal("");
+  const composerScrollSync = createComposerScrollSync(() => ({
+    lineHeight: lh(22),
+    minLines: 2,
+    maxLines: 6,
+  }));
+  const inputSync = createComposerInputSync("", {
+    onProgrammaticChange: (nextVal) => {
+      if (nextVal.length === 0) {
+        composerScrollSync.resetScroll();
+      } else {
+        composerScrollSync.requestRevealBottom();
+      }
+    },
+  });
+  const draft = inputSync.draft;
+  cleanup(() => inputSync.dispose());
   const pendingAttachments = signal<ChatAttachment[]>([]);
   const pendingQuotes = signal<ChatQuoteItem[]>([]);
   const attachmentError = signal<string | null>(null);
@@ -4107,11 +4628,13 @@ export function ChatView(props: ChatViewProps) {
 
   const flushDraftsNow = () => {
     cancelDraftSaveTimer();
+    if (store.isShowcaseMode) return;
     void savePersistedComposerDrafts({ ...draftsCache });
   };
 
   const scheduleDraftsFlush = () => {
     cancelDraftSaveTimer();
+    if (store.isShowcaseMode) return;
     draftSaveTimer = setTimeout(() => {
       draftSaveTimer = null;
       void savePersistedComposerDrafts({ ...draftsCache });
@@ -4155,7 +4678,7 @@ export function ChatView(props: ChatViewProps) {
       const memAtts = key ? (draftMemoryAttachments.get(key) ?? []) : [];
       if (saved || memAtts.length > 0) {
         const nextText = saved?.text ?? "";
-        draft.set(nextText);
+        inputSync.setProgrammatic(nextText);
         pendingQuotes.set(
           (saved?.quotes ?? []).map((q) => ({ id: q.id, text: q.text, sender: q.sender })),
         );
@@ -4165,7 +4688,7 @@ export function ChatView(props: ChatViewProps) {
         pendingAttachments.set([...pathAtts, ...memAtts]);
         setComposerSelection(nextText.length, nextText.length);
       } else {
-        if (untracked(draft) !== "") draft.set("");
+        if (untracked(draft) !== "") inputSync.setProgrammatic("");
         if (untracked(pendingQuotes).length > 0) pendingQuotes.set([]);
         if (untracked(pendingAttachments).length > 0) pendingAttachments.set([]);
         setComposerSelection(0, 0);
@@ -4203,10 +4726,10 @@ export function ChatView(props: ChatViewProps) {
       applyRestoredDraft(curKey);
     }
   };
-  const preloadedDrafts = consumePreloadedComposerDrafts();
+  const preloadedDrafts = store.isShowcaseMode ? null : consumePreloadedComposerDrafts();
   if (preloadedDrafts) {
     applyHydratedDraftMap(preloadedDrafts);
-  } else {
+  } else if (!store.isShowcaseMode) {
     void loadPersistedComposerDrafts().then(applyHydratedDraftMap);
   }
 
@@ -4304,7 +4827,7 @@ export function ChatView(props: ChatViewProps) {
 
   const selectDirectBot = (p: Project) => {
     store.setAnnaRouteTarget({ kind: "direct", projectId: p.id, botName: p.name });
-    draft.set("");
+    inputSync.setProgrammatic("");
     setComposerSelection(0, 0);
     directDismissed.set(false);
   };
@@ -4314,8 +4837,10 @@ export function ChatView(props: ChatViewProps) {
     const cur = draft();
     const prefix = trig ? cur.slice(0, trig.startIndex) : cur;
     const nextVal = `${prefix}@${item.handle} `;
-    draft.set(nextVal);
+    inputSync.setProgrammatic(nextVal);
     setComposerSelection(nextVal.length, nextVal.length);
+    composerInputRef?.focus();
+    queueMicrotask(() => composerInputRef?.setSelection(nextVal.length, nextVal.length));
     explicitMentions.update((prev) =>
       prev.includes(item.handle) ? prev : [...prev, item.handle],
     );
@@ -4326,11 +4851,13 @@ export function ChatView(props: ChatViewProps) {
     const cur = draft();
     const prefix = trig ? cur.slice(0, trig.startIndex) : cur;
     const nextVal = `${prefix}/${skill.name} `;
-    draft.set(nextVal);
+    inputSync.setProgrammatic(nextVal);
     setComposerSelection(nextVal.length, nextVal.length);
+    composerInputRef?.focus();
+    queueMicrotask(() => composerInputRef?.setSelection(nextVal.length, nextVal.length));
   };
 
-  // macOS / Paseo-style first/last line boundary arrow jumps:
+  // First/last line boundary arrow jumps:
   // Dynamically bind only the arrow keys that currently sit on a document boundary so middle
   // lines, popups (`/`, `@`, `>`, model/character drawers), and IME composition stay 100% native.
   effect(() => {
@@ -4374,7 +4901,6 @@ export function ChatView(props: ChatViewProps) {
 
   const appendAttachments = (items: ChatAttachment[]) => {
     if (items.length === 0) return;
-    animateNextLayout(LAYOUT_FAST_TRANSITION);
     pendingAttachments.update((cur) => [...cur, ...items]);
   };
 
@@ -4415,7 +4941,6 @@ export function ChatView(props: ChatViewProps) {
         // ignore
       }
     }
-    animateNextLayout(LAYOUT_FAST_TRANSITION);
     pendingAttachments.update((cur) => cur.filter((a) => a.id !== attId));
   };
 
@@ -4589,8 +5114,8 @@ export function ChatView(props: ChatViewProps) {
 
     // Plain-text paste path (`pasteBehavior="report"`): bypass native Win32 RichEdit `WM_PASTE`
     // so source RTF/HTML font attributes & CJK auto-font bindings never leak into the composer.
-    // Writing the spliced plain string back through controlled `draft` resets RichEdit runs to
-    // the uniform `FONT_SANS` + `fs(14)` style across both manually typed and pasted text.
+    // Prefer `nsh`'s native `insertText(plainText)` so the edit stays inside native undo history
+    // and keeps the multiline scroll offset pinned to the caret without resetting `value`.
     const plainText = extractPlainPasteText(e);
     if (plainText.length > 0) {
       inlinePopupDismissed.set(false);
@@ -4598,12 +5123,16 @@ export function ChatView(props: ChatViewProps) {
       const sel = untracked(composerSelection);
       const spliced = splicePlainTextAtSelection(cur, plainText, sel);
       if (!DIRECT_TRIGGER_RE.test(spliced.value)) directDismissed.set(false);
-      draft.set(spliced.value);
-      setComposerSelection(spliced.caret, spliced.caret);
-      composerInputRef?.setSelection(spliced.caret, spliced.caret);
-      queueMicrotask(() => {
+      if (composerInputRef && typeof composerInputRef.insertText === "function") {
+        composerInputRef.insertText(plainText);
+      } else {
+        inputSync.setProgrammatic(spliced.value);
+        setComposerSelection(spliced.caret, spliced.caret);
         composerInputRef?.setSelection(spliced.caret, spliced.caret);
-      });
+        queueMicrotask(() => {
+          composerInputRef?.setSelection(spliced.caret, spliced.caret);
+        });
+      }
       return;
     }
 
@@ -4721,7 +5250,6 @@ export function ChatView(props: ChatViewProps) {
   const addQuoteToChat = (rawText: string, sender?: string) => {
     const cleaned = rawText.trim();
     if (!cleaned) return;
-    animateNextLayout(LAYOUT_FAST_TRANSITION);
     pendingQuotes.update((cur) => [
       ...cur,
       { id: `qt-${Date.now()}-${quoteSeq++}`, text: cleaned, sender },
@@ -4730,7 +5258,6 @@ export function ChatView(props: ChatViewProps) {
   };
 
   const removeQuote = (quoteId: string) => {
-    animateNextLayout(LAYOUT_FAST_TRANSITION);
     pendingQuotes.update((cur) => cur.filter((q) => q.id !== quoteId));
   };
 
@@ -4741,9 +5268,38 @@ export function ChatView(props: ChatViewProps) {
     untracked(() => {
       const cur = draft();
       const next = cur.trim().length > 0 ? `${cur.trimEnd()} ${injected}` : injected;
-      draft.set(next);
+      inputSync.setProgrammatic(next);
+      setComposerSelection(next.length, next.length);
       store.clearComposerInjectedText();
       composerInputRef?.focus();
+      queueMicrotask(() => composerInputRef?.setSelection(next.length, next.length));
+    });
+  });
+
+  // Consume idempotent composer draft replacement (never appends; used by showcase demo scripts & clean resets)
+  effect(() => {
+    const req = store.composerDraftSetRequest();
+    if (!req) return;
+    untracked(() => {
+      const next = req.text;
+      inputSync.setProgrammatic(next);
+      setComposerSelection(next.length, next.length);
+      if (next === "") {
+        for (const k of Object.keys(draftsCache)) {
+          delete draftsCache[k];
+        }
+        draftMemoryAttachments.clear();
+        if (untracked(pendingQuotes).length > 0) pendingQuotes.set([]);
+        if (untracked(pendingAttachments).length > 0) pendingAttachments.set([]);
+      } else {
+        const key = activeDraftKey ?? untracked(draftKey);
+        if (key) {
+          const entry = normalizeComposerDraftEntry(next, [], []);
+          if (entry) draftsCache[key] = entry;
+          else delete draftsCache[key];
+        }
+      }
+      store.clearComposerDraftRequest();
     });
   });
 
@@ -4779,8 +5335,7 @@ export function ChatView(props: ChatViewProps) {
       untracked(draft),
       untracked(pendingAttachments),
     );
-    animateNextLayout(LAYOUT_FAST_TRANSITION);
-    draft.set(merged.text);
+    inputSync.setProgrammatic(merged.text);
     pendingAttachments.set(merged.attachments);
     if (item.mentions && item.mentions.length > 0) {
       explicitMentions.update((prev) => Array.from(new Set([...prev, ...item.mentions!])));
@@ -4793,7 +5348,8 @@ export function ChatView(props: ChatViewProps) {
   };
 
   const resetComposer = () => {
-    draft.set("");
+    composerInputRef?.commitComposition?.();
+    inputSync.setProgrammatic("");
     pendingAttachments.set([]);
     pendingQuotes.set([]);
     attachmentError.set(null);
@@ -4820,7 +5376,7 @@ export function ChatView(props: ChatViewProps) {
       return;
     }
     const next = cur.length === 0 || /\s$/.test(cur) ? `${cur}@` : `${cur} @`;
-    draft.set(next);
+    inputSync.setProgrammatic(next);
     setComposerSelection(next.length, next.length);
     composerInputRef?.focus();
     queueMicrotask(() => composerInputRef?.setSelection(next.length, next.length));
@@ -4842,6 +5398,38 @@ export function ChatView(props: ChatViewProps) {
     },
     durationMs: effectiveLevelSlideDurationMs,
     keepAliveIds: ["global", "agent"],
+  });
+
+  // ---------------------------------------------------------------------------
+  // Web / `nsh` Independent Visual Pin Annotator modal & `visualReview.submitted` loop
+  // ---------------------------------------------------------------------------
+  const visualReviewModalOpen = signal(false);
+
+  effect(() => {
+    const convKey = store.activeSideThreadParentKey() ?? "anna:global";
+    const pendingMap = store.visualReviewPendingByConv();
+    const list = pendingMap[convKey];
+    if (!list || list.length === 0) return;
+    untracked(() => {
+      const drained = store.consumeVisualReviewSubmissions(convKey);
+      if (drained.length === 0) return;
+      let nextText = draft();
+      let nextAtts = pendingAttachments();
+      for (const sub of drained) {
+        const merged = buildVisualReviewComposerPayload(sub, nextText, nextAtts);
+        nextText = merged.text;
+        nextAtts = merged.attachments;
+      }
+      inputSync.setProgrammatic(nextText);
+      pendingAttachments.set(nextAtts);
+      inlinePopupDismissed.set(true);
+      setComposerSelection(nextText.length, nextText.length);
+      composerInputRef?.focus();
+      queueMicrotask(() => composerInputRef?.setSelection(nextText.length, nextText.length));
+      if (visualReviewModalOpen()) {
+        visualReviewModalOpen.set(false);
+      }
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -5195,7 +5783,7 @@ export function ChatView(props: ChatViewProps) {
   });
 
   return (
-    <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
+    <View style={{ flex: 1, minHeight: 0, flexDirection: "column", position: "relative" }}>
       {/* Horizontal tab-like sliding pane: ANNA main chat (`global`, kept alive) ↔ K=2 LRU Sub-Agent pool (`agent`) */}
       <SlidingTabContent
         controller={levelSlider}
@@ -5613,7 +6201,7 @@ export function ChatView(props: ChatViewProps) {
       </If>
 
       {/* =================================================================
-          ORCA-STYLE COMPOSER — 0px RAISED SURFACE, CENTERED maxWidth: 800, ZERO UNDERLINES
+          CENTERED COMPOSER — 0px RAISED SURFACE, CENTERED maxWidth: 800, ZERO UNDERLINES
           ================================================================= */}
       <View
         style={{
@@ -6363,7 +6951,7 @@ export function ChatView(props: ChatViewProps) {
 
         <View
           ref={(el) => composerAnchorRef.set(el)}
-          testID="orca-composer-panel"
+          testID="anna-composer-panel"
           onFileDragEnter={(e) => {
             if (!hasAnnaPluginDrop(e)) osFileDragOver.set(true);
           }}
@@ -6726,82 +7314,142 @@ export function ChatView(props: ChatViewProps) {
           </If>
 
           <View style={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>
-            <Input
+            <Scroll
               ref={(el) => {
-                composerInputRef = el;
+                composerScrollSync.attachScrollRef(el);
               }}
-              testID="chat-composer-input"
-              multiline
-              value={draft()}
-              placeholder={composerPlaceholder()}
-              pasteBehavior="report"
-              submitBehavior="submit"
-              onFocus={() => composerFocused.set(true)}
-              onBlur={() => {
-                composerFocused.set(false);
+              testID="chat-composer-scroll"
+              {...glideScroll()}
+              scrollbar={composerScrollSync.canScroll()}
+              onScroll={(e) => {
+                composerScrollSync.onUserScroll(e.offset.y);
               }}
-              onSelectionChange={(e) => {
-                setComposerSelection(e.start, e.end);
+              style={{
+                height: composerScrollSync.viewportHeight(),
               }}
-              onCompositionChange={(e) => {
-                composerComposing.set(e.composing);
-              }}
-              onChange={(e) => {
-                inlinePopupDismissed.set(false);
-                const prevVal = untracked(draft);
-                const sel = untracked(composerSelection);
-                let nextVal = e.value;
-                let nextCaret: number | null = null;
-                // Directly detect single `\n` insertion in `onChange` (reliable under nsh 0.9.0
-                // native GPUI multiline Input where Shift+Enter does not rely on `onKeyDown` casing).
-                if (!untracked(composerComposing) && Date.now() - lastPasteAt > 120) {
-                  const edit = detectSingleNewlineInsertion(
-                    prevVal,
-                    e.value,
-                    Math.min(sel.start, prevVal.length),
-                    Math.min(sel.end, prevVal.length),
-                  );
-                  if (edit) {
-                    const auto = computeOrderedListNewline(prevVal, edit.start, edit.end);
-                    if (auto) {
-                      nextVal = auto.value;
-                      nextCaret = auto.selection;
+            >
+              <Input
+                ref={(el) => {
+                  composerInputRef = el;
+                }}
+                testID="chat-composer-input"
+                multiline
+                scrollbar={false}
+                value={inputSync.nativeValueProp()}
+                placeholder={composerPlaceholder()}
+                pasteBehavior="report"
+                submitBehavior="submit"
+                onFocus={() => composerFocused.set(true)}
+                onBlur={() => {
+                  composerFocused.set(false);
+                }}
+                onSelectionChange={(e) => {
+                  setComposerSelection(e.start, e.end);
+                }}
+                onCompositionChange={(e) => {
+                  composerComposing.set(e.composing);
+                }}
+                onContentSizeChange={(e) => {
+                  const sel = untracked(composerSelection);
+                  const curText = untracked(draft);
+                  if (curText.length === 0 && !untracked(composerComposing)) {
+                    composerScrollSync.resetScroll();
+                    return;
+                  }
+                  composerScrollSync.onContentSizeChange(e.size.height, {
+                    caretAtEnd: sel.end >= curText.length,
+                  });
+                }}
+                onCaretMove={(e) => {
+                  composerScrollSync.onCaretMove(e.bounds.origin.y, e.bounds.size.height);
+                }}
+                onChange={(e) => {
+                  inlinePopupDismissed.set(false);
+                  const prevVal = untracked(draft);
+                  const sel = untracked(composerSelection);
+                  let nextVal = e.value;
+                  let autoReplaced = false;
+                  let nextCaret: number | null = null;
+                  // Directly detect single `\n` insertion in `onChange` (reliable under nsh 0.9+
+                  // native GPUI multiline Input where Shift+Enter does not rely on `onKeyDown` casing).
+                  if (!untracked(composerComposing) && Date.now() - lastPasteAt > 120) {
+                    const edit = detectSingleNewlineInsertion(
+                      prevVal,
+                      e.value,
+                      Math.min(sel.start, prevVal.length),
+                      Math.min(sel.end, prevVal.length),
+                    );
+                    if (edit) {
+                      const auto = computeOrderedListNewline(prevVal, edit.start, edit.end);
+                      if (auto) {
+                        const beforeNewline = e.value.slice(0, edit.start + 1);
+                        const afterNewline = e.value.slice(edit.start + 1);
+                        const isPurePrefixInsert =
+                          auto.value.startsWith(beforeNewline) &&
+                          auto.value.endsWith(afterNewline) &&
+                          auto.value.length > e.value.length;
+                        if (
+                          isPurePrefixInsert &&
+                          composerInputRef &&
+                          typeof composerInputRef.insertText === "function"
+                        ) {
+                          const prefix = auto.value.slice(
+                            beforeNewline.length,
+                            auto.value.length - afterNewline.length,
+                          );
+                          inputSync.syncFromUserInput(e.value);
+                          if (!DIRECT_TRIGGER_RE.test(auto.value)) directDismissed.set(false);
+                          composerInputRef.insertText(prefix);
+                          return;
+                        }
+                        nextVal = auto.value;
+                        nextCaret = auto.selection;
+                        autoReplaced = true;
+                      }
                     }
                   }
-                }
-                // An Esc-dismissed `>` picker stays closed until the trigger itself is gone.
-                if (!DIRECT_TRIGGER_RE.test(nextVal)) directDismissed.set(false);
-                draft.set(nextVal);
-                if (nextCaret !== null) {
-                  setComposerSelection(nextCaret, nextCaret);
-                  const caret = nextCaret;
-                  composerInputRef?.setSelection(caret, caret);
-                  queueMicrotask(() => {
+                  // An Esc-dismissed `>` picker stays closed until the trigger itself is gone.
+                  if (!DIRECT_TRIGGER_RE.test(nextVal)) directDismissed.set(false);
+                  if (autoReplaced) {
+                    inputSync.setProgrammatic(nextVal);
+                  } else {
+                    // Normal typing: update JS `draft` ONLY, never bouncing `value` back to native `<Input>`.
+                    inputSync.syncFromUserInput(nextVal);
+                  }
+                  if (nextVal.length === 0) {
+                    composerScrollSync.resetScroll();
+                  }
+                  if (nextCaret !== null) {
+                    setComposerSelection(nextCaret, nextCaret);
+                    const caret = nextCaret;
                     composerInputRef?.setSelection(caret, caret);
-                  });
-                } else {
-                  const inferredCaret = inferCaretAfterChange(prevVal, nextVal);
-                  setComposerSelection(inferredCaret, inferredCaret);
-                }
-              }}
-              onPaste={(e) => {
-                lastPasteAt = Date.now();
-                handlePaste(e);
-              }}
-              onSubmit={handleSend}
-              style={{
-                fontFamily: FONT_SANS,
-                fontSize: fs(14),
-                lineHeight: lh(22),
-                color: props.palette().textPrimary,
-                placeholderColor: props.palette().textFaint,
-                caretColor: props.palette().accentBar,
-                minHeight: lh(22) * 2,
-                maxHeight: lh(22) * 6,
-                backgroundColor: "transparent",
-                borderWidth: 0,
-              }}
-            />
+                    queueMicrotask(() => {
+                      composerInputRef?.setSelection(caret, caret);
+                    });
+                  } else {
+                    const inferredCaret = inferCaretAfterChange(prevVal, nextVal);
+                    setComposerSelection(inferredCaret, inferredCaret);
+                  }
+                }}
+                onPaste={(e) => {
+                  lastPasteAt = Date.now();
+                  handlePaste(e);
+                }}
+                onSubmit={handleSend}
+                style={{
+                  width: "100%",
+                  fontFamily: FONT_SANS,
+                  fontSize: fs(14),
+                  lineHeight: lh(22),
+                  color: props.palette().textPrimary,
+                  placeholderColor: props.palette().textFaint,
+                  caretColor: props.palette().accentBar,
+                  height: composerScrollSync.inputHeight(),
+                  backgroundColor: "transparent",
+                  borderWidth: 0,
+                }}
+              />
+            </Scroll>
           </View>
 
           {/* Integrated Compact Action Bar (strictly single-line, branch name ellipsizes) */}
@@ -6993,7 +7641,80 @@ export function ChatView(props: ChatViewProps) {
                 </Text>
               </View>
 
-              {/* Paseo/Orca Model Picker Trigger (with Original-Color Provider Logo & Anchor Ref) */}
+              {/* Web / `nsh` Independent Visual Pin Annotator Trigger Button */}
+              <View
+                role="button"
+                testID="composer-visual-review-btn"
+                accessibilityLabel={t(store.locale(), "visualReview.entryA11y")}
+                tooltip={
+                  <Tooltip
+                    placement="top"
+                    offset={6}
+                    delay={260}
+                    style={{
+                      ...floatingSurfaceStyle(props.palette()),
+                      borderRadius: props.palette().radius.sm,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textPrimary }}>
+                      {t(store.locale(), "visualReview.entryTooltip")}
+                    </Text>
+                  </Tooltip>
+                }
+                onPress={() => {
+                  visualReviewModalOpen.update((v) => !v);
+                }}
+                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  height: 24,
+                  paddingHorizontal: 6,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  flexShrink: 0,
+                  borderRadius: props.palette().radius.sm,
+                  backgroundColor:
+                    visualReviewModalOpen()
+                      ? props.palette().bgActive
+                      : store.activeVisualReviewSessions().length > 0
+                        ? props.palette().accentTint
+                        : "transparent",
+                  cursor: "pointer",
+                }}
+              >
+                <SolarIcon
+                  name="pin"
+                  size={12}
+                  color={
+                    visualReviewModalOpen() || store.activeVisualReviewSessions().length > 0
+                      ? props.palette().accentText
+                      : props.palette().textSecondary
+                  }
+                />
+                <Text
+                  style={{
+                    fontFamily: FONT_SANS,
+                    fontSize: fs(11),
+                    fontWeight:
+                      visualReviewModalOpen() || store.activeVisualReviewSessions().length > 0
+                        ? "600"
+                        : "400",
+                    color:
+                      visualReviewModalOpen() || store.activeVisualReviewSessions().length > 0
+                        ? props.palette().accentText
+                        : props.palette().textSecondary,
+                  }}
+                >
+                  {store.activeVisualReviewSessions().length > 0
+                    ? `${t(store.locale(), "visualReview.entryLabel")} (${store.activeVisualReviewSessions().length})`
+                    : t(store.locale(), "visualReview.entryLabel")}
+                </Text>
+              </View>
+
+              {/* Model Picker Trigger (with Original-Color Provider Logo & Anchor Ref) */}
               <View
                 ref={(el) => modelTriggerRef.set(el)}
                 role="button"
@@ -7304,6 +8025,16 @@ export function ChatView(props: ChatViewProps) {
           </View>
         </View>
       </View>
+
+      {/* Lazy-mounted Visual Review Annotator launcher modal (0 hidden nodes when closed) */}
+      <If when={visualReviewModalOpen()}>
+        <VisualReviewModal
+          store={store}
+          palette={props.palette}
+          locale={store.locale}
+          onClose={() => visualReviewModalOpen.set(false)}
+        />
+      </If>
     </View>
   );
 }
@@ -8098,7 +8829,7 @@ export function formatMessageHeaderDisplay(
   // 2. Parse legacy subtags frozen at write time such as:
   //    - "Claude Code · claude-opus-4.6 (High · 1M)"
   //    - "Antigravity · gemini-4-neon (Med · 1M)"
-  //    - "Orca Arena #1 · claude-opus-4.6 (High)"
+  //    - "Arena #1 · claude-opus-4.6 (High)"
   //    - "gemini-4-neon · Medium"
   //    - "antigravity · 项目主控" / "claude · 全局总控"
   let detectedCli: CliDriverId | undefined = msg.cliId;
@@ -8135,7 +8866,7 @@ export function formatMessageHeaderDisplay(
   const cleanedParts = parts.filter((part, idx) => {
     if (idx === 0 && detectCliIdFromText(part)) return false;
     if (/^(项目主控|全局主控|全局总控|主控|Bypass|Project Lead)$/i.test(part)) return false;
-    if (/^Orca Arena #\d+$/i.test(part)) return false;
+    if (/^(?:[a-z]+\s+)?Arena #\d+$/i.test(part)) return false;
     return true;
   });
 
@@ -8303,13 +9034,14 @@ function MessageRow(props: {
           </View>
         </If>
         <Text
+          testID={`chat-msg-time-${props.msg().id}`}
           style={{
             fontFamily: FONT_MONO,
             fontSize: fs(12),
             color: props.palette().textFaint,
           }}
         >
-          {props.msg().time}
+          {formatChatMessageTime(props.msg())}
         </Text>
       </View>
 
@@ -8564,7 +9296,7 @@ function MessageRow(props: {
                 color: props.palette().textFaint,
               }}
             >
-              {t(props.locale(), "cliSwitch.dividerHint")} · {props.msg().time}
+              {t(props.locale(), "cliSwitch.dividerHint")} · {formatChatMessageTime(props.msg())}
             </Text>
           </View>
         );
@@ -8748,15 +9480,16 @@ function CrossSessionMessageBubble(props: {
           </View>
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <If when={Boolean(props.msg().time)}>
+            <If when={Boolean(formatChatMessageTime(props.msg()))}>
               <Text
+                testID={`chat-msg-time-${props.msg().id}`}
                 style={{
                   fontFamily: FONT_MONO,
                   fontSize: fs(11),
                   color: props.palette().textFaint,
                 }}
               >
-                {props.msg().time}
+                {formatChatMessageTime(props.msg())}
               </Text>
             </If>
             <Text
@@ -8982,8 +9715,9 @@ function CrossSessionMessageBubble(props: {
               </View>
             </View>
           </View>
-          <If when={Boolean(props.msg().time)}>
+          <If when={Boolean(formatChatMessageTime(props.msg()))}>
             <Text
+              testID={`chat-msg-time-${props.msg().id}`}
               style={{
                 fontFamily: FONT_MONO,
                 fontSize: fs(11),
@@ -8991,7 +9725,7 @@ function CrossSessionMessageBubble(props: {
                 flexShrink: 0,
               }}
             >
-              {props.msg().time}
+              {formatChatMessageTime(props.msg())}
             </Text>
           </If>
         </View>
@@ -9057,9 +9791,40 @@ function interruptedMarkerText(
   return t(locale, "chat.interruptedBySteer");
 }
 
-function formatReceiptTime(ts: number): string {
+/** Formats an epoch timestamp as `HH:MM YYYY-MM-DD` (e.g. `22:56 2026-12-20`). */
+export function formatDateTimeHHMM(ts: number): string {
   const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${hh}:${mm} ${yyyy}-${mo}-${dd}`;
+}
+
+/**
+ * Formats any chat message bubble timestamp with trailing `YYYY-MM-DD` date (`HH:MM YYYY-MM-DD`).
+ * Uses `msg.createdAt` when available; otherwise preserves an existing date or appends today's date.
+ */
+export function formatChatMessageTime(
+  msg: Pick<ChatMessage, "time" | "createdAt">,
+  fallbackNowMs: number = Date.now(),
+): string {
+  if (typeof msg.createdAt === "number" && Number.isFinite(msg.createdAt) && msg.createdAt > 0) {
+    return formatDateTimeHHMM(msg.createdAt);
+  }
+  const raw = (msg.time ?? "").trim();
+  if (!raw) return "";
+  if (/\b\d{4}-\d{2}-\d{2}\b/.test(raw)) return raw;
+  const d = new Date(fallbackNowMs);
+  const yyyy = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${raw} ${yyyy}-${mo}-${dd}`;
+}
+
+function formatReceiptTime(ts: number): string {
+  return formatDateTimeHHMM(ts);
 }
 
 const QUEUE_DEDUP_TAIL_SCAN = 10;
@@ -9349,33 +10114,31 @@ function QueueStrip(props: {
                   </If>
                 }
               >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                  <View
-                    role="button"
-                    testID={`chat-queue-steer-${it().id}`}
-                    accessibilityLabel={t(props.locale(), "queue.steerA11y")}
-                    onPress={() => props.onSteer(it().id)}
-                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                    style={{ ...action, borderRadius: props.palette().radius.sm }}
-                  >
-                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textSecondary }}>
-                      {t(props.locale(), "queue.steer")}
-                    </Text>
-                  </View>
-                  <View
-                    role="button"
-                    testID={`chat-queue-edit-${it().id}`}
-                    accessibilityLabel={t(props.locale(), "queue.editA11y")}
-                    onPress={() => props.onEdit(it())}
-                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                    style={{ ...action, borderRadius: props.palette().radius.sm }}
-                  >
-                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textSecondary }}>
-                      {t(props.locale(), "queue.edit")}
-                    </Text>
-                  </View>
+                <View
+                  role="button"
+                  testID={`chat-queue-steer-${it().id}`}
+                  accessibilityLabel={t(props.locale(), "queue.steerA11y")}
+                  onPress={() => props.onSteer(it().id)}
+                  hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                  style={{ ...action, borderRadius: props.palette().radius.sm }}
+                >
+                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textSecondary }}>
+                    {t(props.locale(), "queue.steer")}
+                  </Text>
                 </View>
               </If>
+              <View
+                role="button"
+                testID={`chat-queue-edit-${it().id}`}
+                accessibilityLabel={t(props.locale(), "queue.editA11y")}
+                onPress={() => props.onEdit(it())}
+                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                style={{ ...action, borderRadius: props.palette().radius.sm }}
+              >
+                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textSecondary }}>
+                  {t(props.locale(), "queue.edit")}
+                </Text>
+              </View>
               <View
                 role="button"
                 testID={`chat-queue-cancel-${it().id}`}
@@ -10012,8 +10775,11 @@ function CollapsibleDispatchCard(props: {
         </View>
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textFaint }}>
-            {props.msg().time}
+          <Text
+            testID={`chat-msg-time-${props.msg().id}`}
+            style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textFaint }}
+          >
+            {formatChatMessageTime(props.msg())}
           </Text>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
             <Text
@@ -10225,17 +10991,44 @@ export function HandoffDeliveryCard(props: {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
           <If when={resolvedDiff()}>
             {(diffAcc) => (
-              <Text
+              <View
                 testID={`${idPrefix()}-delivery-diff-${card().subAgentId}`}
-                style={{
-                  fontFamily: FONT_MONO,
-                  fontSize: fs(11),
-                  color: props.palette().textSecondary,
-                  fontVariant: ["tabular-nums"],
-                }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}
               >
-                +{diffAcc().add} / -{diffAcc().del}
-              </Text>
+                <Text
+                  testID={`${idPrefix()}-delivery-diff-add-${card().subAgentId}`}
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(11),
+                    fontWeight: "600",
+                    color: props.palette().greenText,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {`+${diffAcc().add}`}
+                </Text>
+                <Text
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(11),
+                    color: props.palette().textFaint,
+                  }}
+                >
+                  /
+                </Text>
+                <Text
+                  testID={`${idPrefix()}-delivery-diff-del-${card().subAgentId}`}
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(11),
+                    fontWeight: "600",
+                    color: props.palette().redText,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {`-${diffAcc().del}`}
+                </Text>
+              </View>
             )}
           </If>
           <View

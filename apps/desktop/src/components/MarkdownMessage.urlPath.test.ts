@@ -31,7 +31,7 @@ test("isLocalFileReference rejects URL schemes (including single-letter X://) an
   expect(isLocalFileReference("file:///E:/a/b.ts")).toBe(true);
   expect(isLocalFileReference("C:\\Workspace\\test.ts")).toBe(true);
   expect(isLocalFileReference("C:\\foo\\bar.ts")).toBe(true);
-  expect(isLocalFileReference("C:/Workspace/anna/apps/desktop/src/App.tsx")).toBe(true);
+  expect(isLocalFileReference("C:/workspace/project/apps/desktop/src/App.tsx")).toBe(true);
 });
 
 test("findBareFileSpans never splits http/https/ws/ftp URLs into Windows drive-letter paths", () => {
@@ -54,10 +54,10 @@ test("findBareFileSpans recognizes file:/// URIs and real Windows paths accurate
   expect(winBackslash.map((s) => s.raw)).toEqual(["C:\\Workspace\\test.ts", "C:\\foo\\bar.ts"]);
 
   const winSlash = findBareFileSpans(
-    "入口文件 (C:/Workspace/anna/apps/desktop/src/App.tsx)",
+    "入口文件 (C:/workspace/project/apps/desktop/src/App.tsx)",
   );
   expect(winSlash.map((s) => s.raw)).toEqual([
-    "C:/Workspace/anna/apps/desktop/src/App.tsx",
+    "C:/workspace/project/apps/desktop/src/App.tsx",
   ]);
 });
 
@@ -65,7 +65,7 @@ test("buildEnrichedMarkdownDocument keeps web URLs intact while converting file:
   const md = [
     "预览地址：http://127.0.0.1:4173/ 与 https://example.com/a/b",
     "以及 [官网](https://example.com/a/b) 和 `http://127.0.0.1:4173/`。",
-    "本地文件：file:///E:/a/b.ts、C:\\Workspace\\test.ts、C:\\foo\\bar.ts 和 C:/Workspace/anna/apps/desktop/src/App.tsx。",
+    "本地文件：file:///E:/a/b.ts、C:\\Workspace\\test.ts、C:\\foo\\bar.ts 和 C:/workspace/project/apps/desktop/src/App.tsx。",
   ].join("\n\n");
 
   const { doc } = buildEnrichedMarkdownDocument(md);
@@ -105,7 +105,7 @@ test("buildEnrichedMarkdownDocument keeps web URLs intact while converting file:
     "E:\\a\\b.ts",
     "C:\\Workspace\\test.ts",
     "C:\\foo\\bar.ts",
-    "C:\\Workspace\\anna\\apps\\desktop\\src\\App.tsx",
+    "C:\\workspace\\project\\apps\\desktop\\src\\App.tsx",
   ]);
 });
 
@@ -154,8 +154,8 @@ test("parseLocalFileReference extracts file:// paths, #L line ranges, :line:col 
     endLine: 50,
   });
 
-  expect(parseLocalFileReference("apps/desktop/src/App.tsx:15", "C:\\Workspace\\ANNA")).toEqual({
-    path: "C:\\Workspace\\ANNA\\apps\\desktop\\src\\App.tsx",
+  expect(parseLocalFileReference("apps/desktop/src/App.tsx:15", "C:\\Workspace\\anna")).toEqual({
+    path: "C:\\Workspace\\anna\\apps\\desktop\\src\\App.tsx",
     line: 15,
   });
 

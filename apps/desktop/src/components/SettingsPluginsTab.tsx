@@ -21,6 +21,11 @@ import { resolveCardChrome } from "./BriefingBoard";
 import { statusBadgeBoxStyle, statusBadgeTextStyle } from "./Badge";
 import { structuralActionButtonStyle } from "./Button";
 import { SolarIcon } from "./Icons";
+import {
+  SettingsExpandChevron,
+  settingsCollapsibleBodyStyle,
+  settingsCollapsibleCardStyle,
+} from "./SettingsCollapsibleCard";
 import { SegmentedControl } from "./SlidingTabs";
 
 export interface SettingsPluginsTabProps {
@@ -110,15 +115,7 @@ export function SettingsPluginsTab(props: SettingsPluginsTabProps) {
     paddingVertical: 11,
     gap: 10,
   });
-  const pluginCardStyle = () => ({
-    backgroundColor: chrome().cardBg,
-    borderWidth: 1,
-    borderColor: chrome().borderColor,
-    borderRadius: chrome().radius,
-    boxShadow: chrome().cardShadow,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  });
+  const pluginCardStyle = () => settingsCollapsibleCardStyle(pal());
   const btnStyle = (disabled = false) => ({
     ...HOVER_TRANSITION,
     flexDirection: "row" as const,
@@ -515,29 +512,12 @@ function PluginCard(p: {
             ]}
           />
 
-          <View
-            role="button"
+          <SettingsExpandChevron
             testID={`settings-plugin-expand-${id()}`}
-            accessibilityState={{ expanded: isExpanded() }}
+            expanded={isExpanded}
             onPress={p.onToggleExpand}
-            hoverStyle={{ backgroundColor: pal().bgHover }}
-            style={{
-              ...HOVER_TRANSITION,
-              width: 22,
-              height: 22,
-              borderRadius: pal().radius.pill,
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-              cursor: "pointer",
-            }}
-          >
-            <SolarIcon
-              name={isExpanded() ? "chevron-down" : "chevron-right"}
-              size={12}
-              color={pal().textMuted}
-            />
-          </View>
+            palette={pal}
+          />
         </View>
       </View>
 
@@ -564,13 +544,7 @@ function PluginCard(p: {
         content={() => (
           <View
             testID={`settings-plugin-body-${id()}`}
-            style={{
-              marginTop: 10,
-              paddingTop: 10,
-              borderTopWidth: 1,
-              borderTopColor: pal().lineSubtle,
-              gap: 10,
-            }}
+            style={settingsCollapsibleBodyStyle(pal())}
           >
             <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: pal().textSecondary }}>
               {pluginDescription(m(), loc())}

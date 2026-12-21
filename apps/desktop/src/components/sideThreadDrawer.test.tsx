@@ -237,7 +237,7 @@ test("C-194 E2E UI: Composer /side button, /side slash command, #1/#2/+ switchin
   await waitFor(() => app.layout("id:side-drawer-card") !== null && app.layout("id:side-drawer-tab-side-1") !== null);
 
   const cardBox = app.layout("id:side-drawer-card")!;
-  const composerBox = app.layout("id:orca-composer-panel")!;
+  const composerBox = app.layout("id:anna-composer-panel")!;
   expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(composerBox.y + 4);
   expect(app.texts().join("\n")).toContain("#1");
   expect(app.texts().join("\n")).toContain(t("zh", "sideThread.emptyHint"));

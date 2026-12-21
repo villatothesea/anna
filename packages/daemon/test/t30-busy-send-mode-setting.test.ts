@@ -3,29 +3,29 @@ import type { FixtureTurnHandler } from "../src/harness/driver-factory.ts";
 import { createTestDaemon, TestWsClient, waitUntil } from "./helpers.ts";
 
 describe("T30: defaultBusySendMode setting persistence & command-bus fallback", () => {
-  test("T30.1: defaultBusySendMode defaults to queue, persists across settings.get & system.hello", async () => {
+  test("T30.1: defaultBusySendMode defaults to steer, persists across settings.get & system.hello", async () => {
     const env = await createTestDaemon();
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
 
       const initial = await client.call("settings.get", {});
-      expect(initial.settings.defaultBusySendMode).toBe("queue");
+      expect(initial.settings.defaultBusySendMode).toBe("steer");
 
-      const updated = await client.call("settings.update", { defaultBusySendMode: "steer" });
-      expect(updated.settings.defaultBusySendMode).toBe("steer");
+      const updated = await client.call("settings.update", { defaultBusySendMode: "queue" });
+      expect(updated.settings.defaultBusySendMode).toBe("queue");
 
       const reloaded = await client.call("settings.get", {});
-      expect(reloaded.settings.defaultBusySendMode).toBe("steer");
+      expect(reloaded.settings.defaultBusySendMode).toBe("queue");
 
       const hello = await client.call("system.hello", {
         clientName: "t30",
         clientVersion: "1",
         lastSeqId: 0,
       });
-      expect(hello.snapshot?.settings?.defaultBusySendMode).toBe("steer");
+      expect(hello.snapshot?.settings?.defaultBusySendMode).toBe("queue");
 
-      const reverted = await client.call("settings.update", { defaultBusySendMode: "queue" });
-      expect(reverted.settings.defaultBusySendMode).toBe("queue");
+      const reverted = await client.call("settings.update", { defaultBusySendMode: "steer" });
+      expect(reverted.settings.defaultBusySendMode).toBe("steer");
 
       await client.close();
     } finally {

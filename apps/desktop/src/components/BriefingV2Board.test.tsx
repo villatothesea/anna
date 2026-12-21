@@ -315,60 +315,34 @@ test("Briefing V2 headless UI: removes legacy V1 toggle, aligns card icons with 
   expect(feedbackTexts).toContain("Markdown 反馈");
   expect(feedbackTexts).not.toContain("**Markdown 反馈**");
 
-  // Pending Release Bar is now lit with C-001 and C-003, collapsed into a single calm row by default
+  // Pending Release Bar is now lit with C-001 and C-003, strictly 1 calm line on outer Briefing (C-210)
   expect(app.layout("id:briefing-v2-pending-release-bar")).not.toBeNull();
   expect(app.layout(`id:briefing-v2-preview-release-${projId}`)).toBeNull();
   expect(app.layout("id:briefing-v2-exempt-tc_3")).toBeNull();
   expect(app.layout("id:briefing-v2-pending-card-tc_1")).toBeNull();
   expect(app.layout(`id:briefing-v2-pending-summary-${projId}`)).not.toBeNull();
 
-  // Click project row toggle to optionally expand pending cards (clicking project header must NOT trigger release)
-  expect(app.layout(`id:briefing-v2-pending-proj-toggle-${projId}`)).not.toBeNull();
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projId}`);
-  expect(app.layout("id:briefing-v2-settled-releases")).toBeNull();
-  expect(app.layout("id:briefing-v2-pending-card-tc_1")).not.toBeNull();
-  expect(app.layout("id:briefing-v2-pending-card-tc_3")).not.toBeNull();
-
-  // Pending Release C-001 leading status icon aligns strictly with Pending Release project name's first character,
-  // while its outer hover/expanded card box extends left by BRIEFING_HOVER_OUTSET_X (8px) inside the section card.
-  const pendingProjName = app.layout(
-    `id:briefing-v2-pending-release-project-${projId} >> id:briefing-v2-proj-name-${projId}`,
-  );
-  const pendingStatusSlot = app.layout("id:briefing-v2-card-status-slot-tc_1");
-  const pendingCardBox = app.layout("id:briefing-v2-pending-card-tc_1");
-  const pendingBar = app.layout("id:briefing-v2-pending-release-bar");
-  expect(pendingProjName && pendingStatusSlot && pendingCardBox && pendingBar).toBeTruthy();
-  expect(Math.abs(pendingStatusSlot!.x - pendingProjName!.x)).toBeLessThanOrEqual(1.5);
-  expect(Math.abs(pendingProjName!.x - pendingCardBox!.x - BRIEFING_HOVER_OUTSET_X)).toBeLessThanOrEqual(1.5);
-  expect(pendingCardBox!.x).toBeGreaterThan(pendingBar!.x + 2);
-
-  // Active section per-project folding (default expanded) & pending collapse/expand round-trip
+  // Active section per-project folding (default expanded)
   expect(app.layout(`id:briefing-v2-active-proj-toggle-${projId}`)).not.toBeNull();
   await app.press(`id:briefing-v2-active-proj-toggle-${projId}`);
   expect(app.layout("id:briefing-v2-card-row-tc_2")).toBeNull();
   await app.press(`id:briefing-v2-active-proj-toggle-${projId}`);
   expect(app.layout("id:briefing-v2-card-row-tc_2")).not.toBeNull();
 
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projId}`);
-  expect(app.layout("id:briefing-v2-pending-card-tc_1")).toBeNull();
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projId}`);
-  expect(app.layout("id:briefing-v2-pending-card-tc_1")).not.toBeNull();
+  // 6. Open horizontal ReleaseMatrixPane via clicking project row -> inspect C-001 & C-003, exempt C-003 -> return to Briefing
+  await app.press(`id:briefing-v2-pending-proj-open-${projId}`);
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  expect(app.layout("id:release-matrix-row-C-001")).not.toBeNull();
+  expect(app.layout("id:release-matrix-row-C-003")).not.toBeNull();
+  await app.press("id:release-matrix-card-toggle-C-003");
+  await app.waitUntil(() => app.layout("id:release-matrix-card-exempt-C-003") !== null);
+  await app.press("id:release-matrix-card-exempt-C-003");
+  expect(app.layout("id:release-matrix-row-C-003")).toBeNull();
+  expect(app.layout("id:release-matrix-row-C-001")).not.toBeNull();
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
 
-  await app.press("id:briefing-v2-card-row-tc_1");
-  expect(app.layout("id:briefing-v2-card-detail-tc_1")).not.toBeNull();
-  expect(app.layout("id:briefing-v2-card-items-tc_1")).not.toBeNull();
-  expect(app.layout("id:briefing-v2-card-feedback-tc_1")).toBeNull();
-  await app.press("id:briefing-v2-card-row-tc_1");
-  expect(app.layout("id:briefing-v2-card-detail-tc_1")).toBeNull();
-
-  // 6. Right-click C-003 in Pending Release → ContextMenu 「免发版归档」 moves C-003 into 日常/调研归档
-  await app.rightClick("id:briefing-v2-pending-card-tc_3");
-  expect(app.layout("id:ctx-briefing-v2-exempt-tc_3")).not.toBeNull();
-  await app.press("id:ctx-briefing-v2-exempt-tc_3");
-  expect(app.layout("id:briefing-v2-pending-card-tc_3")).toBeNull();
-  expect(app.layout("id:briefing-v2-pending-card-tc_1")).not.toBeNull();
-
-  // 7. While a release is packaging, confirm button shows 「发版中…」 disabled + spinner & blocks duplicate presses
+  // 7. While a release is packaging, outer button shows spinner + marquee (top independent packaging box stays removed)
   const packagingRelId = "rel_packaging_test";
   await app.host.send("anna.event", {
     seqId: 9507,
@@ -395,21 +369,11 @@ test("Briefing V2 headless UI: removes legacy V1 toggle, aligns card icons with 
     },
   });
   expect(app.layout(`id:briefing-v2-confirm-release-spinner-${projId}`)).not.toBeNull();
-  // Top independent packaging box is removed; version name renders directly inside the green button
   expect(app.layout("id:briefing-v2-packaging-releases")).toBeNull();
   expect(app.texts().join("\n")).toContain("R-001…");
-  // Pressing while disabled must be blocked by native disabled state (does not settle or clear pending card)
-  let pressBlockedByDisabled = false;
-  try {
-    await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  } catch (err) {
-    pressBlockedByDisabled = String(err).includes("disabled");
-  }
-  expect(pressBlockedByDisabled).toBe(true);
-  expect(app.layout("id:briefing-v2-pending-card-tc_1")).not.toBeNull();
   expect(app.layout("id:briefing-v2-settled-releases")).toBeNull();
 
-  // Transition packaging → failed restores enabled 「里程碑归档」 button (unconfigured project without packager)
+  // Transition packaging → failed clears outer spinner cleanly
   await app.host.send("anna.event", {
     seqId: 9508,
     type: "release.updated",
@@ -435,12 +399,16 @@ test("Briefing V2 headless UI: removes legacy V1 toggle, aligns card icons with 
     },
   });
   expect(app.layout(`id:briefing-v2-confirm-release-spinner-${projId}`)).toBeNull();
-  expect(app.texts().join("\n")).toContain("里程碑归档");
 
-  // 8. Click 「确认发版」 → directly settles R-002 & archives C-001 into completed resident release card
+  // 8. Click 「去发版」 → open ReleaseMatrixPane, confirm Mode A milestone release → settles R-002 & archives C-001
   await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  expect(app.layout(`id:briefing-v2-release-feedback-${projId}`)).toBeNull();
-  expect(app.layout("id:briefing-v2-settled-releases")).not.toBeNull();
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  await app.press("id:release-matrix-preview-confirm-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-confirm-sheet") !== null);
+  await app.press("id:release-matrix-confirm-execute-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-feedback") !== null);
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:briefing-v2-settled-releases") !== null);
   const textsAfterSettle = app.texts().join("\n");
   expect(textsAfterSettle).toContain("R-002");
   expect(textsAfterSettle).toContain("已归档");
@@ -594,39 +562,29 @@ test("Briefing V2 multi-channel release picker, Agent-driven R-xxx live progress
     },
   });
 
-  // Multi-channel project displays explicit 「发版」 dropdown button and pops adaptive-width channel selector showing 预览/正式 tags
-  expect(app.texts().join("\n")).toContain("发版");
+  // Multi-channel project displays clean 1-line 「去发版」 button that pushes into exclusive ReleaseMatrixPane
+  expect(app.texts().join("\n")).toContain("去发版");
   await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  const pickerBox = app.layout(`id:briefing-v2-release-profile-picker-${projId}`);
-  const localNameBox = app.layout(`id:briefing-v2-release-profile-name-${projId}-local`);
-  expect(pickerBox).not.toBeNull();
-  expect(localNameBox).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-opt-${projId}-dev-preview`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-opt-${projId}-local`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-opt-${projId}-public`)).not.toBeNull();
-  if (pickerBox && localNameBox) {
-    // Adaptive width expands well beyond legacy 220px cap so long channel names display untruncated within safe bounds
-    expect(pickerBox.width).toBeGreaterThan(280);
-    expect(pickerBox.width).toBeLessThanOrEqual(460);
-    expect(localNameBox.clipped).toBe(false);
-    expect(localNameBox.width).toBeGreaterThan(180);
-  }
-  const localNameStyle = app.spanStyle(`id:briefing-v2-release-profile-name-${projId}-local >> text:本地安装 (.annaplugin → ~/.anna/plugins)`);
-  expect(localNameStyle.fontSize).toBe(11);
-  expect(localNameStyle.fontWeight).toBe(400);
-  const pickerTexts = app.texts().join("\n");
-  expect(pickerTexts).toContain("去发版");
-  expect(pickerTexts).toContain("预览");
-  expect(pickerTexts).toContain("本机运行安装版");
-  expect(pickerTexts).toContain("公开发布包");
-  expect(pickerTexts).toContain("跳过");
-  expect(pickerTexts).toContain("本地安装 (.annaplugin → ~/.anna/plugins)");
-  expect(pickerTexts).toContain("公开发布包 (.annaplugin)");
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  expect(app.layout("id:release-matrix-channel-row-dev-preview")).not.toBeNull();
+  expect(app.layout("id:release-matrix-channel-row-local")).not.toBeNull();
+  expect(app.layout("id:release-matrix-channel-row-public")).not.toBeNull();
+  const matrixTexts = app.texts().join("\n");
+  expect(matrixTexts).toContain("通道水位一览");
+  expect(matrixTexts).toContain("本机运行安装版");
+  expect(matrixTexts).toContain("公开发布包");
+  expect(matrixTexts).toContain("跳过");
+  expect(matrixTexts).toContain("本地安装 (.annaplugin → ~/.anna/plugins)");
+  expect(matrixTexts).toContain("公开发布包 (.annaplugin)");
 
-  // Pick 「本地版」 channel -> closes picker and settles in demo simulator
-  await app.press(`id:briefing-v2-release-profile-opt-${projId}-local`);
-  expect(app.layout(`id:briefing-v2-release-profile-picker-${projId}`)).toBeNull();
-  expect(app.layout("id:briefing-v2-settled-releases")).not.toBeNull();
+  // Uncheck public so only local is selected, then confirm Mode A release -> settles in demo simulator
+  await app.press("id:release-matrix-channel-row-public");
+  await app.press("id:release-matrix-preview-confirm-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-confirm-sheet") !== null);
+  await app.press("id:release-matrix-confirm-execute-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-feedback") !== null);
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:briefing-v2-settled-releases") !== null);
 
   // 2. Push an Agent-driven in-flight R-009 packaging card -> renders directly in Pending Release
   //    with Solar chat button & liveSummary, and creates ZERO active C-xxx cards!
@@ -906,22 +864,26 @@ test("Briefing V2 i18n: zh/en dictionaries stay 100% key-aligned and English mod
     },
   });
 
-  // Expand active card + engineering info + open release channel picker first
+  // Expand active card + engineering info + open horizontal Release Matrix first
   await app.press("id:briefing-v2-card-row-tc_en_run");
   await app.press("id:briefing-v2-card-eng-toggle-tc_en_run");
   await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   const pickerTexts = app.texts().join("\n");
-  expect(pickerTexts).toContain("Choose release channel");
-  expect(pickerTexts).toContain("Preview");
+  expect(pickerTexts).toContain("Channel Watermarks");
+  expect(pickerTexts).toContain("Cross-Channel Matrix");
   expect(pickerTexts).toContain("Public release package");
   expect(pickerTexts).toContain("Dev preview build (keeps pending)");
   expect(pickerTexts).toContain("Skip");
-  expect(pickerTexts).toContain("Record External Release…");
+  expect(pickerTexts).toContain("Record External");
 
-  // Close picker popover so archive toggle underneath is unobstructed, then expand grouped project archive
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  // Return to Briefing overview so archive toggle is visible, then expand grouped project archive
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") === null);
   await app.press("id:briefing-v2-archive-toggle");
+  await app.waitUntil(() => app.layout(`id:briefing-v2-archive-proj-toggle-${projId}`) !== null);
   await app.press(`id:briefing-v2-archive-proj-toggle-${projId}`);
+  await app.waitUntil(() => app.layout("id:briefing-v2-card-tc_en_routine") !== null);
 
   const enTexts = `${pickerTexts}\n${app.texts().join("\n")}`;
   expect(enTexts).toContain("All Projects");
@@ -989,7 +951,7 @@ test("Briefing V2 C-026: Built/Released badges per commit (never disabled, auto-
     },
   });
 
-  // 1) Push 6 pending cards (> 5 threshold) -> project group defaults to COLLAPSED (single header row)
+  // 1) Push 6 pending cards -> outer Briefing stays strictly 1 calm line with zero nested cards
   for (let i = 1; i <= 6; i += 1) {
     await app.host.send("anna.event", {
       seqId: 9801 + i,
@@ -1008,15 +970,10 @@ test("Briefing V2 C-026: Built/Released badges per commit (never disabled, auto-
       },
     });
   }
-  expect(app.accessibility(`id:briefing-v2-pending-proj-toggle-${projId}`)?.expanded).toBe(false);
   expect(app.layout("id:briefing-v2-pending-card-tc_pend_1")).toBeNull();
+  expect(app.texts().join("\n")).toContain("6 项");
 
-  // Clicking the project header manually expands the >5 group
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projId}`);
-  expect(app.accessibility(`id:briefing-v2-pending-proj-toggle-${projId}`)?.expanded).toBe(true);
-  expect(app.layout("id:briefing-v2-pending-card-tc_pend_1")).not.toBeNull();
-
-  // 2) Push a successful DEV preview release on commit aaaa111122223333 -> dropdown shows 「已构」 on DEV only, still clickable
+  // 2) Push a successful DEV preview release on commit aaaa111122223333 -> DEV preview stays selectable in ReleaseMatrixPane
   await app.host.send("anna.event", {
     seqId: 9820,
     type: "release.completed",
@@ -1049,14 +1006,17 @@ test("Briefing V2 C-026: Built/Released badges per commit (never disabled, auto-
   });
 
   await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  expect(app.layout(`id:briefing-v2-release-profile-built-${projId}-dev`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-built-${projId}-local`)).toBeNull();
-  // Clicking the already-built DEV preview row is NOT disabled and still triggers release.confirm (creates a fresh preview release)
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projId}-dev`)?.disabled,
-  ).toBe(false);
-  await app.press(`id:briefing-v2-release-profile-opt-${projId}-dev`);
-  expect(app.layout(`id:briefing-v2-release-profile-picker-${projId}`)).toBeNull();
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  expect(app.layout("id:release-matrix-row-C-101")).not.toBeNull();
+  expect(app.accessibility("id:release-matrix-channel-row-dev")?.disabled).toBe(false);
+  await app.press("id:release-matrix-clear-btn");
+  await app.press("id:release-matrix-channel-row-dev");
+  await app.press("id:release-matrix-preview-confirm-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-confirm-sheet") !== null);
+  await app.press("id:release-matrix-confirm-execute-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-feedback") !== null);
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
   // Preview release on a project with pending cards is folded into Historical Archive (no isolated bottom R-xxx row)
   expect(app.layout("id:briefing-v2-settled-releases")).toBeNull();
   expect(
@@ -1064,7 +1024,7 @@ test("Briefing V2 C-026: Built/Released badges per commit (never disabled, auto-
       app.texts().includes("2"),
   ).toBe(true);
 
-  // 3) Merging a newer commit (bbbb9999) clears the 「已构」 badge automatically
+  // 3) Merging a newer commit (bbbb9999) updates pending count automatically
   await app.host.send("anna.event", {
     seqId: 9825,
     type: "taskCard.created",
@@ -1081,9 +1041,7 @@ test("Briefing V2 C-026: Built/Released badges per commit (never disabled, auto-
       }),
     },
   });
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  expect(app.layout(`id:briefing-v2-release-profile-built-${projId}-dev`)).toBeNull();
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  expect(app.texts().join("\n")).toContain("7 项");
 
   // 4) Settled R-xxx 「发布其他版本」 dropdown shows 「已发」 on channels already published for targetCommit (and stays clickable)
   const proj2 = "proj-api-service";
@@ -1572,133 +1530,61 @@ test("Release V2.5 · Multi-channel sync status bar (synced/behind/unaffected_be
     },
   });
 
-  // 1) C-065/C-093 Minimal single-line pending release entry: gray multi-channel box & second-line sniff banner are GONE;
-  //    inline single-row `⚡ 一键接入` + `×` sits on the project title row right side, with zero jargon
+  // 1) C-210 Ultra-minimal 1-line outer pending release entry: no stacked version/channel pills, no outer sniff/record clutter
   expect(app.layout(`id:briefing-v2-sync-channels-${projId}`)).toBeNull();
   expect(app.layout(`id:briefing-v2-sync-ch-row-${projId}-desktop`)).toBeNull();
   expect(app.layout(`id:briefing-v2-sniff-banner-${projId}`)).toBeNull();
-  const inlineSniff = app.layout(`id:briefing-v2-sniff-inline-${projId}`)!;
-  const confirmReleaseBtn = app.layout(`id:briefing-v2-confirm-release-${projId}`)!;
-  expect(inlineSniff && confirmReleaseBtn).toBeTruthy();
-  expect(Math.abs(inlineSniff.y - confirmReleaseBtn.y)).toBeLessThanOrEqual(6);
   expect(app.layout(`id:briefing-v2-pending-summary-${projId}`)).not.toBeNull();
-  // Pending cards default collapsed on the briefing row
   expect(app.layout("id:briefing-v2-pending-card-tc_v25_multi")).toBeNull();
 
   const texts = app.texts().join("\n");
   expect(texts).toContain("已完成待发布");
   expect(texts).toContain("1 端待同步");
-  expect(texts).toContain("1 项新改动待发 · 1 端");
-  expect(texts).toContain("一键接入");
+  expect(texts).toContain("1/4 端待发 · 1 项");
   expect(texts).toContain("去发版");
   expect(texts).not.toContain("检测到多端发布结构");
   expect(texts).not.toContain("9dedb32a");
   expect(texts).not.toContain("59c2ac4a");
 
-  // Dismissing inline sniff action removes it cleanly
-  await app.press(`id:briefing-v2-sniff-dismiss-${projId}`);
-  expect(app.layout(`id:briefing-v2-sniff-inline-${projId}`)).toBeNull();
-
-  // 2) Open refactored Release Popover via 「去发版」:
-  //    - Shows human channel descriptions (desktop / mobile-ota / mobile-apk)
-  //    - Defaults ALL channel rows collapsed (clean 1~2 lines), with on-demand 「看差异」 for pending channels
-  //    - Synced formal channels (`desktop`, `mobile-apk`) are grayed-out & disabled (button + batch checkbox)
-  //    - Standalone 「登记」 button is absent from project header; 「登记外部发版…」 sits in popover footer
-  expect(app.layout(`id:briefing-v2-record-btn-${projId}`)).toBeNull();
+  // 2) Open exclusive horizontal ReleaseMatrixPane via 「去发版」:
+  //    - Shows sniff bar, human descriptions, synced channels disabled, mobile-ota behind & selectable
+  //    - Inline external record form & per-channel skip work inside matrix pane
   await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  const pickerTexts = app.texts().join("\n");
-  expect(pickerTexts).toContain("电脑端主程序");
-  expect(pickerTexts).toContain("手机端免重装热更");
-  expect(pickerTexts).toContain("安卓完整安装包（仅改原生底层需打）");
-  // Default collapsed: no channel change list auto-expanded
-  expect(app.layout(`id:briefing-v2-release-channel-changes-${projId}-mobile-ota`)).toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-diff-${projId}-mobile-ota`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-diff-${projId}-desktop`)).toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-skip-${projId}-mobile-ota`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-skip-${projId}-desktop`)).toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-skip-${projId}-mobile-apk`)).toBeNull();
-  // Synced channels have disabled release action & disabled batch checkbox
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projId}-desktop`)?.disabled,
-  ).toBe(true);
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-check-${projId}-desktop`)?.disabled,
-  ).toBe(true);
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projId}-mobile-apk`)?.disabled,
-  ).toBe(true);
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projId}-mobile-ota`)?.disabled,
-  ).toBe(false);
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  expect(app.layout("id:release-matrix-sniff-bar")).not.toBeNull();
+  await app.press("id:release-matrix-sniff-dismiss-btn");
+  expect(app.layout("id:release-matrix-sniff-bar")).toBeNull();
 
-  // Click 「看差异」 on `mobile-ota` -> expands C-044 with code + human title (zero commit hash)
-  await app.press(`id:briefing-v2-release-profile-diff-${projId}-mobile-ota`);
-  expect(app.layout(`id:briefing-v2-release-channel-changes-${projId}-mobile-ota`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-ch-card-${projId}-mobile-ota-tc_v25_multi`)).not.toBeNull();
-  const expandedPickerTexts = app.texts().join("\n");
-  expect(expandedPickerTexts).toContain("C-044");
-  expect(expandedPickerTexts).toContain("剥离内置画板并路由至 SketchField");
-  expect(expandedPickerTexts).not.toContain("9dedb32a");
+  const matrixTexts = app.texts().join("\n");
+  expect(matrixTexts).toContain("电脑端主程序");
+  expect(matrixTexts).toContain("手机端免重装热更");
+  expect(matrixTexts).toContain("安卓完整安装包（仅改原生底层需打）");
+  expect(app.layout("id:release-matrix-skip-ch-mobile-ota")).not.toBeNull();
+  expect(app.layout("id:release-matrix-skip-ch-desktop")).toBeNull();
+  expect(app.layout("id:release-matrix-skip-ch-mobile-apk")).toBeNull();
+  expect(app.accessibility("id:release-matrix-channel-row-desktop")?.disabled).toBe(true);
+  expect(app.accessibility("id:release-matrix-channel-row-mobile-apk")?.disabled).toBe(true);
+  expect(app.accessibility("id:release-matrix-channel-row-mobile-ota")?.disabled).toBe(false);
+  expect(app.layout("id:release-matrix-row-C-044")).not.toBeNull();
 
-  // Click `mobile-apk` row header to inspect -> shows empty state (`本端暂无待发改动`), hiding `mobile-ota`'s card
-  await app.press(`id:briefing-v2-release-profile-inspect-${projId}-mobile-apk`);
-  expect(app.layout(`id:briefing-v2-release-channel-changes-${projId}-mobile-ota`)).toBeNull();
-  expect(app.layout(`id:briefing-v2-release-ch-empty-${projId}-mobile-apk`)).not.toBeNull();
-  expect(app.texts().join("\n")).toContain("本端暂无待发改动");
+  // Open & close inline external record form cleanly
+  await app.press("id:release-matrix-record-toggle-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-record-form") !== null);
+  expect(app.layout("id:release-matrix-record-ch-pill-local-plugin-long")).not.toBeNull();
+  await app.press("id:release-matrix-record-cancel-btn");
+  expect(app.layout("id:release-matrix-record-form")).toBeNull();
 
-  const pickerRecordItem = app.layout(`id:briefing-v2-release-picker-record-${projId}`);
-  const lastProfileOpt = app.layout(`id:briefing-v2-release-profile-opt-${projId}-mobile-apk`);
-  expect(pickerRecordItem).not.toBeNull();
-  expect(lastProfileOpt).not.toBeNull();
-  expect(pickerRecordItem!.y).toBeGreaterThan(lastProfileOpt!.y);
-  expect(app.texts().join("\n")).toContain("登记外部发版…");
-  await app.press(`id:briefing-v2-release-picker-record-${projId}`);
-  expect(app.layout(`id:briefing-v2-release-profile-picker-${projId}`)).toBeNull();
-  const recordPopover = app.layout(`id:briefing-v2-record-popover-${projId}`);
-  const longPill = app.layout(`id:briefing-v2-record-ch-pill-${projId}-local-plugin-long`);
-  const longPillLabel = app.layout(`id:briefing-v2-record-ch-pill-label-${projId}-local-plugin-long`);
-  expect(recordPopover).not.toBeNull();
-  expect(longPill).not.toBeNull();
-  expect(longPillLabel).not.toBeNull();
-  // Popover has padding SPACE[3] (12px) on both sides -> pill must never touch or break past inner padding
-  expect(longPill!.x).toBeGreaterThanOrEqual(recordPopover!.x + 11);
-  expect(longPill!.x + longPill!.width).toBeLessThanOrEqual(
-    recordPopover!.x + recordPopover!.width - 11,
-  );
-  expect(longPillLabel!.x + longPillLabel!.width).toBeLessThanOrEqual(
-    longPill!.x + longPill!.width,
-  );
-  // Dismiss record popover via its Cancel/Clear button or outside click
-  await app.press(`id:briefing-v2-record-popover-${projId} >> text:清空`);
-  expect(app.layout(`id:briefing-v2-record-popover-${projId}`)).toBeNull();
-
-  // 3) Expand optional pending card list -> shows compact released-channel badge (`✓ 桌面`) on C-044 right side,
-  //    and right-click offers per-channel partial exemption + full exemption
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projId}`);
-  expect(app.layout("id:briefing-v2-card-ch-tc_v25_multi-desktop")).toBeNull();
-  expect(app.layout("id:briefing-v2-card-ch-tc_v25_multi-mobile-ota")).toBeNull();
-  expect(app.layout("id:briefing-v2-card-released-ch-tc_v25_multi-desktop")).not.toBeNull();
-  expect(app.layout("id:briefing-v2-card-released-ch-tc_v25_multi-mobile-ota")).toBeNull();
-  const codeBox = app.layout("id:briefing-v2-card-code-tc_v25_multi");
-  const titleBox = app.layout("id:briefing-v2-card-title-tc_v25_multi");
-  expect(codeBox && titleBox).toBeTruthy();
-  expect(codeBox!.x + codeBox!.width).toBeLessThanOrEqual(titleBox!.x + 1);
-  await app.rightClick("id:briefing-v2-pending-card-tc_v25_multi");
-  expect(app.layout("id:ctx-briefing-v2-exempt-remaining-tc_v25_multi")).not.toBeNull();
-  expect(app.layout("id:ctx-briefing-v2-exempt-tc_v25_multi")).not.toBeNull();
-  // Dismiss context menu and test per-channel 「跳过」 inside 「去发版」 popover -> clears pending card & folds project into 「暂无待发 (1)」!
-  await app.press("id:anna-context-menu-backdrop");
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projId}`);
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  await app.press(`id:briefing-v2-release-profile-skip-${projId}-mobile-ota`);
+  // 3) Per-channel 「跳过」 on `mobile-ota` clears pending card & folds project into 「暂无待发 (1)」 on Briefing!
+  await app.press("id:release-matrix-skip-ch-mobile-ota");
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
   expect(app.layout(`id:briefing-v2-pending-release-project-${projId}`)).toBeNull();
   expect(app.layout("id:briefing-v2-synced-drawer-toggle")).not.toBeNull();
   expect(app.layout(`id:briefing-v2-synced-proj-${projId}`)).toBeNull();
   expect(app.texts().join("\n")).toContain("暂无待发 (1)");
-  // Expand 「暂无待发 (1)」 drawer -> reveals project & 4-channel summary
   await app.press("id:briefing-v2-synced-drawer-toggle");
-  expect(app.layout(`id:briefing-v2-synced-proj-${projId}`)).not.toBeNull();
-  expect(app.texts().join("\n")).toContain("4 端暂无待发");
+  await app.waitUntil(() => app.layout(`id:briefing-v2-synced-proj-${projId}`) !== null);
+  expect(app.texts().join("\n")).toContain("✓ 4 端同步");
 });
 
 test("Briefing V2 C-054: Historical Archive groups by project with LazyCollapsible in All Projects view and flattens under single project filter", async () => {
@@ -2097,40 +1983,33 @@ test("Briefing V2 C-065: Release popover honors custom channel descriptions, iso
   // Single-row pending summary without gray channel box or commit hashes
   expect(app.layout(`id:briefing-v2-sync-channels-${projId}`)).toBeNull();
   const baseTexts = app.texts().join("\n");
-  expect(baseTexts).toContain("2 项新改动待发 · 2 端");
+  expect(baseTexts).toContain("2/3 端待发 · 2 项");
   expect(baseTexts).not.toContain("deadbeef");
   expect(baseTexts).not.toContain("11112222");
 
-  // Open Release Popover -> defaults collapsed, custom description visible, click 「看差异」 on desktop -> BOTH desktop cards appear
+  // Open Release Matrix -> custom description visible, filter by `mobile-ota` + 「仅看该端待发」 isolates ONLY C-062
   await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   const deskTexts = app.texts().join("\n");
   expect(deskTexts).toContain("自定义：Windows 绿色免安装版");
   expect(deskTexts).toContain("手机端免重装热更");
   expect(deskTexts).toContain("安卓完整安装包（仅改原生底层需打）");
-  expect(app.layout(`id:briefing-v2-release-ch-card-${projId}-desktop-tc_c065_desk`)).toBeNull();
-  await app.press(`id:briefing-v2-release-profile-diff-${projId}-desktop`);
-  expect(app.layout(`id:briefing-v2-release-ch-card-${projId}-desktop-tc_c065_desk`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-ch-card-${projId}-desktop-tc_c065_both`)).not.toBeNull();
-  expect(app.texts().join("\n")).not.toContain("deadbeef");
+  expect(app.layout("id:release-matrix-row-C-061")).not.toBeNull();
+  expect(app.layout("id:release-matrix-row-C-062")).not.toBeNull();
 
-  // Click 「看差异」 on `mobile-ota` -> ONLY `tc_c065_both` appears, NOT desktop-only `tc_c065_desk`!
-  await app.press(`id:briefing-v2-release-profile-diff-${projId}-mobile-ota`);
-  expect(app.layout(`id:briefing-v2-release-ch-card-${projId}-mobile-ota-tc_c065_both`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-release-ch-card-${projId}-mobile-ota-tc_c065_desk`)).toBeNull();
+  await app.press("id:release-matrix-col-header-mobile-ota");
+  await app.press("id:release-matrix-only-pending-toggle");
+  expect(app.layout("id:release-matrix-row-C-062")).not.toBeNull();
+  expect(app.layout("id:release-matrix-row-C-061")).toBeNull();
 
-  // Click 「收起」 on `mobile-ota` -> collapses cleanly back to 1~2 line rows
-  await app.press(`id:briefing-v2-release-profile-diff-${projId}-mobile-ota`);
-  expect(app.layout(`id:briefing-v2-release-channel-changes-${projId}-mobile-ota`)).toBeNull();
-
-  // Skip `mobile-ota` -> clears `mobile-ota` skip button, marks synced & disables its release button, while `desktop` STILL has 2 pending items!
-  await app.press(`id:briefing-v2-release-profile-skip-${projId}-mobile-ota`);
-  expect(app.layout(`id:briefing-v2-release-profile-skip-${projId}-mobile-ota`)).toBeNull();
-  expect(app.layout(`id:briefing-v2-release-profile-synced-${projId}-mobile-ota`)).not.toBeNull();
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projId}-mobile-ota`)?.disabled,
-  ).toBe(true);
-  expect(app.layout(`id:briefing-v2-release-profile-skip-${projId}-desktop`)).not.toBeNull();
-  expect(app.texts().join("\n")).toContain("2 项新改动待发 · 1 端");
+  // Skip `mobile-ota` -> clears `mobile-ota` skip button, marks synced & disables its row, while `desktop` STILL has 2 pending items!
+  await app.press("id:release-matrix-skip-ch-mobile-ota");
+  expect(app.layout("id:release-matrix-skip-ch-mobile-ota")).toBeNull();
+  expect(app.accessibility("id:release-matrix-channel-row-mobile-ota")?.disabled).toBe(true);
+  expect(app.layout("id:release-matrix-skip-ch-desktop")).not.toBeNull();
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
+  expect(app.texts().join("\n")).toContain("1/3 端待发 · 2 项");
 });
 
 test("Briefing V2 C-087: synced channel disabled (preview still enabled), on-demand 「看差异」, C-xxx released badges & unified synced drawer without isolated R-xxx", async () => {
@@ -2309,47 +2188,19 @@ test("Briefing V2 C-087: synced channel disabled (preview still enabled), on-dem
   await app.press("id:briefing-v2-synced-drawer-toggle");
   expect(app.layout(`id:briefing-v2-synced-proj-${projSynced}`)).not.toBeNull();
 
-  // 2) Expand pending project -> C-087 shows compact `✓ 桌面` released-channel badge on the right
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projPending}`);
-  expect(app.layout("id:briefing-v2-card-released-ch-tc_c087_1-desktop")).not.toBeNull();
-  expect(app.texts().join("\n")).toContain("桌面");
-
-  // 3) Open release popover:
-  //    - desktop (synced) button & checkbox are disabled (pressing throws disabled error / does not close popover)
-  //    - dev-preview (settlesCards=false, built) remains clickable (NOT disabled)
-  //    - mobile-ota (behind) defaults collapsed, clicking 「看差异」 expands C-087 with code + title
+  // 2) Open Release Matrix via 「去发版」:
+  //    - desktop (synced) channel row is disabled; dev-preview & mobile-ota remain enabled
+  //    - C-087 shows ✓ 已含 for desktop and ● 待发 for mobile-ota
   await app.press(`id:briefing-v2-confirm-release-${projPending}`);
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projPending}-desktop`)?.disabled,
-  ).toBe(true);
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-check-${projPending}-desktop`)?.disabled,
-  ).toBe(true);
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projPending}-dev-preview`)?.disabled,
-  ).toBe(false);
-  expect(
-    app.accessibility(`id:briefing-v2-release-profile-opt-${projPending}-mobile-ota`)?.disabled,
-  ).toBe(false);
-
-  // Verify clicking disabled desktop button is blocked
-  let desktopBlocked = false;
-  try {
-    await app.press(`id:briefing-v2-release-profile-opt-${projPending}-desktop`);
-  } catch (err) {
-    desktopBlocked = String(err).includes("disabled");
-  }
-  expect(desktopBlocked).toBe(true);
-  expect(app.layout(`id:briefing-v2-release-profile-picker-${projPending}`)).not.toBeNull();
-
-  // On-demand 「看差异」 toggle on mobile-ota
-  expect(app.layout(`id:briefing-v2-release-channel-changes-${projPending}-mobile-ota`)).toBeNull();
-  await app.press(`id:briefing-v2-release-profile-diff-${projPending}-mobile-ota`);
-  expect(app.layout(`id:briefing-v2-release-ch-card-${projPending}-mobile-ota-tc_c087_1`)).not.toBeNull();
-  expect(app.texts().join("\n")).toContain("C-087");
-  expect(app.texts().join("\n")).toContain("发版区涂灰已同步通道与看差异按需展开");
-  await app.press(`id:briefing-v2-release-profile-diff-${projPending}-mobile-ota`);
-  expect(app.layout(`id:briefing-v2-release-channel-changes-${projPending}-mobile-ota`)).toBeNull();
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  expect(app.accessibility("id:release-matrix-channel-row-desktop")?.disabled).toBe(true);
+  expect(app.accessibility("id:release-matrix-channel-row-dev-preview")?.disabled).toBe(false);
+  expect(app.accessibility("id:release-matrix-channel-row-mobile-ota")?.disabled).toBe(false);
+  expect(app.layout("id:release-matrix-row-C-087")).not.toBeNull();
+  const c087Texts = app.texts().join("\n");
+  expect(c087Texts).toContain("✓ 已含");
+  expect(c087Texts).toContain("● 待发");
+  expect(c087Texts).toContain("发版区涂灰已同步通道与看差异按需展开");
 });
 
 test("Briefing V2 C-091: three cards share strict icon-axis alignment, outset hover pills stay inside cards, and Historical Archive project row has no left chevron", async () => {
@@ -2468,8 +2319,7 @@ test("Briefing V2 C-091: three cards share strict icon-axis alignment, outset ho
     },
   });
 
-  // Expand Pending project cards, Synced drawer, Historical Archive section & Archive project group
-  await app.press(`id:briefing-v2-pending-proj-toggle-${projMain}`);
+  // Expand Synced drawer, Historical Archive section & Archive project group (Pending row is strictly 1-line without outer expand)
   await app.press("id:briefing-v2-synced-drawer-toggle");
   await app.press("id:briefing-v2-archive-toggle");
   await app.press(`id:briefing-v2-archive-proj-toggle-${projMain}`);
@@ -2502,7 +2352,7 @@ test("Briefing V2 C-091: three cards share strict icon-axis alignment, outset ho
     `id:briefing-v2-active-group-${projMain} >> id:briefing-v2-proj-name-${projMain}`,
   )!;
 
-  const pendingProjToggle = app.layout(`id:briefing-v2-pending-proj-toggle-${projMain}`)!;
+  const pendingProjRow = app.layout(`id:briefing-v2-pending-release-project-${projMain}`)!;
   const pendingProjIcon = app.layout(
     `id:briefing-v2-pending-release-project-${projMain} >> id:briefing-v2-proj-icon-${projMain}`,
   )!;
@@ -2526,7 +2376,7 @@ test("Briefing V2 C-091: three cards share strict icon-axis alignment, outset ho
     activeProjToggle &&
       activeProjIcon &&
       activeProjName &&
-      pendingProjToggle &&
+      pendingProjRow &&
       pendingProjIcon &&
       pendingProjName &&
       syncedProjIcon &&
@@ -2547,13 +2397,11 @@ test("Briefing V2 C-091: three cards share strict icon-axis alignment, outset ho
 
   // 3) All child item leading icons (C-xxx / R-xxx) strictly align with their parent project name's left edge
   const activeChildIcon = app.layout("id:briefing-v2-card-status-slot-tc_c091_active")!;
-  const pendingChildIcon = app.layout("id:briefing-v2-card-status-slot-tc_c091_pending")!;
   const archiveRelIcon = app.layout("id:briefing-v2-release-pkg-icon-rel_c091_old")!;
   const archiveRoutineIcon = app.layout("id:briefing-v2-card-status-slot-tc_c091_routine")!;
-  expect(activeChildIcon && pendingChildIcon && archiveRelIcon && archiveRoutineIcon).toBeTruthy();
+  expect(activeChildIcon && archiveRelIcon && archiveRoutineIcon).toBeTruthy();
 
   expect(Math.abs(activeChildIcon.x - activeProjName.x)).toBeLessThanOrEqual(1);
-  expect(Math.abs(pendingChildIcon.x - pendingProjName.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(archiveRelIcon.x - archiveProjName.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(archiveRoutineIcon.x - archiveProjName.x)).toBeLessThanOrEqual(1);
 
@@ -2564,7 +2412,7 @@ test("Briefing V2 C-091: three cards share strict icon-axis alignment, outset ho
 
   for (const [toggle, card, icon] of [
     [activeProjToggle, activeCard, activeProjIcon],
-    [pendingProjToggle, pendingCard, pendingProjIcon],
+    [pendingProjRow, pendingCard, pendingProjIcon],
     [archiveProjToggle, archiveCard, archiveProjIcon],
     [archiveRelToggle, archiveCard, archiveRelIcon],
     [activeChildBox, activeCard, activeChildIcon],
@@ -2847,17 +2695,15 @@ test("Briefing V2 C-093: sticky top slicer filters all 4 sections, active/pendin
   expect(app.layout("id:briefing-v2-batch-merge-bar")).toBeNull();
   expect(app.layout("id:briefing-v2-card-row-tc_c093_m1")).toBeNull();
   expect(app.layout("id:briefing-v2-card-row-tc_c093_m2")).toBeNull();
-  // Both cards landed in Pending Release under devGitProj!
-  await app.press(`id:briefing-v2-pending-proj-toggle-${devGitProj}`);
-  expect(app.layout("id:briefing-v2-pending-card-tc_c093_m1")).not.toBeNull();
-  expect(app.layout("id:briefing-v2-pending-card-tc_c093_m2")).not.toBeNull();
-  // Pending card right-click menu offers 查看代码变更 / 查看会话 / 免发版归档 (no 合入到主干)
-  await app.rightClick("id:briefing-v2-pending-card-tc_c093_m1");
-  expect(app.layout("id:ctx-briefing-v2-merge-tc_c093_m1")).toBeNull();
-  expect(app.layout("id:ctx-briefing-v2-diff-tc_c093_m1")).not.toBeNull();
-  expect(app.layout("id:ctx-briefing-v2-chat-tc_c093_m1")).not.toBeNull();
-  expect(app.layout("id:ctx-briefing-v2-exempt-tc_c093_m1")).not.toBeNull();
-  await app.press("id:anna-context-menu-backdrop");
+  // Both cards landed in Pending Release under devGitProj -> open Release Matrix to verify both cards + Diff/Exempt actions
+  expect(app.texts().join("\n")).toContain("2 项");
+  await app.press(`id:briefing-v2-confirm-release-${devGitProj}`);
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  expect(app.layout("id:release-matrix-row-C-093")).not.toBeNull();
+  expect(app.layout("id:release-matrix-row-C-094")).not.toBeNull();
+  await app.press("id:release-matrix-card-toggle-C-093");
+  expect(app.layout("id:release-matrix-card-diff-C-093")).not.toBeNull();
+  expect(app.layout("id:release-matrix-card-exempt-C-093")).not.toBeNull();
 });
 
 test("C-100: active round card right-side checkbox stays grayed-out disabled on running/non-mergeable cards and ± / diff-stats slots align vertically across rows", async () => {

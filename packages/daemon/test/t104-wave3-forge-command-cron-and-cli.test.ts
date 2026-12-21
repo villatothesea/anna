@@ -50,10 +50,10 @@ describe("Wave 3 N-P1-1 & N-P1-2: Lightweight Git Forge, 0-Token Command Cron Lo
         runCmd: async (cmd) => {
           const joined = cmd.join(" ");
           if (joined === "git remote get-url origin") {
-            return { exitCode: 0, stdout: "https://github.com/demo/project-anna.git\n", stderr: "" };
+            return { exitCode: 0, stdout: "https://github.com/demo-org/demo-project.git\n", stderr: "" };
           }
           if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "create") {
-            return { exitCode: 0, stdout: "https://github.com/demo/project-anna/pull/42\n", stderr: "" };
+            return { exitCode: 0, stdout: "https://github.com/demo-org/demo-project/pull/42\n", stderr: "" };
           }
           if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "checks") {
             ghCalls += 1;
@@ -74,7 +74,7 @@ describe("Wave 3 N-P1-1 & N-P1-2: Lightweight Git Forge, 0-Token Command Cron Lo
               exitCode: 0,
               stdout: JSON.stringify({
                 number: 99,
-                url: "https://github.com/demo/project-anna/pull/99",
+                url: "https://github.com/demo-org/demo-project/pull/99",
                 headRefName: "fork-feature",
                 isCrossRepository: true,
               }),
@@ -86,7 +86,7 @@ describe("Wave 3 N-P1-1 & N-P1-2: Lightweight Git Forge, 0-Token Command Cron Lo
               exitCode: 0,
               stdout: JSON.stringify({
                 state: prState,
-                url: "https://github.com/demo/project-anna/pull/42",
+                url: "https://github.com/demo-org/demo-project/pull/42",
               }),
               stderr: "",
             };
@@ -157,7 +157,7 @@ describe("Wave 3 N-P1-1 & N-P1-2: Lightweight Git Forge, 0-Token Command Cron Lo
         projectId: project.id,
         subAgentId: sa.id,
         prNumber: 42,
-        prUrl: "https://github.com/demo/project-anna/pull/42",
+        prUrl: "https://github.com/demo-org/demo-project/pull/42",
       });
       expect(archived.archived).toBe(true);
       expect(archived.idempotent).toBe(false);

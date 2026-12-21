@@ -90,12 +90,12 @@ describe("AnnaRelayServer", () => {
     const info = relay.start();
 
     const hostWs = await openWs(
-      `${info.wsUrl}/host?hostId=host_win&hostName=WORKSTATION-PC&hostSecret=sec123&secret=relay-key`,
+      `${info.wsUrl}/host?hostId=host_win&hostName=DEMO-PC&hostSecret=sec123&secret=relay-key`,
     );
     const regMsg = JSON.parse(await nextMessage(hostWs)) as { type: string; hostId: string; hostName: string };
     expect(regMsg.type).toBe("host.registered");
     expect(regMsg.hostId).toBe("host_win");
-    expect(regMsg.hostName).toBe("WORKSTATION-PC");
+    expect(regMsg.hostName).toBe("DEMO-PC");
 
     // Connect a client targeting host_win
     const hostOpenPromise = nextMessage(hostWs);

@@ -543,7 +543,7 @@ test("UI E2E: ModelPicker left CLI icon rail omits green/accent left border bar 
   });
 
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:paseo-model-picker")).not.toBeNull();
+  expect(app.layout("id:anna-model-picker")).not.toBeNull();
 
   const claudeStyle = app.viewStyle("id:picker-provider-claude") as Record<string, unknown> | null;
   const agyStyle = app.viewStyle("id:picker-provider-antigravity") as Record<string, unknown> | null;

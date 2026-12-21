@@ -1,10 +1,10 @@
 {
   "name": "ANNA",
   "id": "io.anna.desktop",
-  "version": "0.1.0",
+  "version": "0.1.00",
   "build": 1,
   "icon": "src/assets/anna-icon.png",
-  "appearance": "dark",
+  "appearance": "light",
   "singleInstance": true,
   "fileTypes": [
     {
@@ -15,8 +15,8 @@
     }
   ],
   "locales": [
-    "zh-CN",
-    "en-US"
+    "en-US",
+    "zh-CN"
   ],
   "features": [
     "websocket",

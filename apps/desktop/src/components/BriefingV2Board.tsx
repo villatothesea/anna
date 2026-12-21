@@ -4,6 +4,7 @@ import {
   createAnimatedValue,
   effect,
   Image,
+  openUrl,
   Overlay,
   Scroll,
   signal,
@@ -15,8 +16,11 @@ import {
   type ViewRef,
   type WheelEvent,
 } from "nsh";
-import { Input } from "nsh/base";
 import type { AnnaStore } from "../client/annaClient";
+import {
+  findActiveVisualReviewSessionForCard,
+  type VisualReviewSessionDTO,
+} from "../client/visualReviewStore";
 import {
   formatRemotePeerBriefingGroupLabel,
   normalizeRemotePeerDisplayPrefs,
@@ -57,11 +61,7 @@ import { resolveProjectAvatarLogoUrl, SolarIcon } from "./Icons";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { LazyCollapsible, MeasuredReveal } from "./MeasuredReveal";
 import {
-  formatVersionLabel,
   isReleaseRelevantRelease,
-  resolveProjectVersionOverview,
-  type ProjectChannelWatermarkItem,
-  type ProjectVersionOverview,
 } from "./ReleaseTimelinePane";
 import {
   resolveRemotePeerDisplayName,
@@ -87,14 +87,12 @@ import {
   isBriefingProjectExpanded,
   isCompanionAgentLike,
   isCreativeDeliveryCard,
-  isPreviewReleaseProfile,
   isProjectEligibleForReleaseSection,
   isProjectMilestoneReleaseOnly,
   isTaskCardWorktreeCandidate,
   partitionSettledAndArchivedReleases,
   resolveEffectiveUiReleaseProfiles,
   resolveOtherReleaseDropdownProfiles,
-  resolvePendingProjectHeadCommit,
   resolveReleaseButtonState,
   shouldShowTaskCardFeedback,
   toggleBriefingProjectExpanded,
@@ -104,15 +102,11 @@ import {
 
 import {
   computeCardChannelCoverage,
-  filterPendingCardsForChannel,
-  isChannelReleaseActionDisabled,
   isFormalSettlingChannel,
   normalizeChannelId,
   resolveCardReleasedChannelBadges,
-  resolveChannelHumanDescription,
   shouldSuppressIsolatedSettledRelease,
   summarizeProjectReleaseSync,
-  type ChannelWatermarkStatusDTO,
   type ProjectReleaseSyncSummaryDTO,
 } from "../../../../packages/shared/src/release-channels";
 
@@ -669,66 +663,67 @@ function formatProfileModeTag(
   return t(locale, "briefingV2.profileModeScript");
 }
 
-function formatPendingReleaseSummary(
+/**
+ * Formats the ultra-concise 1-line outer count for a pending release project row:
+ * e.g. `1/3 端待发 · 9 项` (multi-channel), `9 项` (single-channel), or `发版中…`.
+ */
+export function formatOuterPendingReleaseSummary(
   locale: Locale,
   cardsCount: number,
   releaseSync: ProjectReleaseSyncSummaryDTO | null,
+  isPackaging = false,
 ): string {
-  const overview = summarizeProjectReleaseSync(releaseSync);
-  const behindChannels = overview.behindChannelCount;
-  const isMulti = (releaseSync?.channels.length ?? 0) >= 2;
-  const untrackedMax = (releaseSync?.channels ?? []).reduce(
-    (max, ch) => Math.max(max, ch.untrackedAffectingCommits),
-    0,
-  );
-  if (cardsCount > 0) {
-    if (isMulti && behindChannels > 0) {
-      return t(locale, "briefingV2.pendingSummaryCardsAndChannels", {
-        cards: cardsCount,
-        channels: behindChannels,
-      });
+  const channels = releaseSync?.channels ?? [];
+  const totalChannels = channels.length;
+  let activeChannels = 0;
+  let maxChannelItems = 0;
+  for (const ch of channels) {
+    if (
+      ch.state === "behind" ||
+      ch.state === "packaging" ||
+      (ch.state === "never_released" && ch.behindCards > 0)
+    ) {
+      activeChannels += 1;
     }
-    return t(locale, "briefingV2.pendingSummaryCardsOnly", { cards: cardsCount });
+    maxChannelItems = Math.max(maxChannelItems, ch.behindCards, ch.untrackedAffectingCommits);
   }
-  if (untrackedMax > 0) {
-    if (isMulti && behindChannels > 0) {
-      return t(locale, "briefingV2.pendingSummaryUntrackedChannels", {
-        count: untrackedMax,
-        channels: behindChannels,
-      });
-    }
-    return t(locale, "briefingV2.pendingSummaryUntrackedOnly", { count: untrackedMax });
+  const itemCount = cardsCount > 0 ? cardsCount : maxChannelItems;
+  if (totalChannels >= 2 && activeChannels > 0 && itemCount > 0) {
+    return t(locale, "briefingV2.pendingOuterChannelsAndItems", {
+      pending: activeChannels,
+      total: totalChannels,
+      count: itemCount,
+    });
   }
-  if (behindChannels > 0) {
-    return t(locale, "briefingV2.syncBehindCount", { count: behindChannels });
+  if (totalChannels >= 2 && activeChannels > 0) {
+    return t(locale, "briefingV2.pendingOuterChannelsOnly", {
+      pending: activeChannels,
+      total: totalChannels,
+    });
+  }
+  if (itemCount > 0) {
+    return t(locale, "briefingV2.pendingOuterItemsOnly", { count: itemCount });
+  }
+  if (isPackaging) {
+    return t(locale, "briefingV2.releasing");
   }
   return "";
 }
 
-function formatSyncedSingleChannelLabel(
+/** Formats the ultra-concise 1-line outer status for a synced project inside `暂无待发 (N)`. */
+export function formatOuterSyncedReleaseSummary(
   locale: Locale,
-  ch: ChannelWatermarkStatusDTO,
+  releaseSync: ProjectReleaseSyncSummaryDTO | null,
 ): string {
-  if (ch.state === "packaging") return t(locale, "briefingV2.releasing");
-  if (ch.state === "synced" || ch.state === "unaffected_behind") {
-    return t(locale, "briefingV2.syncAllSynced");
+  const count = releaseSync?.channels.length ?? 0;
+  if (count >= 2) {
+    return t(locale, "briefingV2.syncedOuterMulti", { count });
   }
-  return t(locale, "briefingV2.syncNeverReleased");
-}
-
-function formatReleaseButtonLabel(
-  locale: Locale,
-  busy: boolean,
-  milestoneOnly: boolean,
-  opensPopover: boolean,
-): string {
-  if (milestoneOnly) {
-    return t(locale, busy ? "briefingV2.archiving" : "briefingV2.milestoneArchive");
+  const sole = releaseSync?.channels[0];
+  if (sole?.state === "never_released") {
+    return t(locale, "briefingV2.syncNeverReleased");
   }
-  if (busy) {
-    return t(locale, "briefingV2.releasing");
-  }
-  return t(locale, opensPopover ? "briefingV2.goRelease" : "briefingV2.confirmRelease");
+  return t(locale, "briefingV2.syncedOuterSingle");
 }
 
 function shortSha(sha: string | null | undefined): string {
@@ -868,6 +863,43 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
   const allReleasedOnly = computed<ReleaseRecord[]>(() =>
     scopedReleases().filter((r) => r.status === "released"),
   );
+
+  const openCardVisualReview = async (card: TaskCardRecord, session: VisualReviewSessionDTO) => {
+    const hasTarget = Boolean(
+      (session.targetKind === "dir" && session.targetDir) ||
+        (session.targetKind === "url" && session.targetUrl) ||
+        session.targetUrl ||
+        session.targetDir,
+    );
+    if (!hasTarget) {
+      void openUrl(session.proxyUrl);
+      return;
+    }
+    const projName = session.projectName ?? projectById().get(card.projectId)?.name ?? null;
+    const reopened = await store.openVisualReview({
+      ...(session.targetKind === "dir" && session.targetDir
+        ? { targetDir: session.targetDir }
+        : session.targetUrl
+          ? { targetUrl: session.targetUrl }
+          : {}),
+      conversationKey: session.conversationKey,
+      projectId: session.projectId ?? card.projectId,
+      ...(projName ? { projectName: projName } : {}),
+      ...(session.subAgentId || card.subAgentId
+        ? { subAgentId: session.subAgentId ?? card.subAgentId }
+        : {}),
+      taskCardId: card.id,
+      taskCardCode: card.code,
+      taskCardTitle: card.title,
+      title: session.title,
+      openWindow: true,
+      openBrowserApp: true,
+      autoSendToConversation: session.autoSendToConversation,
+    });
+    if (!reopened || !reopened.browserAppLaunched) {
+      void openUrl(reopened?.proxyUrl ?? session.proxyUrl);
+    }
+  };
 
   const isReleaseEligibleProjectId = (projectId: string): boolean =>
     isProjectEligibleForReleaseSection(projectById().get(projectId) ?? null);
@@ -1098,7 +1130,7 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     const out: Array<{
       projectId: string;
       project: Project | null;
-      overview: ProjectVersionOverview;
+      releasedCount: number;
     }> = [];
     for (const rel of allReleasedOnly()) {
       if (!isReleaseRelevantRelease(rel)) continue;
@@ -1106,15 +1138,13 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
       const proj = projectById().get(rel.projectId) ?? null;
       if (!isProjectEligibleForReleaseSection(proj)) continue;
       seen.add(rel.projectId);
+      const releasedCount = allReleasedOnly().filter(
+        (r) => r.projectId === rel.projectId && isReleaseRelevantRelease(r),
+      ).length;
       out.push({
         projectId: rel.projectId,
         project: proj,
-        overview: resolveProjectVersionOverview({
-          project: proj,
-          releases: allReleasedOnly().filter((r) => r.projectId === rel.projectId),
-          pendingCards: pendingReleaseCards().filter((c) => c.projectId === rel.projectId),
-          locale: store.locale(),
-        }),
+        releasedCount,
       });
     }
     return out;
@@ -1124,7 +1154,7 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
 
   const totalArchiveCount = computed(() => chronologicalArchiveEntries().length);
 
-  // Local UI expansion, batch-merge selection & release picker states
+  // Local UI expansion, batch-merge selection & release states
   const expandedCardId = signal<string | null>(null);
   const expandedEngCardIds = signal<Record<string, boolean>>({});
   const selectedMergeCardIds = signal<string[]>([]);
@@ -1132,7 +1162,6 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
   const batchMergeProgress = signal<{ done: number; total: number } | null>(null);
   const mergeErrorMsg = signal<string | null>(null);
   const activeProjectExpanded = signal<Record<string, boolean>>({});
-  const pendingProjectExpanded = signal<Record<string, boolean>>({});
   const archiveProjectExpanded = signal<Record<string, boolean>>({});
   const archiveOpen = signal(false);
   const expandedReleaseIds = signal<Record<string, boolean>>({});
@@ -1143,20 +1172,8 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
   const packagingProjectIds = computed(() => collectPackagingProjectIds(store.releases()));
   const exemptingCardIds = signal<Record<string, boolean>>({});
   const releaseFeedbackByProj = signal<Record<string, { ok: boolean; msg: string }>>({});
-  const releasePickerProjectId = signal<string | null>(null);
-  const inspectedChannelByProject = signal<Record<string, string | null>>({});
-  const skippingChannelKeys = signal<Record<string, boolean>>({});
-  const releaseTriggerRefs = new Map<string, ViewRef>();
   const otherReleasePickerId = signal<string | null>(null);
   const otherReleaseTriggerRefs = new Map<string, ViewRef>();
-  const recordPopoverProjectId = signal<string | null>(null);
-  const recordChannelId = signal<string>("");
-  const recordVersionInput = signal<string>("");
-  const recordArtifactInput = signal<string>("");
-  const recordingProjectIds = signal<Record<string, boolean>>({});
-  const recordTriggerRefs = new Map<string, ViewRef>();
-  const enablingSniffProjIds = signal<Record<string, boolean>>({});
-  const dismissedSniffProjIds = signal<Record<string, boolean>>({});
   const syncedDrawerOpen = signal(false);
 
   const packagingItemsForProject = (projectId: string): ActiveReleaseMarqueeItem[] =>
@@ -1348,131 +1365,6 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     }
   };
 
-  const handleSkipChannel = async (projectId: string, channelId: string) => {
-    const key = `${projectId}:${channelId}`;
-    if (skippingChannelKeys()[key]) return;
-    skippingChannelKeys.update((cur) => ({ ...cur, [key]: true }));
-    releaseFeedbackByProj.update((cur) => {
-      if (!(projectId in cur)) return cur;
-      const next = { ...cur };
-      delete next[projectId];
-      return next;
-    });
-    try {
-      await store.skipReleaseChannel({ projectId, channelId });
-      selectedProfilesByPicker.update((cur) => {
-        const pickerKey = `pending:${projectId}`;
-        const prev = cur[pickerKey];
-        if (!prev || !prev.includes(channelId)) return cur;
-        return { ...cur, [pickerKey]: prev.filter((id) => id !== channelId) };
-      });
-      inspectedChannelByProject.update((cur) =>
-        cur[projectId] === channelId ? { ...cur, [projectId]: null } : cur,
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      releaseFeedbackByProj.update((cur) => ({
-        ...cur,
-        [projectId]: {
-          ok: false,
-          msg: t(store.locale(), "briefingV2.skipChannelFailed", { msg }),
-        },
-      }));
-    } finally {
-      skippingChannelKeys.update((cur) => ({ ...cur, [key]: false }));
-    }
-  };
-
-  const openRecordPopover = (projectId: string, preferredChannelId?: string) => {
-    if (!preferredChannelId && recordPopoverProjectId() === projectId) {
-      recordPopoverProjectId.set(null);
-      return;
-    }
-    const proj = projectById().get(projectId) ?? null;
-    const syncChannels = proj?.releaseSync?.channels ?? [];
-    const profiles = resolveEffectiveUiReleaseProfiles(proj);
-    const chosen =
-      (preferredChannelId
-        ? syncChannels.find((c) => c.id.toLowerCase() === preferredChannelId.toLowerCase())
-        : null) ??
-      syncChannels.find((c) => c.mode === "record" || c.state === "behind") ??
-      syncChannels[0] ??
-      null;
-    const chId = preferredChannelId || chosen?.id || profiles[0]?.id || "default";
-    const matchedProf = profiles.find((p) => p.id.toLowerCase() === chId.toLowerCase());
-    recordChannelId.set(chId);
-    recordVersionInput.set(chosen?.version ?? "");
-    recordArtifactInput.set(
-      matchedProf && "artifactPaths" in matchedProf && Array.isArray(matchedProf.artifactPaths) && matchedProf.artifactPaths[0]
-        ? matchedProf.artifactPaths[0]
-        : "",
-    );
-    releasePickerProjectId.set(null);
-    otherReleasePickerId.set(null);
-    recordPopoverProjectId.set(projectId);
-  };
-
-  const handleRecordRelease = async (projectId: string) => {
-    if (recordingProjectIds()[projectId]) return;
-    const chId = recordChannelId().trim();
-    if (!chId) return;
-    recordingProjectIds.update((cur) => ({ ...cur, [projectId]: true }));
-    try {
-      const artifactRaw = recordArtifactInput().trim();
-      const res = await store.recordProjectRelease({
-        projectId,
-        channelId: chId,
-        ...(recordVersionInput().trim() ? { version: recordVersionInput().trim() } : {}),
-        ...(artifactRaw ? { artifactPaths: [artifactRaw] } : {}),
-      });
-      recordPopoverProjectId.set(null);
-      releaseFeedbackByProj.update((cur) => ({
-        ...cur,
-        [projectId]: {
-          ok: true,
-          msg: t(store.locale(), "briefingV2.recordSuccess", {
-            code: res.release.code,
-            count: res.archivedCardIds.length,
-          }),
-        },
-      }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      releaseFeedbackByProj.update((cur) => ({
-        ...cur,
-        [projectId]: {
-          ok: false,
-          msg: t(store.locale(), "briefingV2.recordFailed", { msg }),
-        },
-      }));
-    } finally {
-      recordingProjectIds.update((cur) => ({ ...cur, [projectId]: false }));
-    }
-  };
-
-  const handleApplySniff = async (projectId: string) => {
-    if (enablingSniffProjIds()[projectId]) return;
-    enablingSniffProjIds.update((cur) => ({ ...cur, [projectId]: true }));
-    try {
-      const res = await store.applySniffedReleaseChannels(projectId);
-      releaseFeedbackByProj.update((cur) => ({
-        ...cur,
-        [projectId]: {
-          ok: true,
-          msg: t(store.locale(), "briefingV2.sniffEnabledToast", { count: res.channels.length }),
-        },
-      }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      releaseFeedbackByProj.update((cur) => ({
-        ...cur,
-        [projectId]: { ok: false, msg },
-      }));
-    } finally {
-      enablingSniffProjIds.update((cur) => ({ ...cur, [projectId]: false }));
-    }
-  };
-
   const handleArchiveRelease = async (rel: ReleaseRecord) => {
     if (archivingReleaseIds()[rel.id]) return;
     archivingReleaseIds.update((cur) => ({ ...cur, [rel.id]: true }));
@@ -1498,9 +1390,7 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     profileId?: string,
     profileIds?: string[],
   ) => {
-    releasePickerProjectId.set(null);
     otherReleasePickerId.set(null);
-    clearPickerSelection(`pending:${projectId}`);
     if (resolveReleaseButtonState(projectId, releasingProjectIds(), packagingProjectIds()).busy) {
       return;
     }
@@ -1570,7 +1460,11 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     gap: 8,
   });
 
-  const renderProjectBadge = (projAcc: () => Project | null, fallbackIdAcc: () => string) => {
+  const renderProjectBadge = (
+    projAcc: () => Project | null,
+    fallbackIdAcc: () => string,
+    opts?: { inline?: boolean; muted?: boolean },
+  ) => {
     const logoUrl = () => {
       const p = projAcc();
       return p ? resolveProjectAvatarLogoUrl(p) : null;
@@ -1582,7 +1476,14 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
         : props.palette().textMuted;
     };
     return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: BRIEFING_ICON_GAP, flex: 1, minWidth: 0 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: BRIEFING_ICON_GAP,
+          ...(opts?.inline ? { flexShrink: 1, minWidth: 0 } : { flex: 1, minWidth: 0 }),
+        }}
+      >
         <View
           testID={`briefing-v2-proj-icon-${fallbackIdAcc()}`}
           style={{
@@ -1623,8 +1524,8 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
           style={{
             fontFamily: FONT_SANS,
             fontSize: fs(12),
-            fontWeight: "600",
-            color: props.palette().textPrimary,
+            fontWeight: opts?.muted ? "500" : "600",
+            color: opts?.muted ? props.palette().textSecondary : props.palette().textPrimary,
             numberOfLines: 1,
             flexShrink: 1,
           }}
@@ -1825,6 +1726,21 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
           openContextMenu(items, { x: e.pagePosition.x, y: e.pagePosition.y });
         }
         return;
+      }
+
+      const linkedReview = findActiveVisualReviewSessionForCard(
+        store.visualReviewSessions(),
+        target,
+      );
+      if (linkedReview) {
+        items.push({
+          testID: `ctx-briefing-v2-visual-review-${target.id}`,
+          label: t(store.locale(), "briefingV2.openVisualReview"),
+          icon: "pin" as const,
+          onSelect: () => {
+            void openCardVisualReview(target, linkedReview);
+          },
+        });
       }
 
       if (!opts?.pendingRelease && !opts?.compactArchive && isTaskCardWorktreeCandidate(target, proj)) {
@@ -2097,6 +2013,60 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
               </If>
             </View>
           </View>
+
+          {/* C-214: Direct one-click Visual Review launcher when this C-xxx card has an active linked preview proxy */}
+          <If
+            when={
+              !opts?.compactArchive
+                ? findActiveVisualReviewSessionForCard(store.visualReviewSessions(), card())
+                : null
+            }
+          >
+            {(vrAcc) => (
+              <View
+                role="button"
+                testID={`briefing-v2-card-visual-review-${card().id}`}
+                accessibilityLabel={t(store.locale(), "briefingV2.openVisualReview")}
+                onPress={() => void openCardVisualReview(card(), vrAcc())}
+                hoverStyle={{ backgroundColor: props.palette().bgActive }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  height: 20,
+                  paddingHorizontal: 6,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  borderRadius: props.palette().radius.sm,
+                  borderWidth: 1,
+                  borderColor: props.palette().accentBar,
+                  backgroundColor: props.palette().accentTint,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <SolarIcon name="pin" size={10} color={props.palette().accentText} />
+                <Text
+                  style={{
+                    fontFamily: FONT_SANS,
+                    fontSize: fs(10),
+                    fontWeight: "600",
+                    color: props.palette().accentText,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {t(store.locale(), "briefingV2.openVisualReview")}
+                </Text>
+                <BriefingHintTooltip
+                  palette={props.palette}
+                  text={() =>
+                    t(store.locale(), "briefingV2.openVisualReviewTooltip", {
+                      title: vrAcc().title,
+                    })
+                  }
+                />
+              </View>
+            )}
+          </If>
 
           {/* C-131: Card top bar keeps only status dot, card title, checklist progress, Worker code, and right-side multi-select checkbox □ (engineering track only; Diff ± moved down to ⚙ 工程信息 bar) */}
           <If when={isActiveRoundCard && !isCreative()}>
@@ -2930,355 +2900,11 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
   /** Exact X offset of project name's first character inside section cards (`14px` icon + `6px` gap = `20px`). */
   const PROJECT_NAME_ALIGN_X = BRIEFING_PROJECT_NAME_ALIGN_X;
 
-  /**
-   * Single-line inline right-side action (`⚡ 一键接入` + `×`) for dev+git repos that lack
-   * `.anna/releases.json` yet match release channel sniffing (no second-line gray banner).
-   */
-  const renderInlineSniffAction = (
-    projectIdAcc: () => string,
-    syncAcc: () => ProjectReleaseSyncSummaryDTO | null,
-  ) => (
-    <If
-      when={Boolean(
-        syncAcc()?.sniffAvailable &&
-          !syncAcc()?.hasManifest &&
-          !dismissedSniffProjIds()[projectIdAcc()],
-      )}
-    >
-      <View
-        testID={`briefing-v2-sniff-inline-${projectIdAcc()}`}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 2,
-          flexShrink: 0,
-        }}
-      >
-        <View
-          role="button"
-          testID={`briefing-v2-sniff-enable-${projectIdAcc()}`}
-          onPress={() => void handleApplySniff(projectIdAcc())}
-          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-          style={{
-            ...HOVER_TRANSITION,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 3,
-            paddingHorizontal: 5,
-            paddingVertical: 2,
-            borderRadius: props.palette().radius.sm,
-            cursor: "pointer",
-          }}
-        >
-          <SolarIcon name="bolt" size={10} color={props.palette().textSecondary} />
-          <Text
-            style={{
-              fontFamily: FONT_SANS,
-              fontSize: fs(10),
-              fontWeight: "600",
-              color: props.palette().textSecondary,
-              numberOfLines: 1,
-            }}
-          >
-            {enablingSniffProjIds()[projectIdAcc()]
-              ? t(store.locale(), "briefingV2.sniffInlineConnecting")
-              : t(store.locale(), "briefingV2.sniffInlineConnect")}
-          </Text>
-          <If when={Boolean(syncAcc()?.sniffChannelNames?.length)}>
-            <BriefingHintTooltip
-              palette={props.palette}
-              text={() => (syncAcc()?.sniffChannelNames ?? []).join(" · ")}
-            />
-          </If>
-        </View>
-        <View
-          role="button"
-          testID={`briefing-v2-sniff-dismiss-${projectIdAcc()}`}
-          accessibilityLabel={t(store.locale(), "briefingV2.sniffIgnoreA11y")}
-          onPress={() =>
-            dismissedSniffProjIds.update((cur) => ({ ...cur, [projectIdAcc()]: true }))
-          }
-          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-          style={{
-            ...HOVER_TRANSITION,
-            width: 18,
-            height: 18,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: props.palette().radius.sm,
-            cursor: "pointer",
-          }}
-        >
-          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textFaint }}>
-            ×
-          </Text>
-        </View>
-      </View>
-    </If>
-  );
-
-  const renderRecordOverlay = (
-    projectIdAcc: () => string,
-    syncAcc: () => ProjectReleaseSyncSummaryDTO | null,
-  ) => (
-    <If when={recordPopoverProjectId() === projectIdAcc()}>
-      <Overlay
-        anchor={recordTriggerRefs.get(projectIdAcc()) ?? releaseTriggerRefs.get(projectIdAcc()) ?? null}
-        placement="bottom"
-        align="end"
-        offset={4}
-        onPressOutside={() => recordPopoverProjectId.set(null)}
-        onCancel={() => recordPopoverProjectId.set(null)}
-      >
-        {() => (
-          <View
-            testID={`briefing-v2-record-popover-${projectIdAcc()}`}
-            style={{
-              width: 340,
-              ...floatingSurfaceStyle(props.palette(), "popover"),
-              borderRadius: props.palette().radius.md,
-              padding: SPACE[3],
-              gap: SPACE[2],
-            }}
-          >
-            <Text
-              style={{
-                fontFamily: FONT_SANS,
-                fontSize: fs(11),
-                fontWeight: "700",
-                color: props.palette().textPrimary,
-              }}
-            >
-              {t(store.locale(), "briefingV2.recordTitle")}
-            </Text>
-            <If when={Boolean(syncAcc() && syncAcc()!.channels.length > 0)}>
-              <View
-                testID={`briefing-v2-record-ch-list-${projectIdAcc()}`}
-                style={{
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  gap: 4,
-                  width: "100%",
-                  minWidth: 0,
-                }}
-              >
-                <Each of={syncAcc()?.channels ?? []} key={(ch) => ch.id}>
-                  {(chAcc) => (
-                    <View
-                      role="button"
-                      testID={`briefing-v2-record-ch-pill-${projectIdAcc()}-${chAcc().id}`}
-                      accessibilityLabel={chAcc().name}
-                      onPress={() => {
-                        recordChannelId.set(chAcc().id);
-                        if (chAcc().version) recordVersionInput.set(chAcc().version!);
-                      }}
-                      style={{
-                        maxWidth: "100%",
-                        minWidth: 0,
-                        flexShrink: 1,
-                        flexDirection: "row",
-                        alignItems: "center",
-                        paddingHorizontal: 7,
-                        paddingVertical: 3,
-                        borderRadius: props.palette().radius.sm,
-                        backgroundColor:
-                          recordChannelId().toLowerCase() === chAcc().id.toLowerCase()
-                            ? props.palette().accentTint
-                            : chrome().chipBg,
-                        cursor: "pointer",
-                      }}
-                    >
-                      <Text
-                        testID={`briefing-v2-record-ch-pill-label-${projectIdAcc()}-${chAcc().id}`}
-                        style={{
-                          fontFamily: FONT_SANS,
-                          fontSize: fs(10.5),
-                          flexShrink: 1,
-                          minWidth: 0,
-                          numberOfLines: 1,
-                          color:
-                            recordChannelId().toLowerCase() === chAcc().id.toLowerCase()
-                              ? props.palette().accentText
-                              : props.palette().textSecondary,
-                        }}
-                      >
-                        {chAcc().name}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-            <View
-              style={{
-                backgroundColor: chrome().surfaceBg,
-                borderWidth: 1,
-                borderColor: props.palette().lineSubtle,
-                borderRadius: props.palette().radius.sm,
-                paddingHorizontal: 7,
-                paddingVertical: 4,
-              }}
-            >
-              <Input
-                testID={`briefing-v2-record-channel-input-${projectIdAcc()}`}
-                value={recordChannelId()}
-                onChange={(e) => recordChannelId.set(e.value)}
-                placeholder={t(store.locale(), "briefingV2.recordChannelLabel")}
-                style={{
-                  fontFamily: FONT_MONO,
-                  fontSize: fs(11),
-                  color: props.palette().textPrimary,
-                  placeholderColor: props.palette().textFaint,
-                  minHeight: 16,
-                  borderWidth: 0,
-                }}
-              />
-            </View>
-            <View
-              style={{
-                backgroundColor: chrome().surfaceBg,
-                borderWidth: 1,
-                borderColor: props.palette().lineSubtle,
-                borderRadius: props.palette().radius.sm,
-                paddingHorizontal: 7,
-                paddingVertical: 4,
-              }}
-            >
-              <Input
-                testID={`briefing-v2-record-version-input-${projectIdAcc()}`}
-                value={recordVersionInput()}
-                onChange={(e) => recordVersionInput.set(e.value)}
-                placeholder={t(store.locale(), "briefingV2.recordVersionPlaceholder")}
-                style={{
-                  fontFamily: FONT_MONO,
-                  fontSize: fs(11),
-                  color: props.palette().textPrimary,
-                  placeholderColor: props.palette().textFaint,
-                  minHeight: 16,
-                  borderWidth: 0,
-                }}
-              />
-            </View>
-            <View
-              style={{
-                backgroundColor: chrome().surfaceBg,
-                borderWidth: 1,
-                borderColor: props.palette().lineSubtle,
-                borderRadius: props.palette().radius.sm,
-                paddingHorizontal: 7,
-                paddingVertical: 4,
-              }}
-            >
-              <Input
-                testID={`briefing-v2-record-artifact-input-${projectIdAcc()}`}
-                value={recordArtifactInput()}
-                onChange={(e) => recordArtifactInput.set(e.value)}
-                placeholder={t(store.locale(), "briefingV2.recordArtifactPlaceholder")}
-                style={{
-                  fontFamily: FONT_MONO,
-                  fontSize: fs(11),
-                  color: props.palette().textPrimary,
-                  placeholderColor: props.palette().textFaint,
-                  minHeight: 16,
-                  borderWidth: 0,
-                }}
-              />
-            </View>
-            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 6 }}>
-              <View
-                role="button"
-                onPress={() => recordPopoverProjectId.set(null)}
-                hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                style={{
-                  ...HOVER_TRANSITION,
-                  paddingHorizontal: 8,
-                  paddingVertical: 4,
-                  borderRadius: props.palette().radius.sm,
-                  cursor: "pointer",
-                }}
-              >
-                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), color: props.palette().textMuted }}>
-                  {t(store.locale(), "briefingV2.clearSelection")}
-                </Text>
-              </View>
-              <View
-                role="button"
-                testID={`briefing-v2-record-submit-${projectIdAcc()}`}
-                onPress={() => void handleRecordRelease(projectIdAcc())}
-                hoverStyle={{ opacity: 0.9 }}
-                style={{
-                  ...HOVER_TRANSITION,
-                  paddingHorizontal: 9,
-                  paddingVertical: 4,
-                  borderRadius: props.palette().radius.sm,
-                  backgroundColor: props.palette().accentBar,
-                  cursor: "pointer",
-                }}
-              >
-                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), fontWeight: "700", color: "#FFFFFF" }}>
-                  {recordingProjectIds()[projectIdAcc()]
-                    ? t(store.locale(), "briefingV2.recordRecording")
-                    : t(store.locale(), "briefingV2.recordSubmit")}
-                </Text>
-              </View>
-            </View>
-          </View>
-        )}
-      </Overlay>
-    </If>
-  );
-
   const hasMiddleReleaseContent = () =>
     packagingReleases().length > 0 ||
     pendingReleaseGroups().length > 0 ||
     settledResidentReleases().length > 0 ||
     syncedReleaseProjects().length > 0;
-
-  const projectVersionOverviewFor = (projectId: string): ProjectVersionOverview =>
-    resolveProjectVersionOverview({
-      project: projectById().get(projectId) ?? null,
-      releases: allReleasedOnly().filter((r) => r.projectId === projectId),
-      pendingCards: pendingReleaseCards().filter((c) => c.projectId === projectId),
-      locale: store.locale(),
-    });
-
-  const renderVersionChips = (
-    projectIdAcc: () => string,
-    overviewAcc: () => ProjectVersionOverview,
-  ) => (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-      <If when={Boolean(overviewAcc().currentVersion)}>
-        <View
-          testID={`briefing-v2-proj-current-ver-${projectIdAcc()}`}
-          style={statusBadgeBoxStyle(props.palette(), "neutral", { compact: true })}
-        >
-          <Text
-            style={statusBadgeTextStyle(props.palette(), "neutral", {
-              mono: true,
-              compact: true,
-            })}
-          >
-            {overviewAcc().currentVersion!}
-          </Text>
-        </View>
-      </If>
-      <If when={Boolean(overviewAcc().nextVersion)}>
-        <View
-          testID={`briefing-v2-proj-next-ver-${projectIdAcc()}`}
-          style={statusBadgeBoxStyle(props.palette(), "warn", { compact: true })}
-        >
-          <Text
-            style={statusBadgeTextStyle(props.palette(), "warn", {
-              mono: true,
-              compact: true,
-            })}
-          >
-            {`→ ${overviewAcc().nextVersion!}`}
-          </Text>
-        </View>
-      </If>
-    </View>
-  );
 
   const renderTimelineEntryButton = (
     projectIdAcc: () => string,
@@ -3321,131 +2947,6 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     </View>
   );
 
-  const renderChannelWatermarkStrip = (
-    projectIdAcc: () => string,
-    watermarksAcc: () => ProjectChannelWatermarkItem[],
-  ) => (
-    <If when={watermarksAcc().length > 0}>
-      <View
-        testID={`briefing-v2-ch-watermarks-${projectIdAcc()}`}
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: 5,
-          paddingLeft: PROJECT_NAME_ALIGN_X,
-          paddingTop: 2,
-          paddingBottom: 2,
-        }}
-      >
-        <Each of={watermarksAcc()} key={(wm) => wm.id}>
-          {(wmAcc) => {
-            const behindLabel = () => {
-              const wm = wmAcc();
-              if (wm.state === "packaging") {
-                return t(store.locale(), "briefingV2.watermarkPackaging");
-              }
-              if (wm.state === "behind") {
-                if (wm.behindCards > 0) {
-                  return t(store.locale(), "briefingV2.watermarkBehindCards", {
-                    count: wm.behindCards,
-                  });
-                }
-                const cCount = wm.behindCommits > 0 ? wm.behindCommits : wm.untrackedCommits;
-                if (cCount > 0) {
-                  return t(store.locale(), "briefingV2.watermarkBehindCommits", {
-                    count: cCount,
-                  });
-                }
-              }
-              if (wm.state === "never_released") {
-                return wm.behindCards > 0
-                  ? t(store.locale(), "briefingV2.watermarkBehindCards", {
-                      count: wm.behindCards,
-                    })
-                  : t(store.locale(), "briefingV2.watermarkNeverReleased");
-              }
-              return "";
-            };
-            const isSynced = () =>
-              wmAcc().state === "synced" || wmAcc().state === "unaffected_behind";
-            return (
-              <View
-                role="button"
-                testID={`briefing-v2-ch-watermark-${projectIdAcc()}-${wmAcc().id}`}
-                onPress={() => store.openReleaseTimelineView(projectIdAcc(), wmAcc().id)}
-                hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                style={{
-                  ...HOVER_TRANSITION,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  paddingHorizontal: 6,
-                  paddingVertical: 1,
-                  borderRadius: props.palette().radius.sm,
-                  borderWidth: 1,
-                  borderColor:
-                    wmAcc().state === "behind"
-                      ? props.palette().amber
-                      : props.palette().lineSubtle,
-                  backgroundColor:
-                    wmAcc().state === "behind"
-                      ? props.palette().amberTint
-                      : "transparent",
-                  cursor: "pointer",
-                }}
-              >
-                <Text
-                  style={{
-                    fontFamily: FONT_SANS,
-                    fontSize: fs(10),
-                    fontWeight: "600",
-                    color:
-                      wmAcc().state === "behind"
-                        ? props.palette().amberText
-                        : props.palette().textSecondary,
-                  }}
-                >
-                  {wmAcc().label}
-                </Text>
-                <If when={Boolean(wmAcc().version)}>
-                  <Text
-                    style={{
-                      fontFamily: FONT_MONO,
-                      fontSize: fs(9.5),
-                      color: props.palette().textMuted,
-                    }}
-                  >
-                    {wmAcc().version}
-                  </Text>
-                </If>
-                <If when={isSynced()}>
-                  <SolarIcon name="check" size={9} color={props.palette().greenText} />
-                </If>
-                <If when={!isSynced() && Boolean(behindLabel())}>
-                  <Text
-                    style={{
-                      fontFamily: FONT_MONO,
-                      fontSize: fs(9.5),
-                      fontWeight: "600",
-                      color:
-                        wmAcc().state === "behind"
-                          ? props.palette().amberText
-                          : wmAcc().state === "packaging"
-                            ? props.palette().accentText
-                            : props.palette().textFaint,
-                    }}
-                  >
-                    {behindLabel()}
-                  </Text>
-                </If>
-              </View>
-            );
-          }}
-        </Each>
-      </View>
-    </If>
-  );
 
   return (
     <View testID="briefing-v2-board" style={{ alignSelf: "stretch", minWidth: 0, gap: 10 }}>
@@ -3778,26 +3279,62 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                       }}
                     >
                       <View style={{ flexDirection: "row", alignItems: "center", gap: BRIEFING_ICON_GAP, flex: 1, minWidth: 0 }}>
-                        {renderProjectBadge(() => itemAcc().project, () => itemAcc().projectId)}
-                        {renderVersionChips(() => itemAcc().projectId, () => itemAcc().overview)}
-                      </View>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        {renderProjectBadge(() => itemAcc().project, () => itemAcc().projectId, { inline: true })}
                         <Text
                           style={{
                             fontFamily: FONT_MONO,
                             fontSize: fs(10),
                             color: props.palette().textFaint,
                             fontVariant: ["tabular-nums"],
+                            numberOfLines: 1,
+                            flexShrink: 0,
                           }}
                         >
                           {t(store.locale(), "releaseTimeline.releaseCount", {
-                            count: itemAcc().overview.releasedCount,
+                            count: itemAcc().releasedCount,
                           })}
                         </Text>
+                      </View>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
                         {renderTimelineEntryButton(
                           () => itemAcc().projectId,
                           () => itemAcc().project?.name || itemAcc().projectId,
                         )}
+                        <View
+                          role="button"
+                          testID={`briefing-v2-historical-release-btn-${itemAcc().projectId}`}
+                          onPress={(e) => {
+                            (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+                            store.openReleaseMatrixView(itemAcc().projectId);
+                          }}
+                          hoverStyle={{ backgroundColor: props.palette().bgActive }}
+                          style={{
+                            ...HOVER_TRANSITION,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            height: 22,
+                            paddingHorizontal: 8,
+                            borderRadius: props.palette().radius.sm,
+                            borderWidth: 1,
+                            borderColor: props.palette().lineSubtle,
+                            backgroundColor: props.palette().bgSurface,
+                            cursor: "pointer",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontFamily: FONT_SANS,
+                              fontSize: fs(10.5),
+                              fontWeight: "600",
+                              color: props.palette().textPrimary,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {t(store.locale(), "briefingV2.goRelease")}
+                          </Text>
+                        </View>
                       </View>
                     </View>
                   )}
@@ -3876,1167 +3413,140 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
             </View>
           </View>
 
-          {/* B2: Pending Release Projects — ultra-clean single-line entry + 「去发版」 popover */}
+          {/* B2: Pending Release Projects — strictly 1 clean line per project (~36px) */}
           <If when={pendingReleaseGroups().length > 0}>
-            <View style={{ gap: 6 }}>
+            <View testID="briefing-v2-pending-rows" style={{ gap: 2 }}>
               <Each of={pendingReleaseGroups()} key={(g) => g.projectId}>
                 {(groupAcc) => {
                   const grp = () => groupAcc();
-                  const pendingExpanded = () => Boolean(pendingProjectExpanded()[grp().projectId]);
-                  const opensPopover = () =>
-                    !grp().milestoneOnly && grp().effectiveProfiles.length > 0;
                   const btnState = () =>
                     resolveReleaseButtonState(
                       grp().projectId,
                       releasingProjectIds(),
                       packagingProjectIds(),
-                      { milestoneOnly: grp().milestoneOnly, multiProfile: opensPopover() },
+                      { milestoneOnly: grp().milestoneOnly, multiProfile: true },
                     );
                   const pendingSummaryText = () =>
-                    formatPendingReleaseSummary(
+                    formatOuterPendingReleaseSummary(
                       store.locale(),
                       grp().cards.length,
                       grp().releaseSync,
+                      btnState().busy,
                     );
-                  const verOverview = () => projectVersionOverviewFor(grp().projectId);
+                  const isPackagingOnly = () =>
+                    btnState().busy && !grp().syncOverview.hasBehind;
                   return (
                     <View
                       testID={`briefing-v2-pending-release-project-${grp().projectId}`}
+                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
                       style={{
-                        paddingVertical: 1,
-                        gap: 2,
+                        ...HOVER_TRANSITION,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        height: 36,
+                        marginHorizontal: -BRIEFING_HOVER_OUTSET_X,
+                        paddingHorizontal: BRIEFING_HOVER_OUTSET_X,
+                        borderRadius: props.palette().radius.sm,
                       }}
                     >
+                      {/* Left: Project icon + Project name + Ultra-concise count — strictly 1 line */}
                       <View
-                        testID={`briefing-v2-pending-header-row-${grp().projectId}`}
+                        role="button"
+                        testID={`briefing-v2-pending-proj-open-${grp().projectId}`}
+                        onPress={() => store.openReleaseMatrixView(grp().projectId)}
                         style={{
                           flexDirection: "row",
                           alignItems: "center",
-                          justifyContent: "space-between",
                           gap: 6,
-                          minHeight: 28,
+                          flex: 1,
+                          minWidth: 0,
+                          height: 36,
+                          cursor: "pointer",
                         }}
                       >
-                        {/* Row 1 Left: project icon + full project name (`flex: 1; minWidth: 0`) + expand chevron */}
+                        {renderProjectBadge(() => grp().project, () => grp().projectId, {
+                          inline: true,
+                        })}
+                        <If when={Boolean(pendingSummaryText())}>
+                          <Text
+                            testID={`briefing-v2-pending-summary-${grp().projectId}`}
+                            style={{
+                              fontFamily: FONT_MONO,
+                              fontSize: fs(10.5),
+                              color: isPackagingOnly()
+                                ? props.palette().accentText
+                                : props.palette().textMuted,
+                              fontVariant: ["tabular-nums"],
+                              numberOfLines: 1,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {pendingSummaryText()}
+                          </Text>
+                        </If>
+                      </View>
+
+                      {/* Right: ONLY two clean buttons — 「时间线 ›」 + 「去发版」 */}
+                      <View
+                        testID={`briefing-v2-pending-header-actions-${grp().projectId}`}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}
+                      >
+                        {renderTimelineEntryButton(
+                          () => grp().projectId,
+                          () => grp().project?.name || grp().projectId,
+                        )}
                         <View
                           role="button"
-                          testID={`briefing-v2-pending-proj-toggle-${grp().projectId}`}
-                          accessibilityState={{ expanded: pendingExpanded() }}
-                          onPress={() => {
-                            if (grp().cards.length === 0) {
-                              store.openReleaseTimelineView(grp().projectId);
-                              return;
-                            }
-                            pendingProjectExpanded.update((cur) => ({
-                              ...cur,
-                              [grp().projectId]: !cur[grp().projectId],
-                            }));
-                          }}
-                          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                          style={{
-                            ...HOVER_TRANSITION,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: BRIEFING_ICON_GAP,
-                            flex: 1,
-                            minWidth: 0,
-                            marginLeft: -BRIEFING_HOVER_OUTSET_X,
-                            paddingLeft: BRIEFING_HOVER_OUTSET_X,
-                            paddingRight: 6,
+                          testID={`briefing-v2-confirm-release-${grp().projectId}`}
+                          accessibilityState={{ busy: btnState().busy }}
+                          onPress={() => store.openReleaseMatrixView(grp().projectId)}
+                          hoverStyle={{ backgroundColor: props.palette().structuralActionHoverBg }}
+                          style={structuralActionButtonStyle(props.palette(), {
+                            compact: true,
+                            paddingHorizontal: 10,
                             paddingVertical: 3,
-                            borderRadius: props.palette().radius.sm,
-                            cursor: "pointer",
-                          }}
+                          })}
                         >
-                          {renderProjectBadge(() => grp().project, () => grp().projectId)}
-                          <If when={grp().cards.length > 0}>
-                            <SolarIcon
-                              name={pendingExpanded() ? "chevron-down" : "chevron-right"}
+                          <If when={btnState().busy}>
+                            <AnnaSpinner
                               size={10}
-                              color={props.palette().textFaint}
+                              color={props.palette().structuralActionFg}
+                              testID={`briefing-v2-confirm-release-spinner-${grp().projectId}`}
+                            />
+                          </If>
+                          <If
+                            when={btnState().busy}
+                            else={
+                              <Text
+                                style={{
+                                  fontFamily: FONT_SANS,
+                                  fontSize: fs(11),
+                                  lineHeight: Math.max(15, Math.round(lh(15))),
+                                  fontWeight: "700",
+                                  color: props.palette().structuralActionFg,
+                                  numberOfLines: 1,
+                                }}
+                              >
+                                {t(store.locale(), "briefingV2.goRelease")}
+                              </Text>
+                            }
+                          >
+                            <ReleaseButtonMarquee
+                              items={() => packagingItemsForProject(grp().projectId)}
+                              color={() => props.palette().structuralActionFg}
+                              fallbackLabel={() => t(store.locale(), "briefingV2.releasing")}
+                              windowVisible={
+                                typeof store.windowVisible === "function"
+                                  ? store.windowVisible
+                                  : undefined
+                              }
+                              testIDPrefix={`briefing-v2-release-btn-${grp().projectId}`}
                             />
                           </If>
                         </View>
-                        <View
-                          testID={`briefing-v2-pending-header-actions-${grp().projectId}`}
-                          style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}
-                        >
-                          {renderInlineSniffAction(() => grp().projectId, () => grp().releaseSync)}
-                          {renderRecordOverlay(() => grp().projectId, () => grp().releaseSync)}
-                          {renderTimelineEntryButton(
-                            () => grp().projectId,
-                            () => grp().project?.name || grp().projectId,
-                          )}
-                          <View
-                            ref={(el) => {
-                              if (el) releaseTriggerRefs.set(grp().projectId, el);
-                              else releaseTriggerRefs.delete(grp().projectId);
-                            }}
-                            role="button"
-                            testID={`briefing-v2-confirm-release-${grp().projectId}`}
-                            accessibilityState={{
-                              disabled: btnState().disabled,
-                              busy: btnState().busy,
-                            }}
-                            onPress={() => {
-                              if (btnState().disabled) return;
-                              if (opensPopover()) {
-                                const closing = releasePickerProjectId() === grp().projectId;
-                                if (closing) {
-                                  clearPickerSelection(`pending:${grp().projectId}`);
-                                  releasePickerProjectId.set(null);
-                                } else {
-                                  clearPickerSelection(`pending:${grp().projectId}`);
-                                  inspectedChannelByProject.update((cur) => ({
-                                    ...cur,
-                                    [grp().projectId]: null,
-                                  }));
-                                  recordPopoverProjectId.set(null);
-                                  otherReleasePickerId.set(null);
-                                  releasePickerProjectId.set(grp().projectId);
-                                }
-                                return;
-                              }
-                              const singleProfile = grp().effectiveProfiles[0];
-                              void handleConfirmRelease(
-                                grp().projectId,
-                                grp().inferredChannels.length > 0
-                                  ? grp().inferredChannels
-                                  : undefined,
-                                singleProfile?.id,
-                              );
-                            }}
-                            hoverStyle={
-                              btnState().disabled
-                                ? undefined
-                                : { backgroundColor: props.palette().structuralActionHoverBg }
-                            }
-                            style={{
-                              ...structuralActionButtonStyle(props.palette(), {
-                                disabled: btnState().disabled,
-                                compact: true,
-                                paddingHorizontal: 10,
-                                paddingVertical: 3,
-                              }),
-                              opacity: btnState().disabled ? 0.85 : 1,
-                            }}
-                          >
-                            <If when={btnState().busy}>
-                              <AnnaSpinner
-                                size={10}
-                                color={props.palette().structuralActionFg}
-                                testID={`briefing-v2-confirm-release-spinner-${grp().projectId}`}
-                              />
-                            </If>
-                            <If
-                              when={btnState().busy}
-                              else={
-                                <Text
-                                  style={{
-                                    fontFamily: FONT_SANS,
-                                    fontSize: fs(11),
-                                    lineHeight: Math.max(15, Math.round(lh(15))),
-                                    fontWeight: "700",
-                                    color: props.palette().structuralActionFg,
-                                    numberOfLines: 1,
-                                  }}
-                                >
-                                  {formatReleaseButtonLabel(
-                                    store.locale(),
-                                    false,
-                                    grp().milestoneOnly,
-                                    opensPopover(),
-                                  )}
-                                </Text>
-                              }
-                            >
-                              <ReleaseButtonMarquee
-                                items={() => packagingItemsForProject(grp().projectId)}
-                                color={() => props.palette().structuralActionFg}
-                                fallbackLabel={() =>
-                                  formatReleaseButtonLabel(
-                                    store.locale(),
-                                    true,
-                                    grp().milestoneOnly,
-                                    opensPopover(),
-                                  )
-                                }
-                                windowVisible={
-                                  typeof store.windowVisible === "function"
-                                    ? store.windowVisible
-                                    : undefined
-                                }
-                                testIDPrefix={`briefing-v2-release-btn-${grp().projectId}`}
-                              />
-                            </If>
-                            <If when={opensPopover() && !btnState().busy}>
-                              <SolarIcon name="chevron-down" size={10} color={props.palette().structuralActionFg} />
-                            </If>
-                          </View>
-
-                          {/* Compact chat icon to jump to active RELEASE Agent live logs */}
-                          <If when={Boolean(activeReleaseAgentForProject(grp().projectId))}>
-                            {() => {
-                              const activeRel = () => activeReleaseAgentForProject(grp().projectId)!;
-                              return (
-                                <View
-                                  role="button"
-                                  testID={`briefing-v2-release-open-chat-${activeRel().id}`}
-                                  accessibilityLabel={t(store.locale(), "briefingV2.openReleaseSession")}
-                                  onPress={() => openReleaseAgentChat(activeRel())}
-                                  hoverStyle={{ backgroundColor: props.palette().bgActive }}
-                                  style={{
-                                    ...HOVER_TRANSITION,
-                                    width: 22,
-                                    height: 22,
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    borderRadius: props.palette().radius.sm,
-                                    cursor: "pointer",
-                                  }}
-                                >
-                                  <SolarIcon name="chat" size={12} color={props.palette().textSecondary} />
-                                  <BriefingHintTooltip
-                                    palette={props.palette}
-                                    text={() => t(store.locale(), "briefingV2.viewReleaseLog")}
-                                  />
-                                </View>
-                              );
-                            }}
-                          </If>
-
-                          {/* Refactored Release Panel Popover: human descriptions + per-channel change details + per-channel skip + batch release */}
-                          <If when={releasePickerProjectId() === grp().projectId}>
-                            <Overlay
-                              anchor={releaseTriggerRefs.get(grp().projectId) ?? null}
-                              placement="bottom"
-                              align="end"
-                              offset={4}
-                              onPressOutside={() => {
-                                clearPickerSelection(`pending:${grp().projectId}`);
-                                releasePickerProjectId.set(null);
-                              }}
-                              onCancel={() => {
-                                clearPickerSelection(`pending:${grp().projectId}`);
-                                releasePickerProjectId.set(null);
-                              }}
-                            >
-                              {() => {
-                                const pickerKey = `pending:${grp().projectId}`;
-                                const selectedIds = () => selectedProfilesByPicker()[pickerKey] ?? [];
-                                const builtProfileIds = () =>
-                                  collectCompletedProfileIdsForCommit(
-                                    allReleasedOnly(),
-                                    grp().projectId,
-                                    resolvePendingProjectHeadCommit(grp().cards),
-                                    grp().effectiveProfiles,
-                                  );
-                                const formalChannelsForProject = () => {
-                                  const syncChs = grp().releaseSync?.channels ?? [];
-                                  if (syncChs.length > 0) return syncChs;
-                                  return grp().effectiveProfiles.filter((ch) =>
-                                    isFormalSettlingChannel(ch),
-                                  );
-                                };
-                                const canMultiSelect = () => grp().effectiveProfiles.length > 1;
-                                const sortedProfiles = () => {
-                                  const syncMap = new Map(
-                                    (grp().releaseSync?.channels ?? []).map((c) => [
-                                      normalizeChannelId(c.id),
-                                      c,
-                                    ]),
-                                  );
-                                  return [...grp().effectiveProfiles].sort((a, b) => {
-                                    const sa = syncMap.get(normalizeChannelId(a.id));
-                                    const sb = syncMap.get(normalizeChannelId(b.id));
-                                    const ra =
-                                      sa?.state === "behind"
-                                        ? 0
-                                        : sa?.state === "never_released" && (sa.behindCards ?? 0) > 0
-                                          ? 1
-                                          : isPreviewReleaseProfile(a)
-                                            ? 3
-                                            : 2;
-                                    const rb =
-                                      sb?.state === "behind"
-                                        ? 0
-                                        : sb?.state === "never_released" && (sb.behindCards ?? 0) > 0
-                                          ? 1
-                                          : isPreviewReleaseProfile(b)
-                                            ? 3
-                                            : 2;
-                                    return ra - rb;
-                                  });
-                                };
-                                return (
-                                  <View
-                                    testID={`briefing-v2-release-profile-picker-${grp().projectId}`}
-                                    style={{
-                                      minWidth: 380,
-                                      maxWidth: 480,
-                                      ...floatingSurfaceStyle(props.palette(), "popover"),
-                                      borderRadius: props.palette().radius.md,
-                                      paddingVertical: 0,
-                                      paddingHorizontal: 0,
-                                      gap: 0,
-                                    }}
-                                  >
-                                    <Text
-                                      style={{
-                                        fontFamily: FONT_SANS,
-                                        fontSize: fs(10.5),
-                                        lineHeight: lh(14),
-                                        fontWeight: "600",
-                                        color: props.palette().textMuted,
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 6,
-                                      }}
-                                    >
-                                      {t(store.locale(), "briefingV2.selectReleaseChannel")}
-                                    </Text>
-                                    <Each of={sortedProfiles()} key={(p) => p.id}>
-                                      {(profAcc) => {
-                                        const p = () => profAcc();
-                                        const isPrev = () => isPreviewReleaseProfile(p());
-                                        const isChecked = () => selectedIds().includes(p().id);
-                                        const isBuilt = () => builtProfileIds().has(p().id.toLowerCase());
-                                        const syncCh = () =>
-                                          grp().releaseSync?.channels.find(
-                                            (c) =>
-                                              normalizeChannelId(c.id) ===
-                                              normalizeChannelId(p().id),
-                                          ) ?? null;
-                                        const channelCards = () =>
-                                          filterPendingCardsForChannel(
-                                            grp().cards,
-                                            p().id,
-                                            formalChannelsForProject(),
-                                            { isPreview: isPrev() },
-                                          );
-                                        const untrackedCount = () =>
-                                          syncCh()?.untrackedAffectingCommits ?? 0;
-                                        const effectivePendingCount = () =>
-                                          channelCards().length > 0
-                                            ? channelCards().length
-                                            : (syncCh()?.behindCards ?? 0) > 0
-                                              ? syncCh()!.behindCards
-                                              : untrackedCount();
-                                        const hasPending = () =>
-                                          !isPrev() &&
-                                          (channelCards().length > 0 ||
-                                            syncCh()?.state === "behind" ||
-                                            (syncCh()?.state === "never_released" &&
-                                              (syncCh()?.behindCards ?? 0) > 0));
-                                        const isSynced = () =>
-                                          !hasPending() &&
-                                          (syncCh()?.state === "synced" ||
-                                            syncCh()?.state === "unaffected_behind");
-                                        const isRunDisabled = () =>
-                                          isChannelReleaseActionDisabled({
-                                            isPreview: isPrev(),
-                                            hasPending: hasPending(),
-                                            isSynced: isSynced(),
-                                            isBuilt: isBuilt(),
-                                            isPackaging: syncCh()?.state === "packaging",
-                                          });
-                                        const isInspected = () =>
-                                          inspectedChannelByProject()[grp().projectId] === p().id;
-                                        const isSkipping = () =>
-                                          Boolean(
-                                            skippingChannelKeys()[`${grp().projectId}:${p().id}`],
-                                          );
-                                        const humanDesc = () => {
-                                          const prof = p();
-                                          return resolveChannelHumanDescription(
-                                            {
-                                              id: prof.id,
-                                              description:
-                                                ("description" in prof ? prof.description : null) ??
-                                                syncCh()?.description ??
-                                                null,
-                                              kind: prof.kind ?? syncCh()?.kind ?? null,
-                                              mode: prof.mode,
-                                            },
-                                            store.locale(),
-                                          );
-                                        };
-                                        const versionLabel = () => {
-                                          const prof = p();
-                                          return formatVersionLabel(
-                                            syncCh()?.version ??
-                                              ("version" in prof ? prof.version : null),
-                                          );
-                                        };
-                                        return (
-                                          <View
-                                            testID={`briefing-v2-release-profile-row-${grp().projectId}-${p().id}`}
-                                            style={{
-                                              backgroundColor: isChecked()
-                                                ? props.palette().accentTint
-                                                : isInspected()
-                                                  ? props.palette().bgHover
-                                                  : "transparent",
-                                              paddingHorizontal: 10,
-                                              paddingVertical: 6,
-                                              gap: 4,
-                                            }}
-                                          >
-                                            <View
-                                              style={{
-                                                flexDirection: "row",
-                                                alignItems: "center",
-                                                gap: 5,
-                                              }}
-                                            >
-                                              <If when={canMultiSelect()}>
-                                                <View
-                                                  role="checkbox"
-                                                  testID={`briefing-v2-release-profile-check-${grp().projectId}-${p().id}`}
-                                                  accessibilityState={{
-                                                    checked: isChecked() && !isRunDisabled(),
-                                                    disabled: isRunDisabled(),
-                                                  }}
-                                                  onPress={() => {
-                                                    if (isRunDisabled()) return;
-                                                    togglePickerProfileSelection(pickerKey, p().id);
-                                                  }}
-                                                  hoverStyle={
-                                                    isRunDisabled()
-                                                      ? undefined
-                                                      : { backgroundColor: props.palette().bgActive }
-                                                  }
-                                                  style={{
-                                                    ...HOVER_TRANSITION,
-                                                    width: 22,
-                                                    height: 22,
-                                                    alignItems: "center",
-                                                    justifyContent: "center",
-                                                    borderRadius: props.palette().radius.sm,
-                                                    cursor: isRunDisabled() ? "default" : "pointer",
-                                                    flexShrink: 0,
-                                                  }}
-                                                >
-                                                  <SolarIcon
-                                                    name={
-                                                      isChecked() && !isRunDisabled()
-                                                        ? "check-square"
-                                                        : "square-outline"
-                                                    }
-                                                    size={13}
-                                                    color={
-                                                      isRunDisabled()
-                                                        ? props.palette().lineDefault
-                                                        : isChecked()
-                                                          ? props.palette().accentText
-                                                          : props.palette().textMuted
-                                                    }
-                                                  />
-                                                </View>
-                                              </If>
-                                              {/* Channel header info: click to inspect attributed human change list */}
-                                              <View
-                                                role="button"
-                                                testID={`briefing-v2-release-profile-inspect-${grp().projectId}-${p().id}`}
-                                                accessibilityState={{ expanded: isInspected() }}
-                                                onPress={() =>
-                                                  inspectedChannelByProject.update((cur) => ({
-                                                    ...cur,
-                                                    [grp().projectId]:
-                                                      cur[grp().projectId] === p().id ? null : p().id,
-                                                  }))
-                                                }
-                                                style={{
-                                                  flex: 1,
-                                                  minWidth: 0,
-                                                  gap: 1,
-                                                  cursor: "pointer",
-                                                }}
-                                              >
-                                                <View
-                                                  style={{
-                                                    flexDirection: "row",
-                                                    alignItems: "center",
-                                                    gap: 5,
-                                                    minWidth: 0,
-                                                  }}
-                                                >
-                                                  <If when={isSynced()}>
-                                                    <SolarIcon
-                                                      name="check-circle"
-                                                      size={10}
-                                                      color={props.palette().greenText}
-                                                    />
-                                                  </If>
-                                                  <If when={!isSynced()}>
-                                                    <View
-                                                      style={{
-                                                        width: 6,
-                                                        height: 6,
-                                                        borderRadius: props.palette().radius.pill,
-                                                        backgroundColor: hasPending()
-                                                          ? props.palette().amberText
-                                                          : props.palette().textFaint,
-                                                        flexShrink: 0,
-                                                      }}
-                                                    />
-                                                  </If>
-                                                  <Text
-                                                    testID={`briefing-v2-release-profile-name-${grp().projectId}-${p().id}`}
-                                                    style={{
-                                                      fontFamily: FONT_SANS,
-                                                      fontSize: fs(11),
-                                                      lineHeight: lh(16),
-                                                      fontWeight: isChecked() ? "600" : "400",
-                                                      color: props.palette().textPrimary,
-                                                      flexShrink: 1,
-                                                      minWidth: 0,
-                                                      numberOfLines: 1,
-                                                    }}
-                                                  >
-                                                    {p().name}
-                                                  </Text>
-                                                  <If when={isBuilt()}>
-                                                    <View
-                                                      testID={`briefing-v2-release-profile-built-${grp().projectId}-${p().id}`}
-                                                      style={{
-                                                        ...statusBadgeBoxStyle(props.palette(), "success", {
-                                                          compact: true,
-                                                        }),
-                                                        gap: 2,
-                                                      }}
-                                                    >
-                                                      <SolarIcon
-                                                        name="check"
-                                                        size={9}
-                                                        color={props.palette().greenText}
-                                                      />
-                                                      <Text
-                                                        style={statusBadgeTextStyle(
-                                                          props.palette(),
-                                                          "success",
-                                                          { compact: true },
-                                                        )}
-                                                      >
-                                                        {t(store.locale(), "briefingV2.channelBuilt")}
-                                                      </Text>
-                                                    </View>
-                                                  </If>
-                                                  <If when={isPrev()}>
-                                                    <View
-                                                      style={statusBadgeBoxStyle(props.palette(), "warn", {
-                                                        compact: true,
-                                                      })}
-                                                    >
-                                                      <Text
-                                                        style={statusBadgeTextStyle(
-                                                          props.palette(),
-                                                          "warn",
-                                                          { compact: true },
-                                                        )}
-                                                      >
-                                                        {t(store.locale(), "briefingV2.channelPreview")}
-                                                      </Text>
-                                                    </View>
-                                                  </If>
-                                                </View>
-                                                <View
-                                                  style={{
-                                                    flexDirection: "row",
-                                                    alignItems: "center",
-                                                    gap: 5,
-                                                    paddingLeft: 11,
-                                                    minWidth: 0,
-                                                  }}
-                                                >
-                                                  <Text
-                                                    testID={`briefing-v2-release-profile-desc-${grp().projectId}-${p().id}`}
-                                                    style={{
-                                                      fontFamily: FONT_SANS,
-                                                      fontSize: fs(10),
-                                                      lineHeight: lh(14),
-                                                      color: props.palette().textMuted,
-                                                      flexShrink: 1,
-                                                      minWidth: 0,
-                                                      numberOfLines: 1,
-                                                    }}
-                                                  >
-                                                    {humanDesc()}
-                                                  </Text>
-                                                  <If when={Boolean(versionLabel())}>
-                                                    <Text
-                                                      style={{
-                                                        fontFamily: FONT_MONO,
-                                                        fontSize: fs(9.5),
-                                                        color: props.palette().textFaint,
-                                                        flexShrink: 0,
-                                                      }}
-                                                    >
-                                                      {versionLabel()}
-                                                    </Text>
-                                                  </If>
-                                                  <If when={hasPending() && effectivePendingCount() > 0}>
-                                                    <Text
-                                                      testID={`briefing-v2-release-profile-pending-${grp().projectId}-${p().id}`}
-                                                      style={{
-                                                        fontFamily: FONT_SANS,
-                                                        fontSize: fs(9.5),
-                                                        fontWeight: "600",
-                                                        color: props.palette().amberText,
-                                                        flexShrink: 0,
-                                                      }}
-                                                    >
-                                                      {t(store.locale(), "briefingV2.channelPendingCount", {
-                                                        count: effectivePendingCount(),
-                                                      })}
-                                                    </Text>
-                                                  </If>
-                                                  <If when={isSynced()}>
-                                                    <Text
-                                                      testID={`briefing-v2-release-profile-synced-${grp().projectId}-${p().id}`}
-                                                      style={{
-                                                        fontFamily: FONT_SANS,
-                                                        fontSize: fs(9.5),
-                                                        color: props.palette().greenText,
-                                                        flexShrink: 0,
-                                                      }}
-                                                    >
-                                                      {t(store.locale(), "briefingV2.syncAllSynced")}
-                                                    </Text>
-                                                  </If>
-                                                </View>
-                                              </View>
-
-                                              {/* Right per-channel actions: View Diff + Skip + Single-channel Release */}
-                                              <View
-                                                style={{
-                                                  flexDirection: "row",
-                                                  alignItems: "center",
-                                                  gap: 4,
-                                                  flexShrink: 0,
-                                                }}
-                                              >
-                                                <If when={hasPending()}>
-                                                  <View
-                                                    role="button"
-                                                    testID={`briefing-v2-release-profile-diff-${grp().projectId}-${p().id}`}
-                                                    accessibilityState={{ expanded: isInspected() }}
-                                                    onPress={() =>
-                                                      inspectedChannelByProject.update((cur) => ({
-                                                        ...cur,
-                                                        [grp().projectId]:
-                                                          cur[grp().projectId] === p().id
-                                                            ? null
-                                                            : p().id,
-                                                      }))
-                                                    }
-                                                    hoverStyle={{
-                                                      backgroundColor: props.palette().bgActive,
-                                                    }}
-                                                    style={{
-                                                      ...HOVER_TRANSITION,
-                                                      flexDirection: "row",
-                                                      alignItems: "center",
-                                                      gap: 2,
-                                                      paddingHorizontal: 6,
-                                                      paddingVertical: 2,
-                                                      borderRadius: props.palette().radius.pill,
-                                                      borderWidth: 1,
-                                                      borderColor: isInspected()
-                                                        ? props.palette().accentText
-                                                        : props.palette().lineSubtle,
-                                                      backgroundColor: isInspected()
-                                                        ? props.palette().accentTint
-                                                        : "transparent",
-                                                      cursor: "pointer",
-                                                    }}
-                                                  >
-                                                    <Text
-                                                      style={{
-                                                        fontFamily: FONT_SANS,
-                                                        fontSize: fs(10),
-                                                        color: isInspected()
-                                                          ? props.palette().accentText
-                                                          : props.palette().textSecondary,
-                                                        numberOfLines: 1,
-                                                      }}
-                                                    >
-                                                      {isInspected()
-                                                        ? t(store.locale(), "briefingV2.hideDiffChanges")
-                                                        : t(store.locale(), "briefingV2.viewDiffChanges")}
-                                                    </Text>
-                                                    <SolarIcon
-                                                      name={isInspected() ? "chevron-up" : "chevron-down"}
-                                                      size={9}
-                                                      color={
-                                                        isInspected()
-                                                          ? props.palette().accentText
-                                                          : props.palette().textMuted
-                                                      }
-                                                    />
-                                                  </View>
-                                                </If>
-                                                <If when={hasPending()}>
-                                                  <View
-                                                    role="button"
-                                                    testID={`briefing-v2-release-profile-skip-${grp().projectId}-${p().id}`}
-                                                    accessibilityState={{ disabled: isSkipping() }}
-                                                    onPress={() =>
-                                                      void handleSkipChannel(grp().projectId, p().id)
-                                                    }
-                                                    hoverStyle={{
-                                                      backgroundColor: props.palette().bgActive,
-                                                    }}
-                                                    style={{
-                                                      ...HOVER_TRANSITION,
-                                                      paddingHorizontal: 7,
-                                                      paddingVertical: 2,
-                                                      borderRadius: props.palette().radius.pill,
-                                                      borderWidth: 1,
-                                                      borderColor: props.palette().lineSubtle,
-                                                      cursor: isSkipping() ? "default" : "pointer",
-                                                    }}
-                                                  >
-                                                    <Text
-                                                      style={{
-                                                        fontFamily: FONT_SANS,
-                                                        fontSize: fs(10),
-                                                        color: isSkipping()
-                                                          ? props.palette().textFaint
-                                                          : props.palette().textMuted,
-                                                        numberOfLines: 1,
-                                                      }}
-                                                    >
-                                                      {isSkipping()
-                                                        ? t(store.locale(), "briefingV2.skippingChannel")
-                                                        : t(store.locale(), "briefingV2.skipChannel")}
-                                                    </Text>
-                                                  </View>
-                                                </If>
-                                                <View
-                                                  role="button"
-                                                  testID={`briefing-v2-release-profile-opt-${grp().projectId}-${p().id}`}
-                                                  accessibilityState={{ disabled: isRunDisabled() }}
-                                                  onPress={() => {
-                                                    if (isRunDisabled()) return;
-                                                    if (p().mode === "record") {
-                                                      releasePickerProjectId.set(null);
-                                                      openRecordPopover(grp().projectId, p().id);
-                                                      return;
-                                                    }
-                                                    void handleConfirmRelease(
-                                                      grp().projectId,
-                                                      undefined,
-                                                      p().id,
-                                                    );
-                                                  }}
-                                                  hoverStyle={
-                                                    isRunDisabled()
-                                                      ? undefined
-                                                      : {
-                                                          backgroundColor: hasPending()
-                                                            ? props.palette().structuralActionHoverBg
-                                                            : props.palette().bgActive,
-                                                        }
-                                                  }
-                                                  style={
-                                                    isRunDisabled()
-                                                      ? {
-                                                          paddingHorizontal: 8,
-                                                          paddingVertical: 2,
-                                                          borderRadius: props.palette().radius.pill,
-                                                          backgroundColor: props.palette().bgHover,
-                                                          borderWidth: 1,
-                                                          borderColor: props.palette().lineSubtle,
-                                                          cursor: "default",
-                                                        }
-                                                      : hasPending()
-                                                        ? structuralActionButtonStyle(props.palette(), {
-                                                            compact: true,
-                                                            paddingHorizontal: 8,
-                                                            paddingVertical: 2,
-                                                          })
-                                                        : {
-                                                            ...HOVER_TRANSITION,
-                                                            paddingHorizontal: 8,
-                                                            paddingVertical: 2,
-                                                            borderRadius: props.palette().radius.pill,
-                                                            backgroundColor:
-                                                              props.palette().bgFloatingPane,
-                                                            borderWidth: 1,
-                                                            borderColor: props.palette().lineDefault,
-                                                            cursor: "pointer",
-                                                          }
-                                                  }
-                                                >
-                                                  <Text
-                                                    style={{
-                                                      fontFamily: FONT_SANS,
-                                                      fontSize: fs(10),
-                                                      fontWeight: isRunDisabled() ? "500" : "600",
-                                                      color: isRunDisabled()
-                                                        ? props.palette().textFaint
-                                                        : hasPending()
-                                                          ? props.palette().structuralActionFg
-                                                          : props.palette().textPrimary,
-                                                      numberOfLines: 1,
-                                                    }}
-                                                  >
-                                                    {isRunDisabled()
-                                                      ? isSynced()
-                                                        ? t(store.locale(), "briefingV2.syncAllSynced")
-                                                        : t(store.locale(), "briefingV2.channelBuilt")
-                                                      : p().mode === "record"
-                                                        ? t(store.locale(), "briefingV2.recordShort")
-                                                        : t(store.locale(), "briefingV2.releaseThisChannel")}
-                                                  </Text>
-                                                </View>
-                                              </View>
-                                            </View>
-
-                                            {/* Per-channel isolated pending C-xxx list (on-demand via 「看差异」) */}
-                                            <If when={isInspected()}>
-                                              <View
-                                                testID={`briefing-v2-release-channel-changes-${grp().projectId}-${p().id}`}
-                                                style={{
-                                                  marginLeft: canMultiSelect() ? 31 : 11,
-                                                  paddingLeft: 8,
-                                                  paddingVertical: 2,
-                                                  borderLeftWidth: 2,
-                                                  borderLeftColor: hasPending()
-                                                    ? props.palette().amberText
-                                                    : props.palette().lineSubtle,
-                                                  gap: 3,
-                                                }}
-                                              >
-                                                <If when={channelCards().length > 0}>
-                                                  <Each of={channelCards().slice(0, 6)} key={(c) => c.id}>
-                                                    {(cardAcc) => (
-                                                      <View
-                                                        testID={`briefing-v2-release-ch-card-${grp().projectId}-${p().id}-${cardAcc().id}`}
-                                                        style={{
-                                                          flexDirection: "row",
-                                                          alignItems: "center",
-                                                          gap: 5,
-                                                          minWidth: 0,
-                                                        }}
-                                                      >
-                                                        <Text
-                                                          style={{
-                                                            fontFamily: FONT_MONO,
-                                                            fontSize: fs(10),
-                                                            fontWeight: "700",
-                                                            color: props.palette().accentText,
-                                                            flexShrink: 0,
-                                                            fontVariant: ["tabular-nums"],
-                                                          }}
-                                                        >
-                                                          {cardAcc().code}
-                                                        </Text>
-                                                        <Text
-                                                          style={{
-                                                            fontFamily: FONT_SANS,
-                                                            fontSize: fs(10.5),
-                                                            lineHeight: lh(15),
-                                                            color: props.palette().textSecondary,
-                                                            flex: 1,
-                                                            minWidth: 0,
-                                                            numberOfLines: 1,
-                                                          }}
-                                                        >
-                                                          {cardAcc().title}
-                                                        </Text>
-                                                      </View>
-                                                    )}
-                                                  </Each>
-                                                  <If when={channelCards().length > 6}>
-                                                    <Text
-                                                      style={{
-                                                        fontFamily: FONT_SANS,
-                                                        fontSize: fs(10),
-                                                        color: props.palette().textFaint,
-                                                      }}
-                                                    >
-                                                      {t(store.locale(), "briefingV2.channelMoreChanges", {
-                                                        count: channelCards().length - 6,
-                                                      })}
-                                                    </Text>
-                                                  </If>
-                                                </If>
-                                                <If when={untrackedCount() > 0}>
-                                                  <Text
-                                                    style={{
-                                                      fontFamily: FONT_SANS,
-                                                      fontSize: fs(10),
-                                                      color: props.palette().textMuted,
-                                                    }}
-                                                  >
-                                                    {t(store.locale(), "briefingV2.channelUntrackedNote", {
-                                                      count: untrackedCount(),
-                                                    })}
-                                                  </Text>
-                                                </If>
-                                                <If
-                                                  when={
-                                                    channelCards().length === 0 &&
-                                                    untrackedCount() === 0
-                                                  }
-                                                >
-                                                  <Text
-                                                    testID={`briefing-v2-release-ch-empty-${grp().projectId}-${p().id}`}
-                                                    style={{
-                                                      fontFamily: FONT_SANS,
-                                                      fontSize: fs(10),
-                                                      color: props.palette().textFaint,
-                                                    }}
-                                                  >
-                                                    {t(store.locale(), "briefingV2.channelNoChanges")}
-                                                  </Text>
-                                                </If>
-                                              </View>
-                                            </If>
-                                          </View>
-                                        );
-                                      }}
-                                    </Each>
-
-                                    {/* Compact Footer: batch actions when checked, else hint + Record External Release (flush bottom edge) */}
-                                    <View
-                                      style={{
-                                        borderTopWidth: 1,
-                                        borderTopColor: props.palette().lineSubtle,
-                                        paddingVertical: 6,
-                                        paddingHorizontal: 10,
-                                        borderBottomLeftRadius: Math.max(0, props.palette().radius.md - 1),
-                                        borderBottomRightRadius: Math.max(0, props.palette().radius.md - 1),
-                                        flexDirection: "row",
-                                        alignItems: "center",
-                                        justifyContent: "space-between",
-                                        gap: SPACE[2],
-                                      }}
-                                    >
-                                      <If
-                                        when={selectedIds().length > 0}
-                                        else={
-                                          <>
-                                            <Text
-                                              style={{
-                                                fontFamily: FONT_SANS,
-                                                fontSize: fs(10),
-                                                color: props.palette().textFaint,
-                                                flexShrink: 1,
-                                                numberOfLines: 1,
-                                              }}
-                                            >
-                                              {canMultiSelect()
-                                                ? t(store.locale(), "briefingV2.batchReleaseHintCompact")
-                                                : ""}
-                                            </Text>
-                                            <View
-                                              role="button"
-                                              testID={`briefing-v2-release-picker-record-${grp().projectId}`}
-                                              onPress={() => {
-                                                clearPickerSelection(pickerKey);
-                                                openRecordPopover(grp().projectId);
-                                              }}
-                                              hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                                              style={{
-                                                ...HOVER_TRANSITION,
-                                                flexDirection: "row",
-                                                alignItems: "center",
-                                                gap: 4,
-                                                paddingHorizontal: 6,
-                                                paddingVertical: 3,
-                                                borderRadius: props.palette().radius.sm,
-                                                cursor: "pointer",
-                                                flexShrink: 0,
-                                              }}
-                                            >
-                                              <SolarIcon
-                                                name="archive"
-                                                size={11}
-                                                color={props.palette().textSecondary}
-                                              />
-                                              <Text
-                                                style={{
-                                                  fontFamily: FONT_SANS,
-                                                  fontSize: fs(10.5),
-                                                  fontWeight: "500",
-                                                  color: props.palette().textSecondary,
-                                                }}
-                                              >
-                                                {t(store.locale(), "briefingV2.recordExternalRelease")}
-                                              </Text>
-                                            </View>
-                                          </>
-                                        }
-                                      >
-                                        <View
-                                          role="button"
-                                          testID={`briefing-v2-release-profile-clear-${grp().projectId}`}
-                                          onPress={() => clearPickerSelection(pickerKey)}
-                                          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                                          style={{
-                                            ...HOVER_TRANSITION,
-                                            paddingHorizontal: 6,
-                                            paddingVertical: 3,
-                                            borderRadius: props.palette().radius.sm,
-                                            cursor: "pointer",
-                                          }}
-                                        >
-                                          <Text
-                                            style={{
-                                              fontFamily: FONT_SANS,
-                                              fontSize: fs(10.5),
-                                              color: props.palette().textMuted,
-                                            }}
-                                          >
-                                            {t(store.locale(), "briefingV2.clearSelection")}
-                                          </Text>
-                                        </View>
-                                        <View
-                                          role="button"
-                                          testID={`briefing-v2-release-profile-batch-confirm-${grp().projectId}`}
-                                          onPress={() => {
-                                            const orderedIds = grp()
-                                              .effectiveProfiles.filter((prof) => {
-                                                if (!selectedIds().includes(prof.id)) return false;
-                                                const isPrev = isPreviewReleaseProfile(prof);
-                                                const syncCh =
-                                                  grp().releaseSync?.channels.find(
-                                                    (c) =>
-                                                      normalizeChannelId(c.id) ===
-                                                      normalizeChannelId(prof.id),
-                                                  ) ?? null;
-                                                const chCards = filterPendingCardsForChannel(
-                                                  grp().cards,
-                                                  prof.id,
-                                                  formalChannelsForProject(),
-                                                  { isPreview: isPrev },
-                                                );
-                                                const hasPend =
-                                                  !isPrev &&
-                                                  (chCards.length > 0 ||
-                                                    syncCh?.state === "behind" ||
-                                                    (syncCh?.state === "never_released" &&
-                                                      (syncCh?.behindCards ?? 0) > 0));
-                                                const isSync =
-                                                  !hasPend &&
-                                                  (syncCh?.state === "synced" ||
-                                                    syncCh?.state === "unaffected_behind");
-                                                return !isChannelReleaseActionDisabled({
-                                                  isPreview: isPrev,
-                                                  hasPending: hasPend,
-                                                  isSynced: isSync,
-                                                  isBuilt: builtProfileIds().has(
-                                                    prof.id.toLowerCase(),
-                                                  ),
-                                                  isPackaging: syncCh?.state === "packaging",
-                                                });
-                                              })
-                                              .map((p) => p.id);
-                                            if (orderedIds.length === 0) return;
-                                            void handleConfirmRelease(
-                                              grp().projectId,
-                                              undefined,
-                                              undefined,
-                                              orderedIds,
-                                            );
-                                          }}
-                                          hoverStyle={{
-                                            backgroundColor: props.palette().structuralActionHoverBg,
-                                          }}
-                                          style={structuralActionButtonStyle(props.palette(), {
-                                            compact: true,
-                                            paddingHorizontal: 10,
-                                            paddingVertical: 4,
-                                          })}
-                                        >
-                                          <Text
-                                            style={{
-                                              fontFamily: FONT_SANS,
-                                              fontSize: fs(10.5),
-                                              fontWeight: "700",
-                                              color: props.palette().structuralActionFg,
-                                            }}
-                                          >
-                                            {selectedIds().length === 1
-                                              ? t(store.locale(), "briefingV2.releaseSelectedOne")
-                                              : t(store.locale(), "briefingV2.batchReleaseConfirm", {
-                                                  count: selectedIds().length,
-                                                })}
-                                          </Text>
-                                        </View>
-                                      </If>
-                                    </View>
-                                  </View>
-                                );
-                              }}
-                            </Overlay>
-                          </If>
-                        </View>
                       </View>
-
-                      {/* Row 2: Version chips (`v1.6.0 → v1.6.1`) + pending card/channel count (never collides with Row 1) */}
-                      <If
-                        when={
-                          Boolean(verOverview().currentVersion) ||
-                          Boolean(verOverview().nextVersion) ||
-                          Boolean(pendingSummaryText())
-                        }
-                      >
-                        <View
-                          testID={`briefing-v2-pending-meta-row-${grp().projectId}`}
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            flexWrap: "wrap",
-                            gap: 6,
-                            paddingLeft: PROJECT_NAME_ALIGN_X,
-                          }}
-                        >
-                          {renderVersionChips(() => grp().projectId, verOverview)}
-                          <If when={Boolean(pendingSummaryText())}>
-                            <Text
-                              testID={`briefing-v2-pending-summary-${grp().projectId}`}
-                              style={{
-                                fontFamily: FONT_SANS,
-                                fontSize: fs(10.5),
-                                color: props.palette().amberText,
-                                numberOfLines: 1,
-                                flexShrink: 1,
-                              }}
-                            >
-                              {pendingSummaryText()}
-                            </Text>
-                          </If>
-                        </View>
-                      </If>
-
-                      {/* Per-channel watermark badges (click any badge to push straight into project timeline) */}
-                      {renderChannelWatermarkStrip(
-                        () => grp().projectId,
-                        () => verOverview().channelWatermarks,
-                      )}
-
-                      {/* Optional lightweight foldable pending cards list (collapsed by default) */}
-                      <If when={grp().cards.length > 0}>
-                        <MeasuredReveal
-                          open={pendingExpanded}
-                          horizontalBleed={BRIEFING_HOVER_OUTSET_X}
-                          testID={`briefing-v2-pending-proj-body-${grp().projectId}`}
-                        >
-                          <View style={{ gap: 2, paddingLeft: PROJECT_NAME_ALIGN_X, paddingTop: 4 }}>
-                            <Each of={grp().cards} key={(c) => c.id}>
-                              {(cardAcc) =>
-                                renderRoundCard(cardAcc, {
-                                  pendingRelease: true,
-                                  cardTestID: `briefing-v2-pending-card-${cardAcc().id}`,
-                                })
-                              }
-                            </Each>
-                          </View>
-                        </MeasuredReveal>
-                      </If>
                     </View>
                   );
                 }}
@@ -5090,40 +3600,28 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                   style={{ flex: 1, height: 1, backgroundColor: props.palette().lineSubtle }}
                 />
               </View>
-              <MeasuredReveal
+              <LazyCollapsible
                 open={syncedDrawerOpen}
                 horizontalBleed={BRIEFING_HOVER_OUTSET_X}
                 testID="briefing-v2-synced-drawer-body"
-              >
-                <View style={{ gap: 3, paddingLeft: 0, paddingTop: 2 }}>
-                  <Each of={syncedReleaseProjects()} key={(s) => s.projectId}>
-                    {(syncProjAcc) => {
-                      const sp = () => syncProjAcc();
-                      const summaryText = () => {
-                        const chs = sp().releaseSync.channels;
-                        const ver = formatVersionLabel(chs[0]?.version);
-                        if (chs.length === 1) {
-                          const c = chs[0]!;
-                          return [ver, formatSyncedSingleChannelLabel(store.locale(), c)]
-                            .filter(Boolean)
-                            .join(" · ");
-                        }
-                        return t(store.locale(), "briefingV2.syncMultiAllSynced", {
-                          count: chs.length,
-                        });
-                      };
-                      const verOverview = () => projectVersionOverviewFor(sp().projectId);
-                      return (
-                        <View testID={`briefing-v2-synced-proj-${sp().projectId}`} style={{ gap: 2 }}>
+                content={() => (
+                  <View style={{ gap: 2, paddingTop: 2 }}>
+                    <Each of={syncedReleaseProjects()} key={(s) => s.projectId}>
+                      {(syncProjAcc) => {
+                        const sp = () => syncProjAcc();
+                        const syncedSummary = () =>
+                          formatOuterSyncedReleaseSummary(store.locale(), sp().releaseSync);
+                        return (
                           <View
+                            testID={`briefing-v2-synced-proj-${sp().projectId}`}
                             hoverStyle={{ backgroundColor: props.palette().bgHover }}
                             style={{
                               ...HOVER_TRANSITION,
                               flexDirection: "row",
                               alignItems: "center",
                               justifyContent: "space-between",
-                              gap: 6,
-                              minHeight: 26,
+                              gap: 8,
+                              height: 32,
                               marginHorizontal: -BRIEFING_HOVER_OUTSET_X,
                               paddingHorizontal: BRIEFING_HOVER_OUTSET_X,
                               borderRadius: props.palette().radius.sm,
@@ -5132,73 +3630,80 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                             <View
                               role="button"
                               testID={`briefing-v2-synced-proj-open-${sp().projectId}`}
-                              onPress={() => store.openReleaseTimelineView(sp().projectId)}
+                              onPress={() => store.openReleaseMatrixView(sp().projectId)}
                               style={{
                                 flexDirection: "row",
                                 alignItems: "center",
-                                gap: BRIEFING_ICON_GAP,
+                                gap: 6,
                                 flex: 1,
                                 minWidth: 0,
-                                paddingVertical: 3,
+                                height: 32,
                                 cursor: "pointer",
                               }}
                             >
-                              {renderProjectBadge(() => sp().project, () => sp().projectId)}
-                              {renderVersionChips(() => sp().projectId, verOverview)}
+                              {renderProjectBadge(() => sp().project, () => sp().projectId, {
+                                inline: true,
+                                muted: true,
+                              })}
                               <Text
                                 style={{
-                                  fontFamily: FONT_SANS,
+                                  fontFamily: FONT_MONO,
                                   fontSize: fs(10.5),
                                   color: sp().syncOverview.allSynced
                                     ? props.palette().greenText
                                     : props.palette().textFaint,
                                   numberOfLines: 1,
-                                  flexShrink: 1,
+                                  flexShrink: 0,
                                 }}
                               >
-                                {summaryText()}
+                                {syncedSummary()}
                               </Text>
                             </View>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                              {renderInlineSniffAction(() => sp().projectId, () => sp().releaseSync)}
-                              <View
-                                ref={(el) => {
-                                  if (el) recordTriggerRefs.set(sp().projectId, el);
-                                  else recordTriggerRefs.delete(sp().projectId);
-                                }}
-                                role="button"
-                                testID={`briefing-v2-synced-record-btn-${sp().projectId}`}
-                                onPress={() => openRecordPopover(sp().projectId)}
-                                hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                                style={{
-                                  ...HOVER_TRANSITION,
-                                  paddingHorizontal: 5,
-                                  paddingVertical: 2,
-                                  borderRadius: props.palette().radius.sm,
-                                  cursor: "pointer",
-                                }}
-                              >
-                                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10), color: props.palette().textMuted }}>
-                                  {t(store.locale(), "briefingV2.recordShort")}
-                                </Text>
-                              </View>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
                               {renderTimelineEntryButton(
                                 () => sp().projectId,
                                 () => sp().project.name,
                               )}
-                              {renderRecordOverlay(() => sp().projectId, () => sp().releaseSync)}
+                              <View
+                                role="button"
+                                testID={`briefing-v2-synced-release-btn-${sp().projectId}`}
+                                onPress={() => store.openReleaseMatrixView(sp().projectId)}
+                                hoverStyle={{ backgroundColor: props.palette().bgActive }}
+                                style={{
+                                  ...HOVER_TRANSITION,
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  height: 22,
+                                  paddingHorizontal: 8,
+                                  borderRadius: props.palette().radius.sm,
+                                  borderWidth: 1,
+                                  borderColor: props.palette().lineSubtle,
+                                  backgroundColor: props.palette().bgSurface,
+                                  cursor: "pointer",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontFamily: FONT_SANS,
+                                    fontSize: fs(10.5),
+                                    fontWeight: "600",
+                                    color: props.palette().textPrimary,
+                                    numberOfLines: 1,
+                                  }}
+                                >
+                                  {t(store.locale(), "briefingV2.goRelease")}
+                                </Text>
+                              </View>
                             </View>
                           </View>
-                          {renderChannelWatermarkStrip(
-                            () => sp().projectId,
-                            () => verOverview().channelWatermarks,
-                          )}
-                        </View>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </MeasuredReveal>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                )}
+              />
             </View>
           </If>
 

@@ -4,12 +4,13 @@ import type { LiveToolStep } from "../client/types";
 import {
   computeToolTickerOffsets,
   resolveNextToolTickerIndex,
+  resolvePreferredToolTickerIndex,
   TOOL_TICKER_DURATION_MS,
   TOOL_TICKER_HEIGHT,
   TOOL_TICKER_INTERVAL_MS,
 } from "./ChatView";
 
-test("Streaming Tool Ticker — pure offset math and index resolution", () => {
+test("Streaming Tool Ticker — pure offset math and preferred running/latest index resolution", () => {
   // 1. Offset lockstep math (0 -> mid -> 1)
   expect(computeToolTickerOffsets(0, TOOL_TICKER_HEIGHT)).toEqual({
     outgoingY: 0,
@@ -24,10 +25,25 @@ test("Streaming Tool Ticker — pure offset math and index resolution", () => {
     incomingY: 0,
   });
 
-  // 2. Index resolution: empty, single static, new tool arrival, clamp
-  const t1: LiveToolStep = { id: "t1", toolName: "read_file", status: "ok", ts: 1 };
+  // 2. Index resolution: empty, single static, running priority, latest fallback, parallel completion
+  const t1: LiveToolStep = { id: "t1", toolName: "anna_read_context", status: "ok", ts: 1 };
   const t2: LiveToolStep = { id: "t2", toolName: "edit_file", status: "running", ts: 2 };
   const t3: LiveToolStep = { id: "t3", toolName: "run_command", status: "running", ts: 3 };
+  const t3Ok: LiveToolStep = { id: "t3", toolName: "run_command", status: "ok", ts: 3 };
+  const t2Ok: LiveToolStep = { id: "t2", toolName: "edit_file", status: "ok", ts: 2 };
+  const t4Ok: LiveToolStep = { id: "t4", toolName: "read_file", status: "ok", ts: 4 };
+  const t5Run: LiveToolStep = { id: "t5", toolName: "invoke_subagent", status: "running", ts: 5 };
+
+  expect(resolvePreferredToolTickerIndex([])).toBe(0);
+  expect(resolvePreferredToolTickerIndex([t1])).toBe(0);
+  // 4 completed + 5th running -> prefers 5th (index 4 -> 5/5)
+  expect(resolvePreferredToolTickerIndex([t1, t2Ok, t3Ok, t4Ok, t5Run])).toBe(4);
+  // Earlier tool still running after tail finished -> prioritizes running tool (index 1 -> 2/3)
+  expect(resolvePreferredToolTickerIndex([t1, t2, t3Ok])).toBe(1);
+  // Multiple running tools -> picks latest running (index 2 -> 3/3)
+  expect(resolvePreferredToolTickerIndex([t1, t2, t3])).toBe(2);
+  // Zero running tools -> falls back to latest tool at tail (index 2 -> 3/3)
+  expect(resolvePreferredToolTickerIndex([t1, t2Ok, t3Ok])).toBe(2);
 
   expect(
     resolveNextToolTickerIndex({ tools: [], currentIdx: 0, prevCount: 0, prevTailId: "" }),
@@ -37,33 +53,53 @@ test("Streaming Tool Ticker — pure offset math and index resolution", () => {
     resolveNextToolTickerIndex({ tools: [t1], currentIdx: 0, prevCount: 0, prevTailId: "" }),
   ).toEqual({ nextIdx: 0, shouldSlideToLatest: false, tailId: "t1" });
 
-  // Second tool arrives -> immediately slides to latest index (1)
+  // Second tool arrives -> immediately slides to latest running index (1)
   expect(
     resolveNextToolTickerIndex({ tools: [t1, t2], currentIdx: 0, prevCount: 1, prevTailId: "t1" }),
   ).toEqual({ nextIdx: 1, shouldSlideToLatest: true, tailId: "t2" });
 
-  // Same tools (e.g. in-place status change) -> preserves current index without sliding
+  // Stale index 0 while t2 is running -> promotes & slides to running index (1)
   expect(
     resolveNextToolTickerIndex({ tools: [t1, t2], currentIdx: 0, prevCount: 2, prevTailId: "t2" }),
-  ).toEqual({ nextIdx: 0, shouldSlideToLatest: false, tailId: "t2" });
+  ).toEqual({ nextIdx: 1, shouldSlideToLatest: true, tailId: "t2" });
 
-  // Third tool arrives while showing index 0 -> slides to latest index (2)
+  // Already showing running tool (index 1) -> stays put without redundant slide
+  expect(
+    resolveNextToolTickerIndex({ tools: [t1, t2], currentIdx: 1, prevCount: 2, prevTailId: "t2" }),
+  ).toEqual({ nextIdx: 1, shouldSlideToLatest: false, tailId: "t2" });
+
+  // Third tool arrives while showing index 1 -> slides to latest running index (2)
   expect(
     resolveNextToolTickerIndex({
       tools: [t1, t2, t3],
-      currentIdx: 0,
+      currentIdx: 1,
       prevCount: 2,
       prevTailId: "t2",
     }),
   ).toEqual({ nextIdx: 2, shouldSlideToLatest: true, tailId: "t3" });
 
-  // Out-of-bounds index clamps safely
+  // Tool 3 finishes while Tool 2 is still running -> slides back to still-running Tool 2 (index 1)
   expect(
-    resolveNextToolTickerIndex({ tools: [t1, t2], currentIdx: 5, prevCount: 2, prevTailId: "t2" }),
-  ).toEqual({ nextIdx: 1, shouldSlideToLatest: false, tailId: "t2" });
+    resolveNextToolTickerIndex({
+      tools: [t1, t2, t3Ok],
+      currentIdx: 2,
+      prevCount: 3,
+      prevTailId: "t3",
+    }),
+  ).toEqual({ nextIdx: 1, shouldSlideToLatest: true, tailId: "t3" });
+
+  // Tool 2 also finishes -> no running tool left -> slides to latest item at list tail (index 2)
+  expect(
+    resolveNextToolTickerIndex({
+      tools: [t1, t2Ok, t3Ok],
+      currentIdx: 1,
+      prevCount: 3,
+      prevTailId: "t3",
+    }),
+  ).toEqual({ nextIdx: 2, shouldSlideToLatest: true, tailId: "t3" });
 });
 
-test("Streaming Tool Ticker — single-row layout, static single tool, multi-tool vertical carousel, and timer cleanup", async () => {
+test("Streaming Tool Ticker — single-row layout, running/latest priority (never regresses to 1/N), click-to-expand details, and cleanup", async () => {
   const app = await open("../../App.demo.tsx", {
     width: 1440,
     height: 900,
@@ -199,18 +235,14 @@ test("Streaming Tool Ticker — single-row layout, static single tool, multi-too
   // app.host.send drains the 240ms glide -> outgoing settles cleanly
   expect(app.layout("id:chat-streaming-tool-ticker-outgoing")).toBeNull();
 
-  // 3. Interval fires -> cycles vertically back to tk-1 (1/2); mid-glide both outgoing & incoming are mounted
-  await app.wait(TOOL_TICKER_INTERVAL_MS - TOOL_TICKER_DURATION_MS + 40);
-  expect(app.layout("id:chat-streaming-tool-tk-1")).not.toBeNull();
-  expect(app.layout("id:chat-streaming-tool-ticker-outgoing")).not.toBeNull();
-  expect(app.texts().join("\n")).toContain("1/2");
-
-  // Finish the 240ms glide -> outgoing unmounts cleanly
-  await app.wait(TOOL_TICKER_DURATION_MS + 60);
+  // 3. Advancing clock past multiple intervals MUST stay pinned on running tk-2 (2/2), NEVER drifting back to completed tk-1 (1/2)
+  await app.wait(TOOL_TICKER_INTERVAL_MS * 2);
+  expect(app.layout("id:chat-streaming-tool-tk-2")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tool-tk-1")).toBeNull();
   expect(app.layout("id:chat-streaming-tool-ticker-outgoing")).toBeNull();
-  expect(app.layout("id:chat-streaming-tool-tk-1")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("2/2");
 
-  // 4. Third tool arrives while showing tk-1 -> prioritizes sliding straight to tk-3 (3/3)
+  // 4. Third tool arrives -> slides straight to tk-3 (3/3)
   await app.host.send("anna.event", {
     seqId: 99505,
     transient: true,
@@ -231,6 +263,63 @@ test("Streaming Tool Ticker — single-row layout, static single tool, multi-too
   });
   expect(app.layout("id:chat-streaming-tool-tk-3")).not.toBeNull();
   expect(app.texts().join("\n")).toContain("3/3");
+
+  // 4b. Tool 3 finishes while Tool 2 is still running -> immediately promotes still-running tk-2 (2/3)
+  await app.host.send("anna.event", {
+    seqId: 995051,
+    transient: true,
+    ts: turnStart + 450,
+    type: "chat.trace",
+    payload: {
+      scope: { kind: "anna", id: "anna", name: "ANNA", projectId: null },
+      item: {
+        id: "tk-3",
+        turnId: "turn-ticker-1",
+        ts: turnStart + 400,
+        kind: "tool",
+        toolName: "run_command",
+        title: "run_command",
+        status: "ok",
+        durationMs: 50,
+      },
+    },
+  });
+  expect(app.layout("id:chat-streaming-tool-tk-2")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("2/3");
+
+  // 4c. Tool 2 finishes -> zero running tools -> shows latest tool at list tail tk-3 (3/3)
+  await app.host.send("anna.event", {
+    seqId: 995052,
+    transient: true,
+    ts: turnStart + 500,
+    type: "chat.trace",
+    payload: {
+      scope: { kind: "anna", id: "anna", name: "ANNA", projectId: null },
+      item: {
+        id: "tk-2",
+        turnId: "turn-ticker-1",
+        ts: turnStart + 300,
+        kind: "tool",
+        toolName: "edit_file",
+        title: "edit_file",
+        status: "ok",
+        durationMs: 200,
+      },
+    },
+  });
+  expect(app.layout("id:chat-streaming-tool-tk-3")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("3/3");
+
+  // 4d. Clicking the ticker expands full chronological tool call details, clicking again collapses cleanly
+  expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
+  await app.press("id:chat-streaming-tool-ticker");
+  expect(app.layout("id:chat-streaming-tools-expanded")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tool-detail-tk-1")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tool-detail-tk-2")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tool-detail-tk-3")).not.toBeNull();
+
+  await app.press("id:chat-streaming-tool-ticker");
+  expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
 
   // 5. Turn completes -> ticker unmounts and clears interval/frame timers cleanly
   await app.host.send("anna.event", {
@@ -285,7 +374,7 @@ test("Streaming Tool Ticker — visible by default (showProcessInChat=false) in 
     clock: {},
   });
 
-  // Create & navigate to a running Worker (mimicking DAEMON-LIVE-FIX) with default showProcessInChat=false
+  // Create & navigate to a running Worker (simulating DAEMON-LIVE-FIX) with default showProcessInChat=false
   const subScope = {
     kind: "subagent",
     id: "sa-daemon-live-fix",
@@ -408,12 +497,54 @@ test("Streaming Tool Ticker — visible by default (showProcessInChat=false) in 
   expect(app.texts().join("\n")).toContain("run · bun test packages/daemon");
   expect(app.texts().join("\n")).toContain("2/2");
 
-  // 3. Carousel interval cycles back to tool 1 (1/2)
+  // 3. Stays pinned on running tool 2 (2/2) after interval elapses, and expands full list when clicked
   await app.wait(TOOL_TICKER_INTERVAL_MS + 60);
-  expect(app.layout("id:chat-streaming-tool-wk-tool-1")).not.toBeNull();
-  expect(app.texts().join("\n")).toContain("1/2");
+  expect(app.layout("id:chat-streaming-tool-wk-tool-2")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("2/2");
 
-  // 4. Turn ends -> ticker unmounts cleanly
+  // 3b. Simulate 5-call Worker run (1..4 completed, 5th invoke_subagent running) -> must display 5/5 invoke_subagent, NOT 1/5!
+  const extraTools = [
+    { id: "wk-tool-1", toolName: "anna_read_context", title: "anna_read_context", status: "ok", ts: turnStart + 500, durationMs: 42 },
+    { id: "wk-tool-2", toolName: "run", title: "run", args: "bun test packages/daemon", status: "ok", ts: turnStart + 1_200, durationMs: 310 },
+    { id: "wk-tool-3", toolName: "read_file", title: "read_file · ChatView.tsx", status: "ok", ts: turnStart + 1_600, durationMs: 25 },
+    { id: "wk-tool-4", toolName: "edit_file", title: "edit_file · LeftSidebar.tsx", status: "ok", ts: turnStart + 2_000, durationMs: 60 },
+    { id: "wk-tool-5", toolName: "invoke_subagent", title: "invoke_subagent · UI Audit", status: "running", ts: turnStart + 2_400 },
+  ];
+  for (const item of extraTools) {
+    await app.host.send("anna.event", {
+      seqId: ++seq,
+      transient: true,
+      ts: item.ts,
+      type: "chat.trace",
+      payload: {
+        scope: subScope,
+        item: {
+          ...item,
+          turnId: "turn-worker-default-1",
+          kind: "tool",
+        },
+      },
+    });
+  }
+
+  expect(app.layout("id:chat-streaming-tool-wk-tool-5")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tool-wk-tool-1")).toBeNull();
+  expect(app.texts().join("\n")).toContain("invoke_subagent · UI Audit");
+  expect(app.texts().join("\n")).toContain("5/5");
+
+  // Even after waiting multiple intervals, it MUST stay on running 5/5 invoke_subagent
+  await app.wait(TOOL_TICKER_INTERVAL_MS * 2);
+  expect(app.layout("id:chat-streaming-tool-wk-tool-5")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("5/5");
+
+  // Click expands all 5 calls so user can inspect completed 1..4 alongside running #5
+  await app.press("id:chat-streaming-tool-ticker");
+  expect(app.layout("id:chat-streaming-tools-expanded")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tool-detail-wk-tool-1")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tool-detail-wk-tool-5")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("anna_read_context");
+
+  // 4. Turn ends -> ticker & expanded panel unmount cleanly
   await app.host.send("anna.event", {
     seqId: ++seq,
     transient: true,
@@ -427,11 +558,12 @@ test("Streaming Tool Ticker — visible by default (showProcessInChat=false) in 
         startedAt: turnStart,
         endedAt: Date.now() + 200,
         status: "ok",
-        stepCount: 2,
-        toolCallCount: 2,
+        stepCount: 5,
+        toolCallCount: 5,
         durationMs: 7_000,
       },
     },
   });
   expect(app.layout("id:chat-streaming-tool-ticker")).toBeNull();
+  expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
 });

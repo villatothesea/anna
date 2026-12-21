@@ -314,7 +314,7 @@ test("Three-symptom regression E2E: send reaches true bottom, replies never jump
           channel: "anna",
           projectId: null,
           senderKind: i % 2 === 0 ? "anna" : "human",
-          senderName: i % 2 === 0 ? "ANNA" : "ALEX",
+          senderName: i % 2 === 0 ? "ANNA" : "Alex",
           contentMd:
             i % 2 === 0
               ? `### 历史回复 #${i}\n\n- 已核对原生 \`scrollToEnd\` 行为\n\n\`\`\`ts\nexport const step_${i} = ${i};\n\`\`\``
@@ -398,3 +398,136 @@ test("Three-symptom regression E2E: send reaches true bottom, replies never jump
     afterJumpBottom.scrollBox!.y + afterJumpBottom.scrollBox!.height + 4,
   );
 }, 60_000);
+
+test("createTimelineFollowController & shiftEpochRowLayouts: immune to viewportHeight layout/onScroll mismatch, sub-1px jitter, and 50->51 load-earlier shift", () => {
+  let scrollToEndCount = 0;
+  const mockScrollRef = {
+    scrollTo() {},
+    scrollToEnd() {
+      scrollToEndCount += 1;
+    },
+  } as unknown as ScrollRef;
+
+  const ctrl = createTimelineFollowController({
+    contentPadTop: 44,
+    contentPadBottom: 16,
+    stickThresholdPx: 48,
+  });
+  ctrl.attachRefs(mockScrollRef);
+
+  // Initial pinned layout
+  ctrl.onViewportLayout(600, true);
+  ctrl.onContentLayout(12000, true);
+  ctrl.onScroll({ offsetY: 11460, viewportHeight: 598.4, contentHeight: 12060 }, true);
+  const settledCalls = scrollToEndCount;
+
+  // Repeated onViewportLayout(600) after onScroll reported 598.4 (fractional DPI rounding) MUST NOT fight/oscillate
+  for (let i = 0; i < 6; i += 1) {
+    ctrl.onViewportLayout(600, true);
+    ctrl.onScroll({ offsetY: 11460, viewportHeight: 598.4, contentHeight: 12060 }, true);
+  }
+  expect(scrollToEndCount).toBe(settledCalls);
+
+  // Sub-1px content/viewport layout fluctuation MUST NOT re-trigger scrollToEnd
+  ctrl.onContentLayout(12000.6, true);
+  ctrl.onViewportLayout(600.4, true);
+  expect(scrollToEndCount).toBe(settledCalls);
+
+  // shiftEpochRowLayouts when canLoadEarlier flips false -> true (prevFirstY=0 -> defaultFirstRowY=44)
+  const shiftedWithLoadEarlier = shiftEpochRowLayouts({
+    prevEpoch: "global:m-1",
+    nextEpoch: "global:m-2",
+    convKey: "global",
+    prevRects: {
+      "m-1": { y: 0, h: 120 },
+      "m-2": { y: 130, h: 200 },
+      "m-3": { y: 340, h: 150 },
+    },
+    nextMessages: [{ id: "m-2" }, { id: "m-3" }, { id: "m-4" }],
+    defaultFirstRowY: 44,
+  });
+  expect(shiftedWithLoadEarlier).not.toBeNull();
+  expect(shiftedWithLoadEarlier!["m-2"]).toEqual({ y: 44, h: 200 });
+  expect(shiftedWithLoadEarlier!["m-3"]).toEqual({ y: 254, h: 150 });
+
+  ctrl.dispose();
+});
+
+test("C-215 Zero vertical oscillation E2E: stale-height virtualization boundary, multiline send, streaming thinking, and live tool ticker updates stay monotonically pinned", async () => {
+  const app = await open("./chatScrollOscillation.fixture.tsx", {
+    width: 1000,
+    height: 700,
+    platform: "windows",
+  });
+  await app.wait(120);
+
+  // Part 1: Narrow width while tall off-screen rows hold wide cached heights (ΔH ≈ +484px >> 130px hysteresis),
+  // then push `osc-huge-10` across `exitTop` while pinned — must settle immediately with 0 commit-storm oscillation.
+  await app.type("id:chat-composer-input", "L1\nL2\nL3\nL4\nL5\nL6");
+  await app.wait(80);
+  await app.press("id:osc-btn-narrow");
+  await app.wait(180);
+  await app.clear("id:chat-composer-input");
+  await app.wait(80);
+
+  for (let p = 1; p <= 6; p += 1) {
+    await app.press("id:osc-btn-pop-short");
+    const colHs: number[] = [];
+    const colYs: number[] = [];
+    const commitsStart = app.workCounts().commits;
+    for (let f = 0; f < 10; f += 1) {
+      await app.wait(20);
+      const col = app.layout("id:chat-stream-column");
+      expect(col).not.toBeNull();
+      colHs.push(Math.round(col!.height));
+      colYs.push(Math.round(col!.y));
+    }
+    const commitDelta = app.workCounts().commits - commitsStart;
+    expect(commitDelta).toBeLessThanOrEqual(2);
+    expect(new Set(colHs).size).toBe(1);
+    expect(new Set(colYs).size).toBe(1);
+    const m = getBottomMetrics(app);
+    expect(Math.abs(m.gapPx!)).toBeLessThanOrEqual(4);
+    expect(m.jumpBtnVisible).toBe(false);
+  }
+
+  // Part 2: Send multiline message via Enter + active streaming thinking + live tool ticker updates + deltas.
+  // Verify scrollY (-colY) is monotonically non-decreasing (0 up/down inversions) and stays flush at bottom.
+  await app.type(
+    "id:chat-composer-input",
+    "第一行测试消息\n第二行测试消息\n第三行测试消息\n第四行测试消息",
+  );
+  await app.wait(60);
+  await app.keyboard.press("enter");
+  await app.wait(40);
+  await app.press("id:osc-btn-start-stream");
+
+  const scrollYs: number[] = [];
+  const gaps: number[] = [];
+  const composerHeights: number[] = [];
+  for (let f = 0; f < 32; f += 1) {
+    await app.wait(20);
+    if (f === 4 || f === 10 || f === 18) await app.press("id:osc-btn-next-tool");
+    if (f === 6 || f === 14 || f === 22 || f === 26) await app.press("id:osc-btn-delta");
+    const col = app.layout("id:chat-stream-column");
+    const comp = app.layout("id:chat-composer-scroll");
+    const m = getBottomMetrics(app);
+    expect(col).not.toBeNull();
+    expect(comp).not.toBeNull();
+    scrollYs.push(-Math.round(col!.y));
+    gaps.push(m.gapPx!);
+    composerHeights.push(Math.round(comp!.height));
+    expect(m.jumpBtnVisible).toBe(false);
+  }
+
+  // Zero up/down scrollY oscillation (every step must be monotonically non-decreasing within ±2px)
+  let inversions = 0;
+  for (let i = 1; i < scrollYs.length; i += 1) {
+    if (scrollYs[i]! < scrollYs[i - 1]! - 2) {
+      inversions += 1;
+    }
+  }
+  expect(inversions).toBe(0);
+  expect(Math.max(...gaps.map((g) => Math.abs(g)))).toBeLessThanOrEqual(4);
+  expect(new Set(composerHeights)).toEqual(new Set([44]));
+}, 45_000);

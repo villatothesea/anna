@@ -114,7 +114,7 @@ test("renderQrSvgDataUrl handles long multi-NIC LAN + Relay pairing URIs (>300 b
     {
       version: 2,
       hostId: "host_0123456789abcdef",
-      hostName: "ALEX-WORKSTATION-PRO",
+      hostName: "DEMO-WORKSTATION-PRO",
       hostPubKey: "MCowBQYDK2VwAyEAbcdef0123456789ABCDEF0123456789abcdef01234=",
       pairingCode: "839201",
       expiresAt: 1797165900000,

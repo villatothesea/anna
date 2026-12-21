@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>本地优先的原生 AI 编排工作台</strong><br />
-  双层解耦控制面 · Git Worktree 隔离执行 · &lt; 20 MB 原生 Rust 桌面端 · 可选 E2EE 中继
+  <code>v0.1.00</code> · 双层解耦控制面 · Git Worktree 隔离执行 · &lt; 20 MB 原生 Rust 桌面端 · 可选 E2EE 中继
 </p>
 
 <p align="center">
@@ -67,6 +67,7 @@ flowchart TB
 - **默认 Worktree 隔离**：每个 Worker 在独立 Git Worktree 内施工，配合 Win32 Job Object 进程树回收与端口偏移隔离，经受控合并流水线合入主干。
 - **前后端双层解耦 (`annad`)**：桌面端重启、主题切换或远程断连不会中断正在运行的任务、SQLite 状态或 MCP 工具。
 - **跨端单一真相源 (`@anna/shared`)**：DTO、Zod Schema、RPC 契约、状态分类、日历/配额/交付物算法统一收口，杜绝逻辑漂移。
+- **纯净首装默认值**：开箱零预置演示项目、零预置角色/分组、零个人配置（Stone Light 浅色主题、深色左栏、12px 圆角、英文界面，并按 A–Z 字母序展示开源致谢清单）。
 
 ---
 
@@ -74,6 +75,7 @@ flowchart TB
 
 - **多 CLI 统一驱动**：基于 ACP/JSONL 流协议适配 **Claude Code**、**Codex**、**OpenCode** 与 **Antigravity**，支持并行 Arena（Best-of-N）对比选胜、Fork、Retry 与停滞检测。
 - **< 20 MB 原生桌面端 (`nsh`)**：由 Rust `nsh` 图形引擎直接绘制（Windows Direct2D / DirectWrite、macOS AppKit），配合 QuickJS + TSX，零 Electron、零 WebView。
+- **Stone Light & Stone Dark 主题**：克制中性哑光质感与抗摩尔纹微纹理，统一可折叠设置卡片、中性工具状态条与 Diff 返回栈。
 - **`/side` 临时旁白抽屉**：锚定在输入框上方的轻量临时对话，用于随手追问或核对上下文，不污染主任务对话流。
 - **可视化钉点批注 (`visualReview.*`)**：内置本地预览代理与 Shadow DOM 钉点批注覆盖层，直接在页面上标记问题并结构化回传当前 Worker。
 - **E2EE 中继与远程节点**：可选自托管 Cloudflare Workers + SQLite Durable Objects 中继（`packages/relay`），支持多台 ANNA 主机间对等互传、偏好持久化与简报聚合。
@@ -173,7 +175,7 @@ bunx wrangler secret put RELAY_SECRET
 
 ## 致谢
 
-ANNA 的部分工程机制与架构设计受以下 MIT 开源项目启发（详见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)）：
+ANNA 的部分工程机制与架构设计受以下 MIT 开源项目启发（完整的 18 项 A–Z 开源声明见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)）：
 
 - [`0xfe-project/eta`](https://github.com/0xfe-project/eta) — Wire 协议信封、ACP stdio 运行时、冷 JSONL 存储、作用域 MCP
 - [`huacnlee/noop`](https://github.com/huacnlee/noop) — 决策审批门禁、停滞检测、Worktree 合并流水线、JSONL 流解析器

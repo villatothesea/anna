@@ -73,7 +73,7 @@ test("ProjectSettingsModal: inline dir browser (up, drive switch, enter subdir, 
   // 3. Emit a background subagent.updated event while modal & dir browser are open:
   //    form edits and dirBrowserOpen MUST NOT be wiped/closed!
   await app.clear("id:project-settings-path-input");
-  await app.type("id:project-settings-path-input", "C:\\Workspace\\custom-draft");
+  await app.type("id:project-settings-path-input", "C:\\workspace\\CustomDraft");
   await app.host.send("anna.event", {
     seqId: 9951,
     transient: false,
@@ -97,25 +97,25 @@ test("ProjectSettingsModal: inline dir browser (up, drive switch, enter subdir, 
     },
   });
   expect(app.layout("id:project-settings-dir-browser")).not.toBeNull();
-  expect(app.value("id:project-settings-path-input")).toBe("C:\\Workspace\\custom-draft");
+  expect(app.value("id:project-settings-path-input")).toBe("C:\\workspace\\CustomDraft");
 
-  // 4. Navigate up via `^ ..` button -> parent dir of C:\Workspace\anna is C:\Workspace
-  expect(app.texts()).toContain("C:\\Workspace\\anna");
+  // 4. Navigate up via `^ ..` button -> parent dir of C:\workspace\project is C:\workspace
+  expect(app.texts()).toContain("C:\\workspace\\project");
   await app.press("id:project-settings-dir-up");
-  expect(app.texts()).toContain("C:\\Workspace");
+  expect(app.texts()).toContain("C:\\workspace");
 
-  // 5. Enter a subdirectory item (`ANNA`) by pressing it
-  if (app.layout("id:project-settings-dir-item-ANNA")) {
-    await app.press("id:project-settings-dir-item-ANNA");
-    expect(app.texts()).toContain("C:\\Workspace\\anna");
+  // 5. Enter a subdirectory item (`project`) by pressing it
+  if (app.layout("id:project-settings-dir-item-project")) {
+    await app.press("id:project-settings-dir-item-project");
+    expect(app.texts()).toContain("C:\\workspace\\project");
     await app.press("id:project-settings-dir-up");
-    expect(app.texts()).toContain("C:\\Workspace");
+    expect(app.texts()).toContain("C:\\workspace");
   }
 
   // 6. Select current directory via `选定此目录` -> updates input and closes browser
   await app.press("id:project-settings-dir-select-btn");
   expect(app.layout("id:project-settings-dir-browser")).toBeNull();
-  expect(app.value("id:project-settings-path-input")).toBe("C:\\Workspace");
+  expect(app.value("id:project-settings-path-input")).toBe("C:\\workspace");
 
   // 7. Re-open browser, switch drive (`C:\`), then select
   await app.press("id:project-settings-browse-dir");
@@ -128,7 +128,7 @@ test("ProjectSettingsModal: inline dir browser (up, drive switch, enter subdir, 
   expect(app.value("id:project-settings-path-input")).toBe("C:\\");
 
   // 8. Manual input edit + save closes modal and persists new path in project state
-  const targetDir = "C:\\Workspace\\Music\\projects";
+  const targetDir = "C:\\workspace\\media-projects";
   await app.clear("id:project-settings-path-input");
   await app.type("id:project-settings-path-input", targetDir);
   await app.press("id:modal-project-settings-save");

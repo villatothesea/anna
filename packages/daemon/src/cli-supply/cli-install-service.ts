@@ -21,7 +21,9 @@ export function autoBindInitialDefaultsFromSupply(
   cliSupply: readonly CliSupplyItemDTO[],
 ): boolean {
   const settings = repos.settings.getFullSettings();
-  const annaNeedsBind = !settings.annaBotSettings.modelId?.trim();
+  const systemState = repos.settings.get();
+  // Never switch annaCliDriver away from an already-active conversation session.
+  const annaNeedsBind = !settings.annaBotSettings.modelId?.trim() && !systemState.annaExternalSid;
   const captainNeedsBind = !settings.defaultCaptainModel?.modelId?.trim();
   if (!annaNeedsBind && !captainNeedsBind) return false;
 

@@ -48,7 +48,7 @@ export {
 };
 
 /**
- * Curated Orca-inspired Bot Template Library (preset schedules default to disabled!).
+ * Curated Agent Template Library (preset schedules default to disabled!).
  */
 export const BOT_TEMPLATES: readonly BotTemplate[] = [
   {
@@ -118,12 +118,12 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
     ],
   },
   {
-    id: "tpl-daily-stringer",
+    id: "tpl-daily-brief",
     nameZh: "每日运营/选品简报",
-    nameEn: "Daily Ops & Stringers Brief",
-    defaultBotName: "Stringers-Brief",
-    descZh: "致敬 Stringers · 每日追踪选品/竞品动态并生成结构化简报",
-    descEn: "Inspired by Stringers · daily sourcing, market & operations digest",
+    nameEn: "Daily Ops & Market Brief",
+    defaultBotName: "Daily-Ops-Brief",
+    descZh: "每日追踪选品与行业动态并生成结构化简报",
+    descEn: "Daily sourcing, market & operations digest",
     botKind: "daily",
     avatarId: "bot-16",
     model: {
@@ -134,7 +134,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
       fast: false,
     },
     systemPrompt:
-      "你是每日运营与选品情报员（Stringers 风格），专注追踪核心指标、竞品新品、选品趋势与团队待办，输出极简高密度 Markdown 晨报并沉淀到长期记忆。",
+      "你是每日运营与选品情报员，专注追踪核心指标、行业新品、选品趋势与团队待办，输出极简高密度 Markdown 晨报并沉淀到长期记忆。",
     presetSchedules: [
       {
         name: "每日 08:30 运营与选品晨报",
@@ -245,7 +245,7 @@ export function createInitialSettings(): AnnaSettings {
         id: "antigravity",
         name: "Antigravity",
         tier: "primary",
-        binaryPath: "C:\\Users\\demo\\.local\\bin\\agy.exe",
+        binaryPath: "C:\\Users\\dev\\.local\\bin\\agy.exe",
         version: "2.1.0",
         protocol: "ACP",
         healthy: true,
@@ -266,7 +266,7 @@ export function createInitialSettings(): AnnaSettings {
           {
             id: "agy-primary",
             label: "主号 · Google",
-            email: "demo.user@example.com",
+            email: "dev@example.com",
             plan: "Google AI Ultra",
             active: true,
             loggedIn: true,
@@ -275,7 +275,7 @@ export function createInitialSettings(): AnnaSettings {
           {
             id: "agy-backup",
             label: "备用号 · Workspace",
-            email: "ops@anna.studio",
+            email: "ops@example.com",
             plan: "Workspace",
             active: false,
             loggedIn: false,
@@ -286,7 +286,7 @@ export function createInitialSettings(): AnnaSettings {
         id: "claude",
         name: "Claude Code",
         tier: "primary",
-        binaryPath: "C:\\Users\\demo\\.local\\bin\\claude.exe",
+        binaryPath: "C:\\Users\\dev\\.local\\bin\\claude.exe",
         version: "2.1.334",
         protocol: "stream-json",
         healthy: true,
@@ -314,7 +314,7 @@ export function createInitialSettings(): AnnaSettings {
           {
             id: "claude-work",
             label: "副号 · Studio",
-            email: "studio@example.com",
+            email: "team@example.com",
             plan: "Team Pro",
             active: false,
             loggedIn: false,
@@ -326,7 +326,7 @@ export function createInitialSettings(): AnnaSettings {
         id: "codex",
         name: "Codex",
         tier: "optional",
-        binaryPath: "C:\\Users\\demo\\AppData\\Roaming\\npm\\codex.cmd",
+        binaryPath: "C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd",
         version: "0.163.0",
         protocol: "stream-json",
         healthy: true,
@@ -345,7 +345,7 @@ export function createInitialSettings(): AnnaSettings {
           {
             id: "codex-primary",
             label: "主号 · OpenAI",
-            email: "demo@example.com",
+            email: "dev-alt@example.com",
             plan: "ChatGPT Pro",
             active: true,
             loggedIn: true,
@@ -365,7 +365,7 @@ export function createInitialSettings(): AnnaSettings {
         id: "opencode",
         name: "OpenCode",
         tier: "optional",
-        binaryPath: "C:\\Users\\demo\\.bun\\bin\\opencode.exe",
+        binaryPath: "C:\\Users\\dev\\.bun\\bin\\opencode.exe",
         version: "1.19.3",
         protocol: "ACP",
         healthy: true,
@@ -630,7 +630,7 @@ export function createInitialProjects(): Project[] {
       id: "proj-app-core",
       handle: "app-core",
       name: "App-Core",
-      path: "C:\\Workspace\\anna",
+      path: "C:\\workspace\\project",
       botKind: "dev",
       isGitRepo: true,
       groupId: "",
@@ -733,8 +733,8 @@ export function createInitialProjects(): Project[] {
             { id: "l-4", ts: "17:41:30", tag: "warn", msg: "MCP anna_ask_decision(#DC-01) 挂起，等待架构路线拍板..." },
           ],
           ptyInit:
-            "\x1b[36mPS C:\\Workspace\\anna\\.worktrees\\wt-t1-decision-gate>\x1b[0m cargo check -p annad\r\n" +
-            "\x1b[90m   Checking annad v0.1.0 (C:\\Workspace\\anna\\.worktrees\\wt-t1-decision-gate)\x1b[0m\r\n" +
+            "\x1b[36mPS C:\\workspace\\project\\.worktrees\\wt-t1-decision-gate>\x1b[0m cargo check -p annad\r\n" +
+            "\x1b[90m   Checking annad v0.1.0 (C:\\workspace\\project\\.worktrees\\wt-t1-decision-gate)\x1b[0m\r\n" +
             "\x1b[32m   Finished\x1b[0m dev [unoptimized + debuginfo] in 1.38s\r\n" +
             "\x1b[33m[anna-mcp]\x1b[0m Awaiting architecture decision #DC-01...\r\n" +
             "\x1b[36mPS wt/t1-decision-gate>\x1b[0m ",
@@ -838,7 +838,7 @@ export function createInitialProjects(): Project[] {
           allowedPaths: ["packages/daemon/src/worktree/**"],
           stats: { add: 68, del: 12 },
           logs: [
-            { id: "la-1", ts: "17:42:04", tag: "acp", msg: "Orca Arena #1 候选 A (Claude Code · Opus 4.6) 启动" },
+            { id: "la-1", ts: "17:42:04", tag: "acp", msg: "Arena #1 候选 A (Claude Code · Opus 4.6) 启动" },
             { id: "la-2", ts: "17:42:35", tag: "ok", msg: "bun test worktree/env-isolator.test.ts -> PASS (890ms)" },
           ],
           ptyInit:
@@ -850,7 +850,7 @@ export function createInitialProjects(): Project[] {
               id: "dm-ar1a",
               kind: "worker",
               sender: "ARENA-1A · Claude Code",
-              subtag: "Orca Arena #1 · claude-opus-4.6 (High)",
+              subtag: "Arena #1 · claude-opus-4.6 (High)",
               time: "17:42",
               text: "ARENA #1 候选 A（Claude Code）已交卷：采用免管理员权限 NTFS Junction 秒级挂载 `node_modules`，并内置 `package.json` 变更监听自动 `unlinkSync` 解绑，6 项单测 890ms 全过。",
             },
@@ -915,7 +915,7 @@ export function createInitialProjects(): Project[] {
           allowedPaths: ["packages/daemon/src/worktree/**"],
           stats: { add: 54, del: 9 },
           logs: [
-            { id: "lb-1", ts: "17:42:05", tag: "acp", msg: "Orca Arena #1 候选 B (Antigravity · Gemini 4 Carbon) 启动" },
+            { id: "lb-1", ts: "17:42:05", tag: "acp", msg: "Arena #1 候选 B (Antigravity · Gemini 4 Carbon) 启动" },
             { id: "lb-2", ts: "17:42:29", tag: "ok", msg: "bun test worktree/env-isolator.test.ts -> PASS (640ms)" },
           ],
           ptyInit:
@@ -927,7 +927,7 @@ export function createInitialProjects(): Project[] {
               id: "dm-ar1b",
               kind: "worker",
               sender: "ARENA-1B · Antigravity",
-              subtag: "Orca Arena #1 · gemini-4-carbon (High)",
+              subtag: "Arena #1 · gemini-4-carbon (High)",
               time: "17:42",
               text: "ARENA #1 候选 B（Antigravity）已交卷：更精简的 `prepareWorktreeEnv()` 流水线（+54 -9），同时拷贝 `.env` / `.env.local` 并支持失败自动回退 `pending_gc`，单测耗时 640ms。",
             },
@@ -1114,7 +1114,7 @@ export function createInitialProjects(): Project[] {
           subtag: "Claude Code · claude-opus-4.6 (High · Bypass)",
           time: "17:39",
           agentId: "w-1",
-          text: "已按「项目记忆 v5」完成任务拆解（全员默认 Bypass 放行，仅高价值架构分歧提请拍板）：\n• WORKER-1 (Claude Code) 负责 decision_gate.rs 与 MCP 挂起路由\n• ARENA #1（Orca 并行赛马）：ARENA-1A (Claude Code) vs ARENA-1B (Antigravity) 均已通过单测\n• DESIGNER-1 (Antigravity) 已完成静谧去色条与本地文件树升级\n• REVIEWER-1 (Claude Code) 待前置合入后自动回归",
+          text: "已按「项目记忆 v5」完成任务拆解（全员默认 Bypass 放行，仅高价值架构分歧提请拍板）：\n• WORKER-1 (Claude Code) 负责 decision_gate.rs 与 MCP 挂起路由\n• ARENA #1（多模型并行赛马）：ARENA-1A (Claude Code) vs ARENA-1B (Antigravity) 均已通过单测\n• DESIGNER-1 (Antigravity) 已完成静谧去色条与本地文件树升级\n• REVIEWER-1 (Claude Code) 待前置合入后自动回归",
         },
         {
           id: "m-dc-1",
@@ -1153,7 +1153,7 @@ export function createInitialProjects(): Project[] {
       id: "proj-api-service",
       handle: "api-service",
       name: "API-Service",
-      path: "C:\\Workspace\\API-Service",
+      path: "C:\\workspace\\api-service",
       botKind: "dev",
       isGitRepo: true,
       groupId: "",
@@ -1235,7 +1235,7 @@ export function createInitialProjects(): Project[] {
             { id: "nl-2", ts: "17:32:24", tag: "ok", msg: "go test ./internal/middleware/... -> PASS (0.41s)" },
           ],
           ptyInit:
-            "\x1b[32mPS C:\\Workspace\\Nexus-API\\.worktrees\\wt-n1-rate-limit>\x1b[0m go test -bench=. ./internal/middleware\r\n" +
+            "\x1b[32mPS C:\\workspace\\nexus-api\\.worktrees\\wt-n1-rate-limit>\x1b[0m go test -bench=. ./internal/middleware\r\n" +
             "BenchmarkLimiterFallback-16    4821034    246 ns/op    0 B/op    0 allocs/op\r\n" +
             "\x1b[32mPASS\x1b[0m\r\n" +
             "\x1b[32mPS wt/n1-rate-limit>\x1b[0m ",
@@ -1508,7 +1508,7 @@ export function createInitialProjects(): Project[] {
       id: "proj-daily-brief",
       handle: "daily-brief",
       name: "Daily-Brief",
-      path: "C:\\Workspace\\notes\\Daily-Brief",
+      path: "C:\\Workspace\\Notes\\Daily-Brief",
       botKind: "daily",
       isGitRepo: false,
       groupId: "",
@@ -1545,7 +1545,7 @@ export function createInitialProjects(): Project[] {
           "会议纪要与灵感直接归档为结构化 Markdown 文档。",
         ],
         verifiedFacts: [
-          "文档根目录绑定至 C:\\Workspace\\notes\\Daily-Brief。",
+          "文档根目录绑定至 C:\\Workspace\\Notes\\Daily-Brief。",
         ],
         decisions: [
           {
@@ -1682,9 +1682,9 @@ export const PROJECT_MARKDOWN_DOCS: readonly ProjectMarkdownDoc[] = [
     markdown: [
       "# ANNA 后端总设计蓝图摘要",
       "",
-      "> 架构基线：`Bun 1.4.4` + `bun:sqlite (WAL)` + `Win32 JobObject` + `Orca Arena / Fork / Retry / Discard`",
+      "> 架构基线：`Bun 1.4.4` + `bun:sqlite (WAL)` + `Win32 JobObject` + `Arena / Fork / Retry / Discard`",
       "",
-      "## Orca 平行实验原语",
+      "## 平行实验原语",
       "| 原语 | RPC 方法 | 行为说明 |",
       "| :--- | :--- | :--- |",
       "| **多 CLI 赛马** | `arena.fanout` | 同题并发拉起 2~3 个 CLI（默认 Claude Code vs Antigravity） |",
@@ -1804,7 +1804,7 @@ export function createInitialCalendarEvents(): CalendarEvent[] {
       endDate: offsetIsoDate(3),
       time: "全天",
       allDay: true,
-      title: "QuairMatrix · 日历 2.0 联调冲刺（跨 4 天）",
+      title: "App-Core · 日历 2.0 联调冲刺（跨 4 天）",
       color: "#3B4FD2",
       tag: "研发",
       botId: "anna",

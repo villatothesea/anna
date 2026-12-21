@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS system_state (
     breaker_active          INTEGER NOT NULL DEFAULT 0,
     global_memory_version   INTEGER NOT NULL DEFAULT 1,
     preferred_ide           TEXT NOT NULL DEFAULT 'vscode',
-    theme                   TEXT NOT NULL DEFAULT 'dark' CHECK (theme IN ('dark', 'light')),
+    theme                   TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('dark', 'light')),
     updated_at              INTEGER NOT NULL
 );
 
@@ -368,7 +368,7 @@ CREATE TABLE IF NOT EXISTS hooks (
 );
 CREATE INDEX IF NOT EXISTS idx_hooks_event ON hooks(event, enabled);
 
--- 16. schedules & 17. schedule_runs (Croner + Heartbeat tasks + Orca Automations)
+-- 16. schedules & 17. schedule_runs (Croner + Heartbeat tasks + Scheduled Automations)
 CREATE TABLE IF NOT EXISTS schedules (
     id                        TEXT PRIMARY KEY,
     name                      TEXT NOT NULL,
@@ -508,7 +508,7 @@ CREATE TABLE IF NOT EXISTS chat_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_queue_conv ON chat_queue(conversation_key, ord);
 
--- 25. recovery_tasks (additive: Paseo-style restart/crash/network auto-recovery ledger)
+-- 25. recovery_tasks (additive: restart/crash/network auto-recovery ledger)
 CREATE TABLE IF NOT EXISTS recovery_tasks (
     conversation_key  TEXT PRIMARY KEY,
     channel           TEXT NOT NULL CHECK (channel IN ('anna', 'project', 'sub_agent')),
@@ -1114,7 +1114,7 @@ export function runMigrationsAndSeed(db: Database): void {
   ensureColumn(db, "external_skill_overrides", "group_id", "TEXT");
   ensureColumn(db, "external_skill_overrides", "tags_json", "TEXT NOT NULL DEFAULT '[]'");
 
-  // Additive v4 Orca schedule automation columns
+  // Additive v4 schedule automation columns
   ensureColumn(db, "schedules", "precheck_cmd", "TEXT");
   ensureColumn(db, "schedules", "precheck_timeout_sec", "INTEGER NOT NULL DEFAULT 60");
   ensureColumn(db, "schedules", "missed_run_grace_minutes", "INTEGER NOT NULL DEFAULT 30");
@@ -1268,15 +1268,27 @@ export function runMigrationsAndSeed(db: Database): void {
   const existing = db
     .query("SELECT id FROM system_state WHERE id = 'singleton'")
     .get() as { id: string } | null;
+  const isFreshDb = !existing;
 
-  if (!existing) {
+  if (isFreshDb) {
+    // Fresh install (v0.1.00+): start with truly empty role_profiles & role_groups
+    // (zero pre-seeded business roles/groups), while marking historical one-time role
+    // migrations complete so subsequent restarts never retroactively seed them.
+    const freshExt = JSON.stringify({
+      roleProfilesSeeded: true,
+      releaseRoleDefaultMigratedV2: true,
+      releaseRoleDefaultMigratedV3: true,
+      roleProfilesToolPolicyMigratedV1: true,
+      roleGroupsAndOpsMigratedV1: true,
+      roleProfilesMultiGroupMigratedV1: true,
+    });
     db.query(
       `INSERT INTO system_state (
         id, schema_version, anna_cli_driver, anna_status, default_cli_driver,
         permission_mode, anna_bot_settings_json, settings_ext_json,
         breaker_active, global_memory_version, preferred_ide, theme, updated_at
-      ) VALUES ('singleton', ?, 'claude', 'idle', 'claude', 'bypass', '{}', '{}', 0, 1, 'vscode', 'dark', ?)`,
-    ).run(SCHEMA_VERSION, now);
+      ) VALUES ('singleton', ?, 'claude', 'idle', 'claude', 'bypass', '{}', ?, 0, 1, 'vscode', 'light', ?)`,
+    ).run(SCHEMA_VERSION, freshExt, now);
   } else {
     db.query("UPDATE system_state SET schema_version = ? WHERE id = 'singleton'").run(
       SCHEMA_VERSION,
@@ -1313,67 +1325,22 @@ export function runMigrationsAndSeed(db: Database): void {
     }
   }
 
-  // Seed default global Role Profiles once (never resurrects user-deleted roles on subsequent restarts)
-  const extRow = db
-    .query("SELECT settings_ext_json FROM system_state WHERE id = 'singleton'")
-    .get() as { settings_ext_json?: string | null } | null;
-  let extObj: Record<string, unknown> = {};
-  try {
-    extObj = extRow?.settings_ext_json ? (JSON.parse(extRow.settings_ext_json) as Record<string, unknown>) : {};
-  } catch {
-    extObj = {};
-  }
-  // Always seed built-in role_groups idempotently (编程 + 未分组)
-  const insertRoleGroup = db.query(
-    `INSERT OR IGNORE INTO role_groups (id, name, sort_order, builtin, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  );
-  for (const grp of DEFAULT_ROLE_GROUP_SEEDS) {
-    insertRoleGroup.run(grp.id, grp.name, grp.sortOrder, grp.builtin ? 1 : 0, now, now);
-  }
-
-  const roleCount = db
-    .query("SELECT COUNT(*) as cnt FROM role_profiles")
-    .get() as { cnt: number };
-  if (roleCount.cnt === 0 && extObj.roleProfilesSeeded !== true) {
-    const insertRole = db.query(
-      `INSERT OR IGNORE INTO role_profiles (
-         id, code, name, description, group_id, group_ids_json, isolation_mode,
-         primary_model_json, fallback_model_json, role_prompt, skills_json,
-         tool_policy_json, bypass_orchestrator, builtin, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const seed of DEFAULT_ROLE_PROFILE_SEEDS) {
-      insertRole.run(
-        seed.id,
-        seed.code,
-        seed.name,
-        seed.description,
-        seed.groupId === ROLE_GROUP_UNGROUPED_ID ? null : seed.groupId,
-        JSON.stringify(seed.groupIds),
-        seed.isolationMode,
-        JSON.stringify(seed.primaryModel),
-        seed.fallbackModel ? JSON.stringify(seed.fallbackModel) : null,
-        seed.rolePrompt,
-        JSON.stringify(seed.skills),
-        JSON.stringify(normalizeBotToolPolicy(seed.toolPolicy)),
-        seed.bypassOrchestrator ? 1 : 0,
-        seed.builtin ? 1 : 0,
-        now,
-        now,
-      );
+  // Existing DB upgrade path ONLY: never auto-seed preset roles/groups on a fresh empty DB,
+  // and strictly preserve existing users' roles, groups, and customizations across upgrades.
+  if (!isFreshDb) {
+    const extRow = db
+      .query("SELECT settings_ext_json FROM system_state WHERE id = 'singleton'")
+      .get() as { settings_ext_json?: string | null } | null;
+    let extObj: Record<string, unknown> = {};
+    try {
+      extObj = extRow?.settings_ext_json ? (JSON.parse(extRow.settings_ext_json) as Record<string, unknown>) : {};
+    } catch {
+      extObj = {};
     }
-    extObj.roleProfilesSeeded = true;
-    extObj.releaseRoleDefaultMigratedV2 = true;
-    extObj.releaseRoleDefaultMigratedV3 = true;
-    extObj.roleProfilesToolPolicyMigratedV1 = true;
-    extObj.roleGroupsAndOpsMigratedV1 = true;
-    extObj.roleProfilesMultiGroupMigratedV1 = true;
-    db.query("UPDATE system_state SET settings_ext_json = ?, updated_at = ? WHERE id = 'singleton'").run(
-      JSON.stringify(extObj),
-      now,
-    );
-  } else {
+    const roleCount = db
+      .query("SELECT COUNT(*) as cnt FROM role_profiles")
+      .get() as { cnt: number };
+
     let extChanged = false;
     if (extObj.releaseRoleDefaultMigratedV2 !== true) {
       // One-time non-destructive upgrade for existing DBs where built-in `role_release` still holds
@@ -1567,43 +1534,53 @@ export function runMigrationsAndSeed(db: Database): void {
     }
 
     if (extObj.roleGroupsAndOpsMigratedV1 !== true) {
-      // One-time non-destructive C-119 upgrade:
-      // 1) Assign the 5 built-in engineering roles to `rgrp_coding` if still unset.
-      // 2) Seed built-in `OPS` (运营专员) role into `未分组` if absent.
-      const backfillGroupStmt = db.query(
-        `UPDATE role_profiles
-         SET group_id = ?, updated_at = ?
-         WHERE id = ? AND (group_id IS NULL OR TRIM(group_id) = '')`,
-      );
-      for (const seed of DEFAULT_ROLE_PROFILE_SEEDS) {
-        if (seed.groupId === ROLE_GROUP_CODING_ID) {
-          backfillGroupStmt.run(ROLE_GROUP_CODING_ID, now, seed.id);
-        }
-      }
-      const opsSeed = DEFAULT_ROLE_PROFILE_SEEDS.find((s) => s.id === "role_ops");
-      if (opsSeed) {
-        db.query(
-          `INSERT OR IGNORE INTO role_profiles (
-             id, code, name, description, group_id, isolation_mode,
-             primary_model_json, fallback_model_json, role_prompt, skills_json,
-             tool_policy_json, bypass_orchestrator, builtin, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          opsSeed.id,
-          opsSeed.code,
-          opsSeed.name,
-          opsSeed.description,
-          opsSeed.isolationMode,
-          JSON.stringify(opsSeed.primaryModel),
-          opsSeed.fallbackModel ? JSON.stringify(opsSeed.fallbackModel) : null,
-          opsSeed.rolePrompt,
-          JSON.stringify(opsSeed.skills),
-          JSON.stringify(normalizeBotToolPolicy(opsSeed.toolPolicy)),
-          opsSeed.bypassOrchestrator ? 1 : 0,
-          opsSeed.builtin ? 1 : 0,
-          now,
-          now,
+      // One-time non-destructive C-119 upgrade (only when upgrading an existing DB with roles):
+      // 1) Ensure built-in role_groups (编程 + 未分组) exist.
+      // 2) Assign the 5 built-in engineering roles to `rgrp_coding` if still unset.
+      // 3) Seed built-in `OPS` (运营专员) role into `未分组` if absent.
+      if (roleCount.cnt > 0) {
+        const insertRoleGroup = db.query(
+          `INSERT OR IGNORE INTO role_groups (id, name, sort_order, builtin, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         );
+        for (const grp of DEFAULT_ROLE_GROUP_SEEDS) {
+          insertRoleGroup.run(grp.id, grp.name, grp.sortOrder, grp.builtin ? 1 : 0, now, now);
+        }
+        const backfillGroupStmt = db.query(
+          `UPDATE role_profiles
+           SET group_id = ?, updated_at = ?
+           WHERE id = ? AND (group_id IS NULL OR TRIM(group_id) = '')`,
+        );
+        for (const seed of DEFAULT_ROLE_PROFILE_SEEDS) {
+          if (seed.groupId === ROLE_GROUP_CODING_ID) {
+            backfillGroupStmt.run(ROLE_GROUP_CODING_ID, now, seed.id);
+          }
+        }
+        const opsSeed = DEFAULT_ROLE_PROFILE_SEEDS.find((s) => s.id === "role_ops");
+        if (opsSeed) {
+          db.query(
+            `INSERT OR IGNORE INTO role_profiles (
+               id, code, name, description, group_id, isolation_mode,
+               primary_model_json, fallback_model_json, role_prompt, skills_json,
+               tool_policy_json, bypass_orchestrator, builtin, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            opsSeed.id,
+            opsSeed.code,
+            opsSeed.name,
+            opsSeed.description,
+            opsSeed.isolationMode,
+            JSON.stringify(opsSeed.primaryModel),
+            opsSeed.fallbackModel ? JSON.stringify(opsSeed.fallbackModel) : null,
+            opsSeed.rolePrompt,
+            JSON.stringify(opsSeed.skills),
+            JSON.stringify(normalizeBotToolPolicy(opsSeed.toolPolicy)),
+            opsSeed.bypassOrchestrator ? 1 : 0,
+            opsSeed.builtin ? 1 : 0,
+            now,
+            now,
+          );
+        }
       }
       extObj.roleGroupsAndOpsMigratedV1 = true;
       extChanged = true;
@@ -1626,6 +1603,11 @@ export function runMigrationsAndSeed(db: Database): void {
       extChanged = true;
     }
 
+    if (extObj.roleProfilesSeeded !== true) {
+      extObj.roleProfilesSeeded = true;
+      extChanged = true;
+    }
+
     if (extChanged) {
       db.query("UPDATE system_state SET settings_ext_json = ?, updated_at = ? WHERE id = 'singleton'").run(
         JSON.stringify(extObj),
@@ -1636,6 +1618,47 @@ export function runMigrationsAndSeed(db: Database): void {
 
   // Additive O-P0-2: ensure FTS5 global_memory search index is created & backfilled idempotently
   syncGlobalMemoryFts(db);
+}
+
+/**
+ * Explicit opt-in helper to seed built-in `role_groups` and `role_profiles` (never invoked
+ * automatically during fresh DB initialization; used by explicit callers & legacy/policy test fixtures).
+ */
+export function seedDefaultRoleProfilesAndGroups(db: Database, now = Date.now()): void {
+  const insertRoleGroup = db.query(
+    `INSERT OR IGNORE INTO role_groups (id, name, sort_order, builtin, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  for (const grp of DEFAULT_ROLE_GROUP_SEEDS) {
+    insertRoleGroup.run(grp.id, grp.name, grp.sortOrder, grp.builtin ? 1 : 0, now, now);
+  }
+  const insertRole = db.query(
+    `INSERT OR IGNORE INTO role_profiles (
+       id, code, name, description, group_id, group_ids_json, isolation_mode,
+       primary_model_json, fallback_model_json, role_prompt, skills_json,
+       tool_policy_json, bypass_orchestrator, builtin, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const seed of DEFAULT_ROLE_PROFILE_SEEDS) {
+    insertRole.run(
+      seed.id,
+      seed.code,
+      seed.name,
+      seed.description,
+      seed.groupId === ROLE_GROUP_UNGROUPED_ID ? null : seed.groupId,
+      JSON.stringify(seed.groupIds),
+      seed.isolationMode,
+      JSON.stringify(seed.primaryModel),
+      seed.fallbackModel ? JSON.stringify(seed.fallbackModel) : null,
+      seed.rolePrompt,
+      JSON.stringify(seed.skills),
+      JSON.stringify(normalizeBotToolPolicy(seed.toolPolicy)),
+      seed.bypassOrchestrator ? 1 : 0,
+      seed.builtin ? 1 : 0,
+      now,
+      now,
+    );
+  }
 }
 
 /**

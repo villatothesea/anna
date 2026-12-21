@@ -118,7 +118,7 @@ export const COLLAPSE_BODY_FADE_TRANSITION: MotionTransitionStyle = createMotion
 export const PANE_GLIDE_DURATION_MS = 200;
 
 /**
- * Exact `cubic-bezier(0.2, 0, 0, 1)` (emphasized deceleration, matching QuairMatrix panel motion).
+ * Exact `cubic-bezier(0.2, 0, 0, 1)` (emphasized deceleration curve for smooth panel motion).
  * Fast, decisive start with a calm, zero-bounce landing.
  */
 export function easePanel(t: number): number {

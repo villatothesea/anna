@@ -2,7 +2,6 @@
  * First-class Antigravity (`agy` / `antigravity`) CLI driver.
  * Default transport: official `agy acp` (see acp-driver.ts) with per-session HTTP MCP + model/thinking config.
  * Legacy `--print` stream-json mode (ANNA_AGY_USE_PRINT=1) is kept as a fallback without MCP tools.
- * Inspired by huacnlee/noop (MIT) src/agy-output.ts.
  *
  * `agy --output-format stream-json` emits one NDJSON object per line:
  *   {"event":"init","conversation_id":"…","init":{…}}

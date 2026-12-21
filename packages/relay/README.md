@@ -1,6 +1,6 @@
 # @anna/relay
 
-Paseo-style pure-relay gateway for PROJECT ANNA. Supports:
+Pure-relay gateway for PROJECT ANNA. Supports:
 1. **Cloudflare Workers + SQLite Durable Objects (WebSocket Hibernation API)** — Free Plan compatible, zero server maintenance, custom domain support (`relay.<your-domain>`).
 2. **Local / Self-Hosted Bun Relay** (`bun run start`) — 100% protocol parity for local dev or VPS deployment.
 

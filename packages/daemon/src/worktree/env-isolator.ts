@@ -1,6 +1,5 @@
 /**
- * Worktree environment isolation & Orca-style 4-step warm-up pipeline.
- * Inspired by huacnlee/noop (MIT) src/test-isolation.ts and stablyai/orca (MIT).
+ * Worktree environment isolation & 4-step warm-up pipeline.
  */
 import {
   copyFileSync,
@@ -251,7 +250,7 @@ async function runHookCommand(
 }
 
 /**
- * Execute the 4-step Orca-style Worktree warm-up pipeline:
+ * Execute the 4-step Worktree warm-up pipeline:
  *  Step A: Copy local untracked env files (.env, .env.local, .dev.vars)
  *  Step B: Prepare shared CARGO_TARGET_DIR if Cargo.toml exists
  *  Step C: Create Windows NTFS directory junction for node_modules (< 5ms, no admin required)

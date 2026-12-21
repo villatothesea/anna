@@ -298,7 +298,7 @@ test("UI (headless): Cross-CLI switch renders divider in stream and error banner
   // 1. Open ModelPicker on ANNA global chat (initially claude), switch to Antigravity -> renders divider
   //    Headerless minimalist popover: no title bar / active badge / close button; toggle trigger closes it.
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:paseo-model-picker")).not.toBeNull();
+  expect(app.layout("id:anna-model-picker")).not.toBeNull();
   expect(app.layout("id:picker-active-cli-badge")).toBeNull();
   expect(app.layout("id:model-picker-close")).toBeNull();
   expect(app.layout("id:picker-logo-rail")).not.toBeNull();
@@ -306,7 +306,7 @@ test("UI (headless): Cross-CLI switch renders divider in stream and error banner
   await app.press("id:picker-provider-antigravity");
   await app.press("id:picker-model-gemini-4-neon");
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:paseo-model-picker")).toBeNull();
+  expect(app.layout("id:anna-model-picker")).toBeNull();
 
   const annaSwitch = demoRpcPosts(app, "chat.switchCli").slice(-1)[0];
   expect(annaSwitch?.params.channel).toBe("anna");

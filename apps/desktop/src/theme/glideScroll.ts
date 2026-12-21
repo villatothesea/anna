@@ -1,6 +1,5 @@
 /**
- * C-050 · 120Hz wheel glide for every `<Scroll>` / `<List>` (the report's `glideScroll()`, Eta's
- * `scroll-follow.ts`): Windows mouse-wheel notches (`WM_MOUSEWHEEL`, three discrete lines per notch)
+ * C-050 · 120Hz wheel glide for every `<Scroll>` / `<List>` (native `smoothWheel` scrolling): Windows mouse-wheel notches (`WM_MOUSEWHEEL`, three discrete lines per notch)
  * no longer jump; nsh's Rust scroller glides each notch to where it points, eased over 100–200ms at
  * the display rate, and folds a run of notches into one motion. Precise devices (touchpads) keep
  * scrolling 1:1, and the platform's reduce-motion setting turns the glide off. Zero JS per frame:

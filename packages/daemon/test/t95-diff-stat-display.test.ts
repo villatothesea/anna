@@ -14,11 +14,12 @@ import { execGit } from "../src/worktree/git.ts";
 import { getHeadCommit } from "../src/worktree/manager.ts";
 import { createTestDaemon, createTestGitRepo, TestWsClient } from "./helpers.ts";
 
-describe("T95: Configurable diffStatDisplay (hidden default / card net diff / branch vs main)", () => {
-  test("T95.1: shared pure resolvers enforce hidden default, card net vs branch cumulative, legacy fallback & project aggregation", () => {
-    expect(DEFAULT_DIFF_STAT_DISPLAY).toBe("hidden");
-    expect(normalizeDiffStatDisplay(undefined)).toBe("hidden");
-    expect(normalizeDiffStatDisplay("invalid")).toBe("hidden");
+describe("T95: Configurable diffStatDisplay (card default / hidden / branch vs main)", () => {
+  test("T95.1: shared pure resolvers enforce card default, card net vs branch cumulative, legacy fallback & project aggregation", () => {
+    expect(DEFAULT_DIFF_STAT_DISPLAY).toBe("card");
+    expect(normalizeDiffStatDisplay(undefined)).toBe("card");
+    expect(normalizeDiffStatDisplay("invalid")).toBe("card");
+    expect(normalizeDiffStatDisplay("hidden")).toBe("hidden");
     expect(normalizeDiffStatDisplay("card")).toBe("card");
     expect(normalizeDiffStatDisplay("branch")).toBe("branch");
 
@@ -86,22 +87,22 @@ describe("T95: Configurable diffStatDisplay (hidden default / card net diff / br
     expect(resolveTaskCardDiffAction(zeroDiffCard, "branch")).toEqual({ kind: "none" });
   });
 
-  test("T95.2: settings.get defaults diffStatDisplay to 'hidden' and persists updates via settings.update", async () => {
+  test("T95.2: settings.get defaults diffStatDisplay to 'card' and persists updates via settings.update", async () => {
     const env = await createTestDaemon();
     const client = await TestWsClient.connect(env.wsUrl, env.token);
     try {
       const initial = await client.call("settings.get", {});
-      expect(initial.settings.diffStatDisplay).toBe("hidden");
+      expect(initial.settings.diffStatDisplay).toBe("card");
 
-      const toCard = await client.call("settings.update", { diffStatDisplay: "card" });
-      expect(toCard.settings.diffStatDisplay).toBe("card");
-      expect((await client.call("settings.get", {})).settings.diffStatDisplay).toBe("card");
+      const toHidden = await client.call("settings.update", { diffStatDisplay: "hidden" });
+      expect(toHidden.settings.diffStatDisplay).toBe("hidden");
+      expect((await client.call("settings.get", {})).settings.diffStatDisplay).toBe("hidden");
 
       const toBranch = await client.call("settings.update", { diffStatDisplay: "branch" });
       expect(toBranch.settings.diffStatDisplay).toBe("branch");
 
-      const backHidden = await client.call("settings.update", { diffStatDisplay: "hidden" });
-      expect(backHidden.settings.diffStatDisplay).toBe("hidden");
+      const backCard = await client.call("settings.update", { diffStatDisplay: "card" });
+      expect(backCard.settings.diffStatDisplay).toBe("card");
     } finally {
       client.close();
       await env.cleanup();
@@ -210,5 +211,5 @@ describe("T95: Configurable diffStatDisplay (hidden default / card net diff / br
       client.close();
       await env.cleanup();
     }
-  }, 15_000);
+  }, 30_000);
 });

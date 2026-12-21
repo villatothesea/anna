@@ -1,6 +1,5 @@
 /**
  * Windows-hardened Git Worktree Manager.
- * Inspired by huacnlee/noop (MIT) src/workspaces.ts and stablyai/orca (MIT).
  */
 import {
   appendFileSync,

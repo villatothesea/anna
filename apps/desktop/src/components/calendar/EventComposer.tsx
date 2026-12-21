@@ -1,6 +1,6 @@
 /**
  * Create / edit composer for calendar events: title, all-day toggle, start date +
- * duration (multi-day), start / end time, QuairMatrix dual swatch cards (+ custom hex),
+ * duration (multi-day), start / end time, curated dual swatch cards (+ custom hex),
  * tags, and a live time-conflict alert that blocks saving overlapping timed events.
  */
 import { computed, effect, Overlay, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";

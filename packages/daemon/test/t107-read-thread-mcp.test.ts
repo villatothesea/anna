@@ -75,7 +75,7 @@ describe("T107: Cross-Session On-Demand Thread Reader (anna_read_thread) & CLI H
         seqId: seq++,
         channel: "anna",
         senderKind: i % 2 === 1 ? "human" : "anna",
-        senderName: i % 2 === 1 ? "ALEX" : "ANNA",
+        senderName: i % 2 === 1 ? "Alex" : "ANNA",
         contentMd:
           i === 3
             ? `Global decision #3 about Redis_Cluster 100% quota: ${"X".repeat(1200)}`
@@ -259,7 +259,7 @@ describe("T107: Cross-Session On-Demand Thread Reader (anna_read_thread) & CLI H
         subAgentId: null,
         meetingId: null,
         senderKind: "human" as const,
-        senderName: "ALEX",
+        senderName: "Alex",
         subtag: null,
         tone: null,
         contentMd: "Previous user question about architecture",

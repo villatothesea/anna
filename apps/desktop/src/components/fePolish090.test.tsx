@@ -66,15 +66,15 @@ test("Item 3 — MarkdownMessage bare code/script filename matching with false-p
   expect(isBareCodeFilename("scripts/package-portable.ps1")).toBe(false);
 
   const mockFiles: Record<string, string> = {
-    "app.test.tsx": "C:\\Workspace\\anna\\apps\\desktop\\App.test.tsx",
-    "package-portable.ps1": "C:\\Workspace\\anna\\scripts\\package-portable.ps1",
+    "app.test.tsx": "C:\\workspace\\project\\apps\\desktop\\App.test.tsx",
+    "package-portable.ps1": "C:\\workspace\\project\\scripts\\package-portable.ps1",
   };
   const resolveBareFile = (name: string) => mockFiles[name.toLowerCase()] ?? null;
 
   const md =
     "更新了 `App.test.tsx`、package-portable.ps1，跳过不存在的 `ghost.ts`、版本号 `0.9.0` 与属性名 `e.value`。";
   const { doc } = buildEnrichedMarkdownDocument(md, {
-    basePath: "C:\\Workspace\\anna",
+    basePath: "C:\\workspace\\project",
     resolveBareFile,
   });
 
@@ -86,13 +86,13 @@ test("Item 3 — MarkdownMessage bare code/script filename matching with false-p
   expect(fileLinks.length).toBe(2);
   expect(fileLinks[0]?.type === "custom" ? fileLinks[0].attributes?.label : "").toBe("App.test.tsx");
   expect(fileLinks[0]?.type === "custom" ? fileLinks[0].attributes?.path : "").toBe(
-    "C:\\Workspace\\anna\\apps\\desktop\\App.test.tsx",
+    "C:\\workspace\\project\\apps\\desktop\\App.test.tsx",
   );
   expect(fileLinks[1]?.type === "custom" ? fileLinks[1].attributes?.label : "").toBe(
     "package-portable.ps1",
   );
   expect(fileLinks[1]?.type === "custom" ? fileLinks[1].attributes?.path : "").toBe(
-    "C:\\Workspace\\anna\\scripts\\package-portable.ps1",
+    "C:\\workspace\\project\\scripts\\package-portable.ps1",
   );
 
   // Unmatched file, version number, and property access stay plain inline code
@@ -303,7 +303,7 @@ test("Cross-session & inter-agent messages: classifier, deduplication with SubAg
   expect(
     classifyCrossSessionMessage({
       kind: "human",
-      sender: "ALEX",
+      sender: "Alex",
       subtag: "",
       text: "请帮我修复图标模糊",
     }),

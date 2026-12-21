@@ -13,8 +13,8 @@ export type TriRoleThemePresetId =
   | "twilight"
   | "dune";
 
-export const DEFAULT_TRI_ROLE_PRESET_ID: TriRoleThemePresetId = "ocean";
-export const DEFAULT_SURFACE_THEME_ID: TriRoleThemePresetId = "ocean";
+export const DEFAULT_TRI_ROLE_PRESET_ID: TriRoleThemePresetId = "stone";
+export const DEFAULT_SURFACE_THEME_ID: TriRoleThemePresetId = "stone";
 
 export interface TriRoleModeColors {
   primary: string;
@@ -105,8 +105,8 @@ export const THEME_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
 export const CORNER_RADIUS_MIN = 0;
 export const CORNER_RADIUS_MAX = 16;
-/** Default base corner radius in pixels (`6px` = classic rounded mode; `0px` = sharp). */
-export const CORNER_RADIUS_DEFAULT = 6;
+/** Default base corner radius in pixels (`12px` = fresh-install rounded mode; `0px` = sharp). */
+export const CORNER_RADIUS_DEFAULT = 12;
 
 export interface CornerRadii {
   none: number;
@@ -523,7 +523,7 @@ export const BUILTIN_TRI_ROLE_PRESETS: readonly TriRoleThemePresetMeta[] = [
     description: "Architectural iron stone paired with crisp cobalt blue contrast",
     dots: ["#4F83D1", "#383C42"],
     light: { primary: "#4F83D1", secondary: "#383C42", tint: "#E9ECEF", highlight: "#4F83D1" },
-    dark: { primary: "#6A9BE3", secondary: "#191B1F", tint: "#111316", highlight: "#6A9BE3" },
+    dark: { primary: "#6A9BE3", secondary: "#2B2F34", tint: "#111316", highlight: "#6A9BE3" },
   },
   {
     id: "glacier",

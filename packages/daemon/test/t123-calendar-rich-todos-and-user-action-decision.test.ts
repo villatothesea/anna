@@ -187,7 +187,7 @@ describe("T123: calendar rich notesMd/todos & user_action decision protocol", ()
       const md = [
         "## 版本评审议程",
         "",
-        "- **主讲人**：ALEX",
+        "- **主讲人**：Alex",
         "- 关注指标：`PrivateUsage <= 120MB`",
       ].join("\n");
       const initialTodos = [

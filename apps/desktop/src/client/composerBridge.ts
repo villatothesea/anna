@@ -274,7 +274,7 @@ export function detectSingleNewlineInsertion(
 }
 
 // ---------------------------------------------------------------------------
-// Composer first/last line arrow-key boundary jump (macOS / Paseo style)
+// Composer first/last line arrow-key boundary jump (macOS-style)
 // ---------------------------------------------------------------------------
 
 export type ComposerArrowDirection = "up" | "down";
@@ -285,7 +285,7 @@ export interface ComposerSelectionRange {
 }
 
 /**
- * Computes the next `[start, end]` selection for macOS / Paseo style boundary arrow navigation
+ * Computes the next `[start, end]` selection for macOS-style boundary arrow navigation
  * inside a multiline composer:
  *
  * - `direction === "up"`: when the selection start is on the **first line** and not already at

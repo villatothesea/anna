@@ -77,14 +77,14 @@ function demoRpcPosts(
 test("Corner radius — clamp, parse, format, proportional radii, and legacy cornerStyle migration", () => {
   expect(CORNER_RADIUS_MIN).toBe(0);
   expect(CORNER_RADIUS_MAX).toBe(16);
-  expect(CORNER_RADIUS_DEFAULT).toBe(6);
+  expect(CORNER_RADIUS_DEFAULT).toBe(12);
 
   expect(clampCornerRadius(-4)).toBe(0);
   expect(clampCornerRadius(0)).toBe(0);
   expect(clampCornerRadius(6.4)).toBe(6);
   expect(clampCornerRadius(16)).toBe(16);
   expect(clampCornerRadius(99)).toBe(16);
-  expect(clampCornerRadius(Number.NaN)).toBe(6);
+  expect(clampCornerRadius(Number.NaN)).toBe(12);
 
   expect(parseCornerRadiusInput("0")).toBe(0);
   expect(parseCornerRadiusInput("8px")).toBe(8);
@@ -99,8 +99,8 @@ test("Corner radius — clamp, parse, format, proportional radii, and legacy cor
 
   // Legacy migration
   expect(resolveCornerRadius(undefined, "sharp")).toBe(0);
-  expect(resolveCornerRadius(undefined, "rounded")).toBe(6);
-  expect(resolveCornerRadius(undefined, undefined)).toBe(6);
+  expect(resolveCornerRadius(undefined, "rounded")).toBe(12);
+  expect(resolveCornerRadius(undefined, undefined)).toBe(12);
   expect(resolveCornerRadius(10, "sharp")).toBe(10);
   expect(cornerStyleFromRadius(0)).toBe("sharp");
   expect(cornerStyleFromRadius(1)).toBe("rounded");
@@ -122,7 +122,7 @@ test("External theme token parser — valid custom JSON, partial overrides, and 
       dark: { bgBase: "#101828", bgFloatingPane: "#1D2939" },
     }),
     "midnight-blue.json",
-    "C:/Users/demo/.anna/themes/midnight-blue.json",
+    "C:/Users/dev/.anna/themes/midnight-blue.json",
   );
   expect(validRes.ok).toBe(true);
   if (validRes.ok && validRes.kind === "surface") {
@@ -146,7 +146,7 @@ test("External theme token parser — valid custom JSON, partial overrides, and 
   if (validRes.ok && validRes.kind === "surface") {
     applyThemeCatalog(
       mergeThemeCatalog({
-        themesDir: "C:/Users/demo/.anna/themes",
+        themesDir: "C:/Users/dev/.anna/themes",
         externalSurfaces: [validRes.theme],
         externalAccents: [],
         errors: [],
@@ -159,9 +159,9 @@ test("External theme token parser — valid custom JSON, partial overrides, and 
     expect(p.cornerRadius).toBe(8);
     expect(p.radius.md).toBe(8);
   }
-  // Unknown theme id safely falls back to built-in ocean without throwing
+  // Unknown theme id safely falls back to built-in stone without throwing
   const fallback = getThemePalette("dark", "non-existent-theme", "morning-gold", 6);
-  expect(fallback.surfaceId).toBe("ocean");
+  expect(fallback.surfaceId).toBe("stone");
   resetThemeCatalog();
 });
 
@@ -187,7 +187,7 @@ test("Settings UI — redesigned multi-tone Surface cards, external theme hot-re
   expect(fontBox).not.toBeNull();
   expect(Math.abs(radiusBox.width - fontBox.width)).toBeLessThanOrEqual(1);
   expect(Math.abs(radiusBox.height - fontBox.height)).toBeLessThanOrEqual(1);
-  expect(app.value("id:settings-corner-radius-input")).toBe("6px");
+  expect(app.value("id:settings-corner-radius-input")).toBe("12px");
 
   // No error banner initially
   expect(app.layout("id:settings-themes-error-banner")).toBeNull();
@@ -225,7 +225,8 @@ test("Settings UI — redesigned multi-tone Surface cards, external theme hot-re
   expect(surfGrid.y).toBeGreaterThanOrEqual(livePreview!.y + livePreview!.height);
   // P2-1: Theme grid collapses to the active row by default; expanding reveals all 8 presets
   expect(app.layout("id:settings-themes-expand-btn")).not.toBeNull();
-  expect(app.layout("id:settings-preset-stone")).toBeNull();
+  expect(app.layout("id:settings-preset-stone")).not.toBeNull();
+  expect(app.layout("id:settings-preset-ocean")).toBeNull();
   await app.press("id:settings-themes-expand-btn");
   for (const s of BUILTIN_SURFACE_THEMES) {
     const btn = app.layout(`id:settings-preset-${s.id}`);
@@ -306,7 +307,7 @@ test("Settings UI — redesigned multi-tone Surface cards, external theme hot-re
       dark: { bgBase: "#1A1B26", bgFloatingPane: "#24283B" },
     }),
     "tokyo-night.json",
-    "C:/Users/demo/.anna/themes/tokyo-night.json",
+    "C:/Users/dev/.anna/themes/tokyo-night.json",
   );
   const parsedOceanOverride = parseThemeTokenFile(
     JSON.stringify({
@@ -317,7 +318,7 @@ test("Settings UI — redesigned multi-tone Surface cards, external theme hot-re
       dark: { bgBase: "#1B2230" },
     }),
     "ocean.json",
-    "C:/Users/demo/.anna/themes/ocean.json",
+    "C:/Users/dev/.anna/themes/ocean.json",
   );
   const parsedLongZh = parseThemeTokenFile(
     JSON.stringify({
@@ -329,7 +330,7 @@ test("Settings UI — redesigned multi-tone Surface cards, external theme hot-re
       dark: { bgBase: "#121826" },
     }),
     "midnight-blue-zh.json",
-    "C:/Users/demo/.anna/themes/midnight-blue-zh.json",
+    "C:/Users/dev/.anna/themes/midnight-blue-zh.json",
   );
   expect(parsedCustom.ok && parsedCustom.kind === "surface").toBe(true);
   expect(parsedOceanOverride.ok && parsedOceanOverride.kind === "surface").toBe(true);
@@ -344,13 +345,13 @@ test("Settings UI — redesigned multi-tone Surface cards, external theme hot-re
     parsedLongZh.kind === "surface"
   ) {
     const catalog = mergeThemeCatalog({
-      themesDir: "C:/Users/demo/.anna/themes",
+      themesDir: "C:/Users/dev/.anna/themes",
       externalSurfaces: [parsedOceanOverride.theme, parsedCustom.theme, parsedLongZh.theme],
       externalAccents: [],
       errors: [
         {
           fileName: "broken.json",
-          filePath: "C:/Users/demo/.anna/themes/broken.json",
+          filePath: "C:/Users/dev/.anna/themes/broken.json",
           message: "Invalid JSON: Unexpected token",
         },
       ],
@@ -367,6 +368,8 @@ test("Settings UI — redesigned multi-tone Surface cards, external theme hot-re
     expect(lbl).not.toBeNull();
     expect(lbl!.clipped).toBe(false);
   }
+  await app.press("id:settings-mode-dark");
+  await app.press("id:settings-preset-ocean");
   expect(
     app.viewStyle("id:settings-theme-preview-canvas")?.backgroundColor?.toLowerCase().startsWith("#1b2230"),
   ).toBe(true);

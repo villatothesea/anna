@@ -13,13 +13,20 @@ import type {
   SubAgent,
 } from "../client/types";
 import { t, type Locale } from "../i18n";
-import { HOVER_TRANSITION } from "../theme/motion";
+import { HOVER_TRANSITION, isAppMotionReduced } from "../theme/motion";
 import { FONT_MONO, FONT_SANS, fs, lh, type NordPalette } from "../theme/nord";
 import { resolveCardChrome } from "./BriefingBoard";
 import { statusBadgeBoxStyle, statusBadgeTextStyle } from "./Badge";
 import { structuralActionButtonStyle } from "./Button";
 import { SolarIcon } from "./Icons";
 import { getSidebarVisibleAgents } from "./LeftSidebar";
+import { LazyCollapsible } from "./MeasuredReveal";
+import {
+  SettingsExpandChevron,
+  settingsCollapsibleBodyStyle,
+  settingsCollapsibleCardStyle,
+  settingsCollapsibleIconBoxStyle,
+} from "./SettingsCollapsibleCard";
 import { partitionProjectsByGroups } from "./sidebarGroupsAndDrag";
 import { SegmentedControl } from "./SlidingTabs";
 
@@ -200,6 +207,12 @@ export function SettingsMcpTab(props: SettingsMcpTabProps) {
 
   // Panel mode: none | form | import
   const panelMode = signal<"none" | "form" | "import">("none");
+  // MCP server cards are collapsed by default (Settings -> Plugins single-row collapsible standard)
+  const expandedServers = signal<Record<string, boolean>>({});
+  const isServerExpanded = (id: string) => Boolean(expandedServers()[id]);
+  const toggleServerExpanded = (id: string) => {
+    expandedServers.update((cur) => ({ ...cur, [id]: !cur[id] }));
+  };
 
   // Create / Edit Form state
   const editingId = signal<string | null>(null);
@@ -1424,70 +1437,97 @@ export function SettingsMcpTab(props: SettingsMcpTabProps) {
               const srv = () => srvAccessor();
               const targetLabels = () =>
                 srv().scope === "targeted" ? resolveBindingLabels(srv().bindings) : [];
+              const expanded = () => isServerExpanded(srv().id);
               return (
                 <View
                   testID={`mcp-server-row-${srv().id}`}
                   style={{
-                    ...cardStyle(),
-                    gap: 6,
-                    opacity: srv().enabled ? 1 : 0.65,
+                    ...settingsCollapsibleCardStyle(props.palette()),
+                    opacity: srv().enabled ? 1 : 0.72,
                   }}
                 >
-                  {/* Top row: name + badges + actions */}
+                  {/* Compact Plugin-style single-row collapsible header */}
                   <View
                     style={{
                       flexDirection: "row",
                       flexWrap: "wrap",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: 8,
+                      rowGap: 6,
+                      columnGap: 8,
                     }}
                   >
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, flex: 1, minWidth: 140 }}>
-                      <Text
-                        style={{
-                          fontFamily: FONT_MONO,
-                          fontSize: fs(12.5),
-                          fontWeight: "700",
-                          color: props.palette().textPrimary,
-                        }}
-                      >
-                        {srv().name}
-                      </Text>
-
-                      {/* Transport badge */}
-                      <View
-                        testID={`mcp-transport-badge-${srv().id}`}
-                        style={statusBadgeBoxStyle(props.palette(), "neutral", { compact: true })}
-                      >
-                        <Text style={statusBadgeTextStyle(props.palette(), "neutral", { mono: true, compact: true })}>
-                          {srv().transport}
-                        </Text>
+                    <View
+                      role="button"
+                      testID={`mcp-server-header-${srv().id}`}
+                      accessibilityState={{ expanded: expanded() }}
+                      onPress={() => toggleServerExpanded(srv().id)}
+                      hoverStyle={{ opacity: 0.88 }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        flexGrow: 1,
+                        flexShrink: 1,
+                        minWidth: 140,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 8,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <View style={settingsCollapsibleIconBoxStyle(props.palette())}>
+                        <SolarIcon
+                          name={srv().transport === "stdio" ? "terminal" : "globe"}
+                          size={15}
+                          color={srv().enabled ? props.palette().textPrimary : props.palette().textMuted}
+                        />
                       </View>
-
-                      {/* Scope badge */}
-                      <View
-                        testID={`mcp-scope-badge-${srv().id}`}
-                        style={statusBadgeBoxStyle(
-                          props.palette(),
-                          srv().scope === "global" ? "success" : "neutral",
-                          { compact: true },
-                        )}
-                      >
+                      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                         <Text
-                          style={statusBadgeTextStyle(
+                          style={{
+                            fontFamily: FONT_SANS,
+                            fontSize: fs(12.5),
+                            fontWeight: "700",
+                            color: props.palette().textPrimary,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {srv().name}
+                        </Text>
+
+                        {/* Transport badge */}
+                        <View
+                          testID={`mcp-transport-badge-${srv().id}`}
+                          style={statusBadgeBoxStyle(props.palette(), "neutral", { compact: true })}
+                        >
+                          <Text style={statusBadgeTextStyle(props.palette(), "neutral", { mono: true, compact: true })}>
+                            {srv().transport}
+                          </Text>
+                        </View>
+
+                        {/* Scope badge */}
+                        <View
+                          testID={`mcp-scope-badge-${srv().id}`}
+                          style={statusBadgeBoxStyle(
                             props.palette(),
                             srv().scope === "global" ? "success" : "neutral",
                             { compact: true },
                           )}
                         >
-                          {formatScopeSummary(srv(), loc())}
-                        </Text>
+                          <Text
+                            style={statusBadgeTextStyle(
+                              props.palette(),
+                              srv().scope === "global" ? "success" : "neutral",
+                              { compact: true },
+                            )}
+                          >
+                            {formatScopeSummary(srv(), loc())}
+                          </Text>
+                        </View>
                       </View>
                     </View>
 
-                    {/* Actions: Toggle, Edit, Delete */}
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                    {/* Right Header Controls: Toggle + Chevron */}
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0, flexWrap: "wrap" }}>
                       <SegmentedControl<"on" | "off">
                         testID={`mcp-toggle-${srv().id}`}
                         value={() => (srv().enabled ? "on" : "off")}
@@ -1504,100 +1544,109 @@ export function SettingsMcpTab(props: SettingsMcpTabProps) {
                         ]}
                       />
 
-                      <View
-                        role="button"
-                        testID={`mcp-edit-${srv().id}`}
-                        onPress={() => openEditForm(srv())}
-                        hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                        style={{
-                          ...HOVER_TRANSITION,
-                          paddingHorizontal: 7,
-                          paddingVertical: 3,
-                          borderRadius: props.palette().radius.sm,
-                          borderWidth: 1,
-                          borderColor: props.palette().lineDefault,
-                          backgroundColor: props.palette().bgHeader,
-                          cursor: "pointer",
-                        }}
-                      >
-                        <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textSecondary }}>
-                          {t(loc(), "settings.mcpEdit")}
-                        </Text>
-                      </View>
-
-                      <View
-                        role="button"
-                        testID={`mcp-delete-${srv().id}`}
-                        onPress={() => void store.deleteMcpServer(srv().id).catch(() => {})}
-                        hoverStyle={{ backgroundColor: props.palette().redTint }}
-                        style={{
-                          ...HOVER_TRANSITION,
-                          width: 24,
-                          height: 24,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderRadius: props.palette().radius.sm,
-                          borderWidth: 1,
-                          borderColor: props.palette().lineSubtle,
-                          cursor: "pointer",
-                        }}
-                      >
-                        <SolarIcon name="trash" size={11} color={props.palette().redText} />
-                      </View>
+                      <SettingsExpandChevron
+                        testID={`mcp-server-expand-${srv().id}`}
+                        expanded={expanded}
+                        onPress={() => toggleServerExpanded(srv().id)}
+                        palette={props.palette}
+                      />
                     </View>
                   </View>
 
-                  {/* Description */}
-                  <If when={srv().description.trim().length > 0}>
-                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11.5), lineHeight: lh(16), color: props.palette().textSecondary }}>
-                      {srv().description}
-                    </Text>
-                  </If>
+                  {/* Smoothly revealed server details & edit/delete actions */}
+                  <LazyCollapsible
+                    open={expanded}
+                    reveal={() => !isAppMotionReduced()}
+                    testID={`mcp-server-reveal-${srv().id}`}
+                    content={() => (
+                      <View testID={`mcp-server-body-${srv().id}`} style={settingsCollapsibleBodyStyle(props.palette())}>
+                        {/* Description */}
+                        <If when={srv().description.trim().length > 0}>
+                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11.5), lineHeight: lh(16), color: props.palette().textSecondary }}>
+                            {srv().description}
+                          </Text>
+                        </If>
 
-                  {/* Endpoint summary (command/args or URL) */}
-                  <View
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
-                      borderRadius: props.palette().radius.sm,
-                      backgroundColor: props.palette().bgHeader,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontFamily: FONT_MONO,
-                        fontSize: fs(11),
-                        lineHeight: lh(15),
-                        color: props.palette().textMuted,
-                      }}
-                    >
-                      {formatServerEndpointSummary(srv())}
-                    </Text>
-                  </View>
-
-                  {/* Targeted binding target chips */}
-                  <If when={targetLabels().length > 0}>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
-                      <Each of={targetLabels()} key={(lbl, idx) => `${idx}_${lbl}`}>
-                        {(lblAccessor) => (
-                          <View
+                        {/* Endpoint summary (command/args or URL) */}
+                        <View
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingVertical: 5,
+                            borderRadius: props.palette().radius.sm,
+                            borderWidth: 1,
+                            borderColor: props.palette().lineSubtle,
+                            backgroundColor: props.palette().bgInput,
+                          }}
+                        >
+                          <Text
                             style={{
-                              paddingHorizontal: 6,
-                              paddingVertical: 1,
-                              borderRadius: 3,
-                              backgroundColor: props.palette().bgHeader,
-                              borderWidth: 1,
-                              borderColor: props.palette().lineSubtle,
+                              fontFamily: FONT_MONO,
+                              fontSize: fs(11),
+                              lineHeight: lh(15),
+                              color: props.palette().textMuted,
                             }}
                           >
-                            <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textSecondary }}>
-                              {lblAccessor()}
+                            {formatServerEndpointSummary(srv())}
+                          </Text>
+                        </View>
+
+                        {/* Targeted binding target chips */}
+                        <If when={targetLabels().length > 0}>
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                            <Each of={targetLabels()} key={(lbl, idx) => `${idx}_${lbl}`}>
+                              {(lblAccessor) => (
+                                <View
+                                  style={{
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 1,
+                                    borderRadius: 3,
+                                    backgroundColor: props.palette().bgHeader,
+                                    borderWidth: 1,
+                                    borderColor: props.palette().lineSubtle,
+                                  }}
+                                >
+                                  <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textSecondary }}>
+                                    {lblAccessor()}
+                                  </Text>
+                                </View>
+                              )}
+                            </Each>
+                          </View>
+                        </If>
+
+                        {/* Footer Actions: Edit & Delete */}
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <View
+                            role="button"
+                            testID={`mcp-edit-${srv().id}`}
+                            onPress={() => openEditForm(srv())}
+                            hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                            style={subtleBtnStyle()}
+                          >
+                            <SolarIcon name="edit" size={11} color={props.palette().textSecondary} />
+                            <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textPrimary }}>
+                              {t(loc(), "settings.mcpEdit")}
                             </Text>
                           </View>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
+
+                          <View style={{ flex: 1 }} />
+
+                          <View
+                            role="button"
+                            testID={`mcp-delete-${srv().id}`}
+                            onPress={() => void store.deleteMcpServer(srv().id).catch(() => {})}
+                            hoverStyle={{ backgroundColor: props.palette().redTint }}
+                            style={subtleBtnStyle()}
+                          >
+                            <SolarIcon name="trash" size={11} color={props.palette().redText} />
+                            <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().redText }}>
+                              {t(loc(), "common.delete")}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+                    )}
+                  />
                 </View>
               );
             }}

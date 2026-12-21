@@ -13,6 +13,11 @@ import {
 } from "../client/types";
 import { en, zh } from "../i18n";
 import {
+  computeMatteGrainGrid,
+  MATTE_GRAIN_MAX_COLS,
+  MATTE_GRAIN_MAX_ROWS,
+} from "./MatteGrainOverlay";
+import {
   clampMatteGrainOpacity,
   clearMatteGrainTileCache,
   DEFAULT_MATTE_GRAIN_CONFIG,
@@ -68,12 +73,16 @@ test("C-198 · pure helpers: remote displayPrefs, matteGrain config/PNG tile cac
   });
   expect(parseMatteGrainConfig("not-json")).toEqual(DEFAULT_MATTE_GRAIN_CONFIG);
 
-  // 3. Pre-generated PNG noise tile cache: valid PNG magic header + 100% cache hit
+  // 3. Pre-generated PNG noise tile cache: valid PNG magic header + 100% cache hit + C-223 anti-Moiré & 4K grid coverage
   clearMatteGrainTileCache();
   expect(getMatteGrainTileCacheSize()).toBe(0);
   const fineDark1 = getMatteGrainTile("fine", "dark");
   const fineDark2 = getMatteGrainTile("fine", "dark");
   expect(fineDark1).toBe(fineDark2);
+  expect(fineDark1.pixelated).toBe(false);
+  expect(fineDark1.tileSize).toBe(256);
+  expect(fineDark1.tileSize % fineDark1.blockSize).toBe(0);
+  expect(fineDark1.tileSize % 32).toBe(0);
   expect(fineDark1.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
   // PNG signature `\x89PNG\r\n\x1a\n` base64 prefix is `iVBORw0KGgo`
   expect(fineDark1.dataUrl.slice("data:image/png;base64,".length, "data:image/png;base64,".length + 11)).toBe(
@@ -81,10 +90,31 @@ test("C-198 · pure helpers: remote displayPrefs, matteGrain config/PNG tile cac
   );
   expect(getMatteGrainTileCacheSize()).toBe(1);
 
+  const standardDark = getMatteGrainTile("standard", "dark");
+  expect(standardDark.pixelated).toBe(false);
+  expect(standardDark.tileSize).toBe(256);
+  expect(standardDark.tileSize % standardDark.blockSize).toBe(0);
+  expect(standardDark.tileSize % 32).toBe(0);
+
   const filmLight = getMatteGrainTile("film", "light");
-  expect(filmLight.tileSize).toBe(192);
+  expect(filmLight.pixelated).toBe(false);
+  expect(filmLight.tileSize).toBe(288);
+  expect(filmLight.tileSize % filmLight.blockSize).toBe(0);
+  expect(filmLight.tileSize % 32).toBe(0);
   expect(filmLight.dataUrl).not.toBe(fineDark1.dataUrl);
-  expect(getMatteGrainTileCacheSize()).toBe(2);
+  expect(getMatteGrainTileCacheSize()).toBe(3);
+
+  // Grid coverage covers 4K displays seamlessly without cutoff and clamps cleanly at MAX_COLS / MAX_ROWS
+  expect(MATTE_GRAIN_MAX_COLS).toBeGreaterThanOrEqual(24);
+  expect(MATTE_GRAIN_MAX_ROWS).toBeGreaterThanOrEqual(16);
+  const grid4k = computeMatteGrainGrid(3840, 2160, fineDark1.tileSize);
+  expect(grid4k).toEqual({ cols: 15, rows: 9 });
+  expect(grid4k.cols * fineDark1.tileSize).toBeGreaterThanOrEqual(3840);
+  expect(grid4k.rows * fineDark1.tileSize).toBeGreaterThanOrEqual(2160);
+  expect(computeMatteGrainGrid(99999, 99999, fineDark1.tileSize)).toEqual({
+    cols: MATTE_GRAIN_MAX_COLS,
+    rows: MATTE_GRAIN_MAX_ROWS,
+  });
 
   // 4. zh/en i18n parity for all new C-198 keys
   const requiredKeys = [
@@ -260,7 +290,7 @@ test("C-198 chk_108 · Remote peer 3 prefs (onlyMainChat / mergeBriefing / cente
         subAgentId: null,
         meetingId: null,
         senderKind: "human",
-        senderName: "ALEX",
+        senderName: "Alex",
         subtag: null,
         tone: null,
         contentMd: "检查 Mac 构建机磁盘空间",
@@ -673,17 +703,13 @@ test("C-198 · Layout regressions: OverviewPane user_action card & BriefingV2Boa
 
   await app.waitUntil(() => app.layout("id:briefing-v2-pending-release-project-proj-app-core") !== null);
   const relCard = app.layout("id:briefing-v2-pending-release-bar")!;
-  const relHeaderRow = app.layout("id:briefing-v2-pending-header-row-proj-app-core")!;
-  const relProjToggle = app.layout("id:briefing-v2-pending-proj-toggle-proj-app-core")!;
+  const relRow = app.layout("id:briefing-v2-pending-release-project-proj-app-core")!;
+  const relProjOpen = app.layout("id:briefing-v2-pending-proj-open-proj-app-core")!;
   const relConfirmBtn = app.layout("id:briefing-v2-confirm-release-proj-app-core")!;
-  const relMetaRow = app.layout("id:briefing-v2-pending-meta-row-proj-app-core");
 
-  // Row 1: project toggle left of confirm button (zero horizontal overlap) and confirm button inside card width (zero clipping)
-  expect(relProjToggle.x + relProjToggle.width).toBeLessThanOrEqual(relConfirmBtn.x + 1);
+  // C-210: strictly 1-line row (~36px), left info does not overlap right buttons, right button stays inside card width
+  expect(relRow.height).toBeLessThanOrEqual(40);
+  expect(relProjOpen.x + relProjOpen.width).toBeLessThanOrEqual(relConfirmBtn.x + 1);
   expect(relConfirmBtn.x + relConfirmBtn.width).toBeLessThanOrEqual(relCard.x + relCard.width + 2);
-
-  // Row 2: version/summary meta row sits strictly below Row 1 (never collides with project name!)
-  if (relMetaRow) {
-    expect(relMetaRow.y).toBeGreaterThanOrEqual(relHeaderRow.y + relHeaderRow.height - 1);
-  }
+  expect(app.layout("id:briefing-v2-pending-meta-row-proj-app-core")).toBeNull();
 });

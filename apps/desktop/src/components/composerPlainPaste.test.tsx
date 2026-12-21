@@ -76,7 +76,7 @@ test("Desktop Composer pastes plain text only (pasteBehavior='report'), strips r
 
   // Pasting a Windows file path turns into an attachment chip without leaking the path into text
   await app.paste("id:chat-composer-input", {
-    text: "C:\\Workspace\\anna\\apps\\desktop\\src\\assets\\anna-icon.png",
+    text: "C:\\workspace\\project\\apps\\desktop\\src\\assets\\anna-icon.png",
   });
   expect(app.value("id:chat-composer-input")).toBe("ANNA GrowthField check");
   expect(app.layout("id:composer-attachments-bar")).not.toBeNull();

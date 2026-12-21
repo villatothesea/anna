@@ -103,8 +103,10 @@ interface SettingsExtBlob {
   allowProxyEnvInAnnaYaml?: boolean;
   roleProfilesSeeded?: boolean;
   releaseRoleDefaultMigratedV2?: boolean;
+  releaseRoleDefaultMigratedV3?: boolean;
   roleProfilesToolPolicyMigratedV1?: boolean;
   roleGroupsAndOpsMigratedV1?: boolean;
+  roleProfilesMultiGroupMigratedV1?: boolean;
   huacnleeCargoEnabled?: boolean;
   huacnleeCargoHomeDir?: string | null;
 }
@@ -319,7 +321,7 @@ export class SettingsRepo {
       accentTheme: ext.accentTheme ?? DEFAULT_ACCENT_THEME_ID,
       cornerRadius,
       cornerStyle,
-      locale: ext.locale ?? "zh",
+      locale: ext.locale ?? "en",
       defaultCliDriver: state.defaultCliDriver,
       annaCliDriver: state.annaCliDriver,
       annaBotSettings: state.annaBotSettings,
@@ -343,7 +345,7 @@ export class SettingsRepo {
       chatRailPosition: normalizeChatRailPosition(ext.chatRailPosition),
       fileClickAction: ext.fileClickAction === "open" ? "open" : "reveal",
       closeWindowAction: ext.closeWindowAction === "close_directly" ? "close_directly" : "minimize_to_tray",
-      defaultBusySendMode: ext.defaultBusySendMode === "steer" ? "steer" : "queue",
+      defaultBusySendMode: ext.defaultBusySendMode === "queue" ? "queue" : "steer",
       autoResumeOnRestart: ext.autoResumeOnRestart === true,
       autoWakePolicy:
         ext.autoWakePolicy === "silent_only" || ext.autoWakePolicy === "always"
@@ -602,11 +604,17 @@ export class SettingsRepo {
       ...(curExt.releaseRoleDefaultMigratedV2 !== undefined
         ? { releaseRoleDefaultMigratedV2: curExt.releaseRoleDefaultMigratedV2 }
         : {}),
+      ...(curExt.releaseRoleDefaultMigratedV3 !== undefined
+        ? { releaseRoleDefaultMigratedV3: curExt.releaseRoleDefaultMigratedV3 }
+        : {}),
       ...(curExt.roleProfilesToolPolicyMigratedV1 !== undefined
         ? { roleProfilesToolPolicyMigratedV1: curExt.roleProfilesToolPolicyMigratedV1 }
         : {}),
       ...(curExt.roleGroupsAndOpsMigratedV1 !== undefined
         ? { roleGroupsAndOpsMigratedV1: curExt.roleGroupsAndOpsMigratedV1 }
+        : {}),
+      ...(curExt.roleProfilesMultiGroupMigratedV1 !== undefined
+        ? { roleProfilesMultiGroupMigratedV1: curExt.roleProfilesMultiGroupMigratedV1 }
         : {}),
       ...(curExt.huacnleeCargoEnabled !== undefined
         ? { huacnleeCargoEnabled: curExt.huacnleeCargoEnabled }

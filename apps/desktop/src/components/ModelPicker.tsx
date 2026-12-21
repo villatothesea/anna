@@ -76,7 +76,7 @@ interface FavoriteModelEntry {
 }
 
 /**
- * Compact Paseo-inspired Dual-Column Model Picker (396px compact width, left-aligned):
+ * Compact Dual-Column Model Picker (396px compact width, left-aligned):
  * - Narrow 44px pure-logo left rail: ★ Favorites on top + original-color Provider SVG icons (zero text clutter)
  * - Right pane: Favorites or Provider's visible models (with ★ star toggle on every row)
  *   + compact Thinking (Off/Low/Med/High/Extra), Context (200K/1M), and Fast footer.
@@ -177,7 +177,7 @@ export function ModelPicker(props: ModelPickerProps) {
 
   return (
     <View
-      testID={props.idPrefix ? `${props.idPrefix}-model-picker` : "paseo-model-picker"}
+      testID={props.idPrefix ? `${props.idPrefix}-model-picker` : "anna-model-picker"}
       style={{
         width: props.embedded ? "100%" : 396,
         maxWidth: props.embedded ? 440 : 410,

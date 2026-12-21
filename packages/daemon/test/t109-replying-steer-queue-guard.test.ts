@@ -276,8 +276,8 @@ describe("T109 (C-140): Steer during active reply degrades to priority queue wit
       fx.turns[0]!.emitDelta("Paragraph 1...");
       expect(env.daemon.commandBus.isTurnReplying("anna:global")).toBe(true);
 
-      const q1 = (await client.call("chat.send", { channel: "anna", text: "Q1 older" })).queued!;
-      const q2 = (await client.call("chat.send", { channel: "anna", text: "Q2 urgent" })).queued!;
+      const q1 = (await client.call("chat.send", { channel: "anna", text: "Q1 older", deliveryMode: "queue" })).queued!;
+      const q2 = (await client.call("chat.send", { channel: "anna", text: "Q2 urgent", deliveryMode: "queue" })).queued!;
 
       // Promote Q2 while replying -> moves to head of queue with mode="queue", NO abort
       const prom1 = await client.call("chat.queue.promote", { queueId: q2.id });

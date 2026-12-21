@@ -16,6 +16,7 @@ import type { McpOrchestratorBridge } from "../types.ts";
 import { McpToolError, runMcpToolHandler } from "../errors.ts";
 import { registerPushScratchpadTool } from "./scratchpad.tool.ts";
 import { registerReadThreadTool } from "./read-thread.tool.ts";
+import { registerOpenVisualReviewTool } from "./visual-review.tool.ts";
 
 /** `{ cli?, modelId?, thinking? }` — the subset of BotModelConfig for creating a project's default Worker model. */
 const McpBotModelConfigSchema = BotModelConfigSchema.pick({ cli: true, modelId: true, thinking: true });
@@ -1194,6 +1195,12 @@ export function registerAnnaGlobalTools(
 
   registerReadThreadTool(server, bridge, {
     callerScope: "anna",
+  });
+
+  registerOpenVisualReviewTool(server, bridge, {
+    callerScope: "anna",
+    getProjectId: () =>
+      typeof defaultProjectId === "function" ? defaultProjectId() : defaultProjectId,
   });
 
   // ---- Wave 2 N-P0-1: Declarative AgentProfile & ProjectTeamTemplate Discovery ----

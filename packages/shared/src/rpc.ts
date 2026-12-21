@@ -22,6 +22,7 @@ import {
 import {
   VISUAL_REVIEW_LIMITS,
   VisualPinCommentSchema,
+  type VisualReviewDiscoveredTargetDTO,
   type VisualReviewSessionDTO,
   type VisualReviewSubmissionDTO,
 } from "./visual-review.ts";
@@ -839,7 +840,7 @@ export const RpcParamSchemas = {
     mentions: z.array(z.string().min(1)).optional(),
     /** Optional right-panel plugin SideChat anchor context (clamped & injected into turnPrompt only). */
     sidechatContext: PluginSidechatContextSchema.optional(),
-    /** Only matters when the target conversation is mid-turn. Defaults to settings.defaultBusySendMode ("queue"). */
+    /** Only matters when the target conversation is mid-turn. Defaults to settings.defaultBusySendMode ("steer"). */
     deliveryMode: ChatDeliveryModeSchema.optional(),
     /** Set by the ANNA console when mailing a project directly; ANNA itself never receives such a message. */
     routedFrom: z.enum(["anna_console_direct", "anna_briefing_followup"]).optional(),
@@ -2741,9 +2742,14 @@ export const RpcParamSchemas = {
         .optional()
         .default("anna:global"),
       projectId: z.string().trim().min(1).max(120).optional(),
+      projectName: z.string().trim().min(1).max(120).optional(),
       subAgentId: z.string().trim().min(1).max(120).optional(),
+      taskCardId: z.string().trim().min(1).max(120).optional(),
+      taskCardCode: z.string().trim().min(1).max(40).optional(),
+      taskCardTitle: z.string().trim().min(1).max(160).optional(),
       title: z.string().trim().min(1).max(VISUAL_REVIEW_LIMITS.maxTitleChars).optional(),
-      openBrowserApp: z.boolean().optional().default(true),
+      openWindow: z.boolean().optional(),
+      openBrowserApp: z.boolean().optional(),
       autoSendToConversation: z.boolean().optional().default(false),
     })
     .refine((v) => Boolean(v.targetUrl) !== Boolean(v.targetDir), {
@@ -2757,10 +2763,15 @@ export const RpcParamSchemas = {
         .min(1)
         .max(VISUAL_REVIEW_LIMITS.maxConversationKeyChars)
         .optional(),
+      projectId: z.string().trim().min(1).max(120).optional(),
+      taskCardId: z.string().trim().min(1).max(120).optional(),
       includeClosed: z.boolean().optional().default(false),
     })
     .optional()
     .default({ includeClosed: false }),
+  "visualReview.discoverTargets": z.object({
+    projectId: z.string().trim().min(1).max(200),
+  }),
   "visualReview.submit": z.object({
     sessionId: z.string().trim().min(1).max(120),
     pins: z
@@ -3639,9 +3650,16 @@ export interface RpcResultMap {
   // Web / `nsh` Independent Visual Pin Annotator results
   "visualReview.open": {
     session: VisualReviewSessionDTO;
+    reused?: boolean;
   };
   "visualReview.list": {
     sessions: VisualReviewSessionDTO[];
+  };
+  "visualReview.discoverTargets": {
+    projectId: string;
+    projectName: string | null;
+    rootPath: string;
+    targets: VisualReviewDiscoveredTargetDTO[];
   };
   "visualReview.submit": {
     session: VisualReviewSessionDTO;

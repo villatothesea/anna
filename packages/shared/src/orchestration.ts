@@ -195,9 +195,7 @@ export interface RoleRoutingDecisionDTO {
 }
 
 export const DEFAULT_ORCHESTRATION_SETTINGS: Readonly<OrchestrationSettingsDTO> = {
-  modelConcurrencyLimits: {
-    "claude-opus-5-5": 2,
-  },
+  modelConcurrencyLimits: {},
   releaseMode: "batch_on_release",
   mergePolicy: "on_demand",
   headlessUiTestRedline: true,

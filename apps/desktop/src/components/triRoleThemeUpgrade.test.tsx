@@ -2,6 +2,7 @@ import { expect, open, test } from "nsh/test";
 import { resolveThemeName } from "../i18n";
 import {
   BUILTIN_TRI_ROLE_PRESETS,
+  contrastRatio,
   getThemePalette,
   getTriRolePreset,
   resolveTriRolePaletteTokens,
@@ -117,7 +118,7 @@ test("UI E2E: Unified Appearance Studio (single PREVIEW, 8-theme grid, 16-color 
     platform: "windows",
   });
 
-  // 1. Default theme is Ocean (深海) dark mode
+  // 1. Default theme is Stone (磐石) light mode
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-guardrails");
 
@@ -127,8 +128,8 @@ test("UI E2E: Unified Appearance Studio (single PREVIEW, 8-theme grid, 16-color 
   expect(app.layout("id:settings-surface-live-preview")).toBeNull();
   // P2-1: Theme grid defaults to showing only the active row + "展开全部主题" toggle
   expect(app.layout("id:settings-themes-expand-btn")).not.toBeNull();
-  expect(app.layout("id:settings-preset-ocean")).not.toBeNull();
-  expect(app.layout("id:settings-preset-stone")).toBeNull();
+  expect(app.layout("id:settings-preset-stone")).not.toBeNull();
+  expect(app.layout("id:settings-preset-ocean")).toBeNull();
   await app.press("id:settings-themes-expand-btn");
 
   const appearanceTexts = app.texts().join("\n");
@@ -140,7 +141,7 @@ test("UI E2E: Unified Appearance Studio (single PREVIEW, 8-theme grid, 16-color 
   expect(app.layout("id:settings-surface-nord")).toBeNull();
   expect(app.layout("id:settings-surface-catppuccin")).toBeNull();
   expect(app.layout("id:settings-surface-rose-pine")).toBeNull();
-  expect(app.accessibility("id:settings-preset-ocean")?.selected).toBe(true);
+  expect(app.accessibility("id:settings-preset-stone")?.selected).toBe(true);
 
   // 3-column equal-width rounded-rect theme grid (Forest, Ocean, Canyon on row 1; Stone on row 2)
   // Strictly stays inside settings-theme-studio right edge (zero col-3 clipping)
@@ -168,12 +169,12 @@ test("UI E2E: Unified Appearance Studio (single PREVIEW, 8-theme grid, 16-color 
   expect(normHex(app.viewStyle("id:settings-theme-swatch-accent-ocean")?.backgroundColor)).toBe("#d96b43");
   await app.press("id:settings-mode-dark");
 
-  // Corner radius live tracking updates PREVIEW badge (6px -> 12px) and card geometry
-  expect(app.texts().join("\n")).toContain("PREVIEW · Built from the live tokens · 深海 · 6px");
+  // Corner radius live tracking updates PREVIEW badge (12px -> 8px) and card geometry
+  expect(app.texts().join("\n")).toContain("PREVIEW · Built from the live tokens · 磐石 · 12px");
   await app.clear("id:settings-corner-radius-input");
-  await app.type("id:settings-corner-radius-input", "12");
+  await app.type("id:settings-corner-radius-input", "8");
   await app.submit("id:settings-corner-radius-input");
-  expect(app.texts().join("\n")).toContain("12px");
+  expect(app.texts().join("\n")).toContain("8px");
 
   // Switch to light mode with Forest active
   await app.press("id:settings-mode-light");
@@ -254,7 +255,7 @@ test("UI E2E: Unified Appearance Studio (single PREVIEW, 8-theme grid, 16-color 
   await app.press("id:settings-rail-dark");
 
   // Composer in Forest light mode MUST be pure white floating card (#ffffff), NEVER dark forest (#3b564d)
-  const composerStyle = app.viewStyle("id:orca-composer-panel");
+  const composerStyle = app.viewStyle("id:anna-composer-panel");
   expect(normHex(composerStyle?.backgroundColor)).toBe("#ffffff");
 
   // Accent linkage: Theme Default Accent is pinned first and selected by default; picking a rainbow swatch overrides it; clicking Theme Default restores it
@@ -413,6 +414,9 @@ test("UI E2E: Flush right-edge Agent cutout, global dark-structural CTA buttons,
   expect(app.texts()).not.toContain("返回简报");
   await app.press("id:settings-tab-guardrails");
   await app.press("id:settings-mode-light");
+  if (app.layout("id:settings-preset-forest") === null) {
+    await app.press("id:settings-themes-expand-btn");
+  }
   await app.press("id:settings-preset-forest");
 
   // Settings -> MCP "+ 新建 MCP" button uses dark structural fill (#3b564d)
@@ -876,4 +880,59 @@ test("Unified session horizontal slide: LeftSidebar linear order governs ANNA <-
   expect(app.layout("id:chat-agent-pool-slot1")).not.toBeNull();
   expect(app.layout("id:chat-agent-pool-slot0")).toBeNull();
   app.clock!.resume();
+});
+
+test("C-223/C-226: Stone Dark Plan B (#1A1D1F + #2B2F34 rail) calibrates luminance ladder and preserves Stone Light & other 7 themes", () => {
+  const stonePreset = getTriRolePreset("stone");
+  expect(stonePreset?.dark.secondary).toBe("#2B2F34");
+
+  const stoneDark = getThemePalette("dark", "stone", "cobalt-blue", 12, {
+    triRolePresetId: "stone",
+    sidebarRailStyle: "dark",
+  });
+  expect(stoneDark.sidebarBg).toBe("#2B2F34");
+  expect(stoneDark.bgSidebar).toBe("#171A1C");
+  expect(stoneDark.sidebarLine).toBe("rgba(255, 255, 255, 0.12)");
+  expect(stoneDark.sidebarActiveBg).toBe("#1A1D1F");
+  expect(stoneDark.bgTitlebar).toBe("#171A1C");
+  expect(stoneDark.bgSurface).toBe("#171A1C");
+  expect(stoneDark.bgFloatingPane).toBe("#171A1C");
+  expect(stoneDark.bgBase).toBe("#1A1D1F");
+  expect(stoneDark.bgInput).toBe("#222629");
+  expect(stoneDark.bgHeader).toBe("#222629");
+  expect(stoneDark.bgDiff).toBe("#222629");
+  expect(stoneDark.bgElevated).toBe("#272B2F");
+  expect(stoneDark.bgHover).toBe("#272B2F");
+  expect(stoneDark.textPrimary).toBe("#E9ECEF");
+  expect(stoneDark.textMuted).toBe("#8E969E");
+  expect(stoneDark.lineSubtle).toBe("rgba(255, 255, 255, 0.08)");
+  expect(stoneDark.lineDefault).toBe("#2A2F33");
+  expect(stoneDark.accent).toBe("#6A9BE3");
+  expect(contrastRatio(stoneDark.sidebarTextPrimary, stoneDark.sidebarBg)).toBeGreaterThanOrEqual(10);
+  expect(contrastRatio(stoneDark.textPrimary, stoneDark.bgBase)).toBeGreaterThanOrEqual(12);
+  expect(contrastRatio(stoneDark.textMuted, stoneDark.bgBase)).toBeGreaterThanOrEqual(5.4);
+  expect(contrastRatio(stoneDark.accent, stoneDark.bgBase)).toBeGreaterThanOrEqual(5.5);
+  expect(contrastRatio(stoneDark.accent, stoneDark.bgElevated)).toBeGreaterThanOrEqual(4.5);
+
+  // Follow-canvas rail style in Stone Dark uses recessed #171A1C rather than structural #2B2F34
+  const stoneDarkFollow = getThemePalette("dark", "stone", "cobalt-blue", 12, {
+    triRolePresetId: "stone",
+    sidebarRailStyle: "light",
+  });
+  expect(stoneDarkFollow.sidebarBg).toBe("#171A1C");
+
+  // Stone Light and other dark themes stay unchanged
+  const stoneLight = getThemePalette("light", "stone", "cobalt-blue", 12, {
+    triRolePresetId: "stone",
+    sidebarRailStyle: "dark",
+  });
+  expect(stoneLight.bgBase.toLowerCase()).toBe("#e9ecef");
+  expect(stoneLight.sidebarBg.toLowerCase()).toBe("#383c42");
+
+  const forestDark = getThemePalette("dark", "forest", "morning-gold", 12, {
+    triRolePresetId: "forest",
+    sidebarRailStyle: "dark",
+  });
+  expect(forestDark.bgBase.toLowerCase()).toBe("#101715");
+  expect(forestDark.sidebarBg.toLowerCase()).toBe("#16231f");
 });

@@ -14,7 +14,7 @@
  * - cache-safe input (`turn-input.ts`): system prompt inlined only on the first prompt of a NEW session
  */
 import { PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
-import type { AgentTokenUsageDTO } from "@anna/shared";
+import { ANNA_DAEMON_VERSION, type AgentTokenUsageDTO } from "@anna/shared";
 import type {
   AgentTurnRequest,
   AgentTurnResult,
@@ -1255,7 +1255,7 @@ export class AcpStdioDriver {
         const init = (await raceWithCancel(
           agentApi.request("initialize", {
             protocolVersion: PROTOCOL_VERSION,
-            clientInfo: { name: "annad", version: "1.0.0" },
+            clientInfo: { name: "annad", version: ANNA_DAEMON_VERSION },
             clientCapabilities: {},
           }),
         )) as { agentCapabilities?: AcpAgentProcess["caps"] };

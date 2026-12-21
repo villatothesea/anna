@@ -66,23 +66,46 @@ export function buildTrayTooltip(params: {
   return truncateTrayTooltip(`${prefix} · ${runningText}`);
 }
 
-export function buildTrayStatusLabel(params: {
-  locale: LocaleId;
-  runningTaskLabels: readonly string[];
-}): string {
-  const count = params.runningTaskLabels.length;
-  if (count <= 0) {
-    return t(params.locale, "tray.menuStatusIdle");
-  }
-  const names = params.runningTaskLabels.slice(0, 3).join(", ");
-  const extra = count > 3 ? ` +${count - 3}` : "";
-  return truncateTrayTooltip(
-    t(params.locale, "tray.menuStatusRunning", {
-      count,
-      names: `${names}${extra}`,
-    }),
-    72,
-  );
+/**
+ * Hard upper bound (UTF-16 code units) on every tray right-click menu item label.
+ * Keeping native Win32 HMENU labels ultra-short avoids horizontal menu bloat and prevents
+ * right-edge taskbar clamping from shifting the popup away from the clicked tray icon.
+ */
+export const TRAY_MENU_MAX_LABEL_LENGTH = 12;
+
+export interface TrayMenuCallbacks {
+  onShowMainWindow: () => void;
+  onOpenSettings: () => void;
+  onFullQuit: () => void;
+}
+
+/**
+ * Builds the compact 3-action native system tray right-click menu:
+ * 1) Open ANNA (`打开 ANNA` / `Open ANNA`)
+ * 2) Settings (`设置` / `Settings`)
+ * ---
+ * 3) Quit (`退出` / `Quit`)
+ *
+ * Intentionally omits background status / daemon / worker rows (which live in the hover tooltip)
+ * and shortcut columns so the native tray menu stays narrow and anchored tightly to the icon.
+ * Note: right-click popup placement is handled natively by `nsh`'s `Tray.set({ menu })`.
+ */
+export function buildTrayMenu(locale: LocaleId, callbacks: TrayMenuCallbacks): MenuItem[] {
+  return [
+    {
+      label: t(locale, "tray.menuOpen"),
+      onSelect: () => callbacks.onShowMainWindow(),
+    },
+    {
+      label: t(locale, "tray.menuSettings"),
+      onSelect: () => callbacks.onOpenSettings(),
+    },
+    { type: "separator" },
+    {
+      label: t(locale, "tray.menuQuit"),
+      onSelect: () => callbacks.onFullQuit(),
+    },
+  ];
 }
 
 export interface TrayControllerOptions {
@@ -91,7 +114,7 @@ export interface TrayControllerOptions {
   locale: () => LocaleId;
   isDevMode: () => boolean;
   onShowMainWindow: () => void;
-  onExitUiOnly: () => void;
+  onOpenSettings: () => void;
   onFullQuit: () => void;
   /** Override native Tray module (for deterministic unit tests). */
   tray?: TrayModule;
@@ -136,32 +159,14 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
           isDevMode,
           runningTaskLabels: labels,
         });
-        const statusLabel = buildTrayStatusLabel({
-          locale,
-          runningTaskLabels: labels,
-        });
-        const signature = `${isDevMode ? 1 : 0}|${running ? 1 : 0}|${locale}|${tooltip}|${statusLabel}`;
+        const signature = `${isDevMode ? 1 : 0}|${running ? 1 : 0}|${locale}|${tooltip}`;
         if (signature === lastSignature) return;
 
-        const menu: MenuItem[] = [
-          {
-            label: t(locale, "tray.menuShowWindow"),
-            onSelect: () => options.onShowMainWindow(),
-          },
-          {
-            label: statusLabel,
-            disabled: true,
-          },
-          { type: "separator" },
-          {
-            label: t(locale, "tray.menuExitUiOnly"),
-            onSelect: () => options.onExitUiOnly(),
-          },
-          {
-            label: t(locale, "tray.menuFullQuit"),
-            onSelect: () => options.onFullQuit(),
-          },
-        ];
+        const menu = buildTrayMenu(locale, {
+          onShowMainWindow: options.onShowMainWindow,
+          onOpenSettings: options.onOpenSettings,
+          onFullQuit: options.onFullQuit,
+        });
 
         lastSignature = signature;
         lastIcon = icon;

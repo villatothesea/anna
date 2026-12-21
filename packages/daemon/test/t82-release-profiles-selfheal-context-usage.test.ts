@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RELEASE_AUTO_ARCHIVE_MS, type WorkerErrorCategory } from "@anna/shared";
-import { runMigrationsAndSeed } from "../src/db/schema.ts";
+import { runMigrationsAndSeed, seedDefaultRoleProfilesAndGroups } from "../src/db/schema.ts";
 import {
   acpUsage,
   ClaudeUsageAccumulator,
@@ -44,6 +44,8 @@ async function waitUntil(
 describe("T82: Release Profiles, Agent-Driven Straight-Line Flow, 3-Condition Archive, Silent 1x Crash Self-Heal & Official Context Usage", () => {
   test("T82.1: Multi-channel releaseProfiles CRUD, independent watermarks, milestone vs agent mode (zero duplicate C-xxx), and 3-condition archive", async () => {
     const env = await createTestDaemon();
+    // Simulate an existing DB that has the built-in role profiles seeded prior to v0.1.00
+    seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
     const client = await TestWsClient.connect(env.wsUrl, env.token);
     try {
       const repoDir = await createTestGitRepo(env.tempRoot, "MultiChannelRepo");
@@ -208,6 +210,8 @@ describe("T82: Release Profiles, Agent-Driven Straight-Line Flow, 3-Condition Ar
 
   test("T82.2: Legacy repo with scripts/package-portable.ps1 auto-exposes hasPortablePackager=true", async () => {
     const env = await createTestDaemon();
+    // Simulate an existing DB that has the built-in role profiles seeded prior to v0.1.00
+    seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
     const client = await TestWsClient.connect(env.wsUrl, env.token);
     try {
       const repoDir = await createTestGitRepo(env.tempRoot, "LegacyPortableRepo");
@@ -429,6 +433,8 @@ describe("T82: Release Profiles, Agent-Driven Straight-Line Flow, 3-Condition Ar
 
   test("T82.5: .anna/releases.json auto-discovery + settings override merge, DEV preview non-settling mode, and sequential multi-channel push", async () => {
     const env = await createTestDaemon();
+    // Simulate an existing DB that has the built-in role profiles seeded prior to v0.1.00
+    seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
     const client = await TestWsClient.connect(env.wsUrl, env.token);
     try {
       const repoDir = await createTestGitRepo(env.tempRoot, "DeclarativeReleaseRepo");
@@ -538,6 +544,8 @@ describe("T82: Release Profiles, Agent-Driven Straight-Line Flow, 3-Condition Ar
 
   test("T82.6: Built-in RELEASE role defaults to Gemini Helium High, non-destructively migrates untouched legacy DB rows, and lazily instantiates RELEASE-WORKER without creating C-xxx", async () => {
     const env = await createTestDaemon();
+    // Simulate an existing DB that has the built-in role profiles seeded prior to v0.1.00
+    seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
     const client = await TestWsClient.connect(env.wsUrl, env.token);
     try {
       const releaseRole = env.daemon.repos.roleProfiles.getById("role_release");
@@ -645,6 +653,8 @@ describe("T82: Release Profiles, Agent-Driven Straight-Line Flow, 3-Condition Ar
 
   test("T82.7: Flat checklist persistence (up to 30 items, backward-compatible with legacy group JSON) & post-rebase Git commit SHA auto-backfill", async () => {
     const env = await createTestDaemon();
+    // Simulate an existing DB that has the built-in role profiles seeded prior to v0.1.00
+    seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
     const client = await TestWsClient.connect(env.wsUrl, env.token);
     try {
       const repoDir = await createTestGitRepo(env.tempRoot, "ProvenanceRepo");
@@ -731,6 +741,8 @@ describe("T82: Release Profiles, Agent-Driven Straight-Line Flow, 3-Condition Ar
 
   test("T82.8: Configurable releaseAutoArchiveHours (default 1h, 0=immediate archive on settle & on settings.update, custom hours)", async () => {
     const env = await createTestDaemon();
+    // Simulate an existing DB that has the built-in role profiles seeded prior to v0.1.00
+    seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
     const client = await TestWsClient.connect(env.wsUrl, env.token);
     try {
       // 1) Default releaseAutoArchiveHours is 1 hour

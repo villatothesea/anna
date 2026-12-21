@@ -39,11 +39,24 @@ export type ContextMenuEntry =
       id?: string;
     };
 
+export interface ContextMenuAnchorRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ContextMenuOptions {
   /** Optional handler invoked if the user drags with the right button while the menu is open (returns true to dismiss & hand off). */
   onRightDragMove?: (e: MouseEvent) => boolean;
   /** Optional cleanup callback invoked whenever the menu closes (by action, click-outside, Esc, or drag handoff). */
   onClose?: () => void;
+  /** Optional trigger button rect in root-view coordinates for flush button-anchored placement. */
+  anchorRect?: ContextMenuAnchorRect;
+  /** Preferred vertical opening direction relative to anchor/anchorRect (default `"bottom"`, auto-flips on viewport overflow). */
+  placement?: "bottom" | "top";
+  /** Horizontal alignment relative to anchor/anchorRect (default `"start"`, `"end"` aligns menu right edge with anchor right edge). */
+  align?: "start" | "end";
 }
 
 interface ContextMenuState {
@@ -138,24 +151,47 @@ export function clampContextMenuPosition(
   viewport: { width: number; height: number },
   fontSizePx: number,
   margin = 8,
+  options?: Pick<ContextMenuOptions, "anchorRect" | "placement" | "align">,
 ): { left: number; top: number; width: number } {
   const winW = viewport.width || 1440;
   const winH = viewport.height || 900;
   const menuWidth = estimateContextMenuWidth(entries, fontSizePx, winW - margin * 2);
+  const itemH = Math.max(ITEM_HEIGHT, Math.round(fontSizePx * (18 / 13)) + 14);
   let estH = MENU_PAD_V + 2;
   for (const e of entries) {
-    estH += e.type === "separator" ? SEP_HEIGHT : e.type === "swatches" ? SWATCHES_HEIGHT : ITEM_HEIGHT;
+    estH += e.type === "separator" ? SEP_HEIGHT : e.type === "swatches" ? SWATCHES_HEIGHT : itemH;
   }
-  let left = Math.round(anchor.x);
-  let top = Math.round(anchor.y + 4);
+  const rect = options?.anchorRect;
+  const anchorLeft = rect ? rect.x : anchor.x;
+  const anchorRight = rect ? rect.x + rect.width : anchor.x;
+  const anchorTop = rect ? rect.y : anchor.y;
+  const anchorBottom = rect ? rect.y + rect.height : anchor.y;
+  const align = options?.align ?? "start";
+  const preferredPlacement = options?.placement ?? "bottom";
+  const gap = 4;
+
+  let left = align === "end" ? Math.round(anchorRight - menuWidth) : Math.round(anchorLeft);
   if (left + menuWidth > winW - margin) {
     left = Math.max(margin, Math.round(winW - menuWidth - margin));
   }
-  if (top + estH > winH - margin) {
-    top = Math.round(anchor.y - estH - 4);
+  left = Math.max(margin, left);
+
+  let top: number;
+  if (preferredPlacement === "top") {
+    const aboveTop = Math.round(anchorTop - estH - gap);
+    if (aboveTop >= margin) {
+      top = aboveTop;
+    } else {
+      const belowTop = Math.round(anchorBottom + gap);
+      top = belowTop + estH <= winH - margin ? belowTop : aboveTop;
+    }
+  } else {
+    top = Math.round(anchorBottom + gap);
+    if (top + estH > winH - margin) {
+      top = Math.round(anchorTop - estH - gap);
+    }
   }
   top = Math.min(top, Math.round(winH - estH - margin));
-  left = Math.max(margin, left);
   top = Math.max(margin, top);
   return { left, top, width: menuWidth };
 }
@@ -238,7 +274,7 @@ export function ContextMenuHost(props: ContextMenuHostProps) {
   const clampedPos = () => {
     const m = activeMenu();
     if (!m) return { left: 0, top: 0, width: MENU_MIN_WIDTH };
-    return clampContextMenuPosition(m.anchor, m.entries, windowSize(), fs(13));
+    return clampContextMenuPosition(m.anchor, m.entries, windowSize(), fs(13), 8, m.options);
   };
 
   return (

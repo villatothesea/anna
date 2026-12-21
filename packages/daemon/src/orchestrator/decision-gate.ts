@@ -1,6 +1,5 @@
 /**
- * Persistent One-Tap Decision Gate.
- * Inspired by huacnlee/noop (MIT) src/decisions.ts, extended for cross-restart --resume recovery.
+ * Persistent One-Tap Decision Gate with cross-restart --resume recovery.
  */
 import {
   AnnaRpcError,

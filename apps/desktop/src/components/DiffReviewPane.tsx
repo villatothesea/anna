@@ -612,7 +612,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
           </View>
         </View>
 
-        {/* Compact Orca Lifecycle Strip with Solar Icons */}
+        {/* Compact Worker Lifecycle Strip with Solar Icons */}
         <View
           testID="diff-header-lifecycle-row"
           style={{
@@ -677,7 +677,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
       </View>
 
       {/* =================================================================
-          ORCA ARENA CANDIDATE COMPARISON BAR (Quiet Luminance Selection)
+          ARENA CANDIDATE COMPARISON BAR (Quiet Luminance Selection)
           ================================================================= */}
       <If when={isComparingArena()}>
         <View
@@ -740,19 +740,44 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
                         {cand().cli}
                       </Text>
                     </View>
-                    <Text
-                      style={{
-                        fontFamily: FONT_MONO,
-                        fontSize: fs(11),
-                        color: props.palette().textMuted,
-                        fontVariant: ["tabular-nums"],
-                      }}
-                    >
-                      +{cand().stats.add} -{cand().stats.del} ·{" "}
-                      {cand().verifyPassed
-                        ? `PASS ${cand().verifyDurationMs ?? 0}ms`
-                        : t(store.locale(), "status.running")}
-                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                      <Text
+                        style={{
+                          fontFamily: FONT_MONO,
+                          fontSize: fs(11),
+                          fontWeight: "600",
+                          color: props.palette().greenText,
+                          fontVariant: ["tabular-nums"],
+                        }}
+                      >
+                        {`+${cand().stats.add}`}
+                      </Text>
+                      <Text
+                        style={{
+                          fontFamily: FONT_MONO,
+                          fontSize: fs(11),
+                          fontWeight: "600",
+                          color: props.palette().redText,
+                          fontVariant: ["tabular-nums"],
+                        }}
+                      >
+                        {`-${cand().stats.del}`}
+                      </Text>
+                      <Text
+                        style={{
+                          fontFamily: FONT_MONO,
+                          fontSize: fs(11),
+                          color: props.palette().textMuted,
+                          fontVariant: ["tabular-nums"],
+                        }}
+                      >
+                        {`· ${
+                          cand().verifyPassed
+                            ? `PASS ${cand().verifyDurationMs ?? 0}ms`
+                            : t(store.locale(), "status.running")
+                        }`}
+                      </Text>
+                    </View>
                   </View>
                 );
               }}
@@ -874,17 +899,46 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
             >
               {file().path}
             </Text>
-            <Text
-              style={{
-                fontFamily: FONT_MONO,
-                fontSize: fs(11),
-                color: props.palette().textMuted,
-              }}
+            <View
+              testID="diff-active-file-stats"
+              style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}
             >
-              {agent().merged
-                ? `${t(store.locale(), "diff.mergedSnapshotHint")} · +${file().add} -${file().del}`
-                : `READ-ONLY · +${file().add} -${file().del}`}
-            </Text>
+              <Text
+                style={{
+                  fontFamily: FONT_MONO,
+                  fontSize: fs(11),
+                  color: props.palette().textMuted,
+                }}
+              >
+                {agent().merged
+                  ? `${t(store.locale(), "diff.mergedSnapshotHint")} ·`
+                  : "READ-ONLY ·"}
+              </Text>
+              <Text
+                testID="diff-active-file-stat-add"
+                style={{
+                  fontFamily: FONT_MONO,
+                  fontSize: fs(11),
+                  fontWeight: "600",
+                  color: props.palette().greenText,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {`+${file().add}`}
+              </Text>
+              <Text
+                testID="diff-active-file-stat-del"
+                style={{
+                  fontFamily: FONT_MONO,
+                  fontSize: fs(11),
+                  fontWeight: "600",
+                  color: props.palette().redText,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {`-${file().del}`}
+              </Text>
+            </View>
           </View>
         )}
       </If>

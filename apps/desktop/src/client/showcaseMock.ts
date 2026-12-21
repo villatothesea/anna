@@ -1188,7 +1188,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       {
         id: "acct-agy-1",
         label: "Studio Ultra",
-        accountEmail: "studio@nebula.dev",
+        accountEmail: "studio@example.com",
         planLabel: "Google AI Ultra",
         isActive: true,
         lastLoginAt: now - 3 * hour,
@@ -1198,7 +1198,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       {
         id: "acct-claude-1",
         label: "Studio Max",
-        accountEmail: "claude@nebula.dev",
+        accountEmail: "claude@example.com",
         planLabel: "Claude Max",
         isActive: true,
         lastLoginAt: now - 2 * hour,
@@ -1208,7 +1208,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       {
         id: "acct-codex-1",
         label: "Eng Pro",
-        accountEmail: "eng@nebula.dev",
+        accountEmail: "eng@example.com",
         planLabel: "ChatGPT Pro",
         isActive: true,
         lastLoginAt: now - 5 * hour,
@@ -3508,15 +3508,15 @@ rollout:
     lanPort: 48219,
     lanUrls: ["http://192.168.10.24:48219"],
     relayEnabled: true,
-    relayUrl: "wss://relay.anna.studio",
-    relayUrls: ["wss://relay.anna.studio"],
-    preferredRelayUrl: "wss://relay.anna.studio",
-    activeRelayUrl: "wss://relay.anna.studio",
+    relayUrl: "wss://relay.example.com",
+    relayUrls: ["wss://relay.example.com"],
+    preferredRelayUrl: "wss://relay.example.com",
+    activeRelayUrl: "wss://relay.example.com",
     relaySecretConfigured: true,
     relayStatus: "connected",
     relayError: null,
     pairedDevicesCount: 1,
-    mobileUrl: "https://m.anna.studio/#showcase",
+    mobileUrl: "https://m.example.com/#showcase",
   };
 
   const remoteDevices: PairedDeviceDTO[] = [

@@ -1,6 +1,5 @@
 /**
  * Event-driven Automation Hooks Engine.
- * Inspired by huacnlee/noop (MIT) builtin-routines.ts.
  */
 import type {
   AnnaServerEvent,

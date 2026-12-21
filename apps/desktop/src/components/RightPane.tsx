@@ -39,6 +39,7 @@ import { FileTreePane } from "./FileTreePane";
 import { SolarIcon, type SolarIconName } from "./Icons";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { OverviewPane } from "./OverviewPane";
+import { ReleaseMatrixPane } from "./ReleaseMatrixPane";
 import { ReleaseTimelinePane } from "./ReleaseTimelinePane";
 import { RemotePeerPane, resolveRemotePeerDisplayName } from "./RemotePeerPane";
 import { SettingsAuditTab } from "./SettingsAuditTab";
@@ -63,6 +64,7 @@ export const RIGHT_PANE_VIEW_ORDER: readonly SlidingTabDef<RightPaneViewKind>[] 
   { id: "plugin" },
   { id: "overview" },
   { id: "release_timeline" },
+  { id: "release_matrix" },
   { id: "diff" },
   { id: "settings" },
   { id: "remote_peer" },
@@ -263,6 +265,10 @@ export function RightPane(props: RightPaneProps) {
     projectId: string;
     initialChannel?: string | null;
   } | null>(null);
+  const lastReleaseMatrixTarget = signal<{
+    projectId: string;
+    initialChannel?: string | null;
+  } | null>(null);
   const pluginWorkspaceId = () => store.activeProjectId() || "anna";
   effect(() => {
     const v = view();
@@ -270,6 +276,12 @@ export function RightPane(props: RightPaneProps) {
     if (v.kind === "remote_peer") lastRemotePeerId.set(v.peerId);
     if (v.kind === "release_timeline") {
       lastReleaseTimelineTarget.set({
+        projectId: v.projectId,
+        initialChannel: v.initialChannel ?? null,
+      });
+    }
+    if (v.kind === "release_matrix") {
+      lastReleaseMatrixTarget.set({
         projectId: v.projectId,
         initialChannel: v.initialChannel ?? null,
       });
@@ -352,6 +364,7 @@ export function RightPane(props: RightPaneProps) {
     if (v.kind === "plugin") return "widget";
     if (v.kind === "remote_peer") return "globe";
     if (v.kind === "release_timeline") return "clock";
+    if (v.kind === "release_matrix") return "box";
     return "settings";
   };
 
@@ -403,6 +416,14 @@ export function RightPane(props: RightPaneProps) {
       const suffix = t(store.locale(), "releaseTimeline.headerSuffix");
       return proj?.name ? `${proj.name} · ${suffix}` : t(store.locale(), "releaseTimeline.headerFallback");
     }
+    if (v.kind === "release_matrix") {
+      const proj =
+        store.activeProjects().find((p) => p.id === v.projectId) ??
+        store.archivedProjects().find((p) => p.id === v.projectId) ??
+        null;
+      const suffix = t(store.locale(), "releaseMatrix.headerSuffix");
+      return proj?.name ? `${proj.name} · ${suffix}` : t(store.locale(), "releaseMatrix.headerFallback");
+    }
     return t(store.locale(), "rightPane.tabSettings");
   };
 
@@ -412,6 +433,30 @@ export function RightPane(props: RightPaneProps) {
       return v.path?.trim() || undefined;
     }
     return undefined;
+  };
+
+  const backButtonMeta = () => {
+    const v = view();
+    const loc = store.locale();
+    if (v.kind === "diff" && v.returnTo?.kind === "release_timeline") {
+      return {
+        label: t(loc, "rightPane.backToTimeline"),
+        a11y: t(loc, "rightPane.backToTimelineA11y"),
+        showLabel: true,
+      };
+    }
+    if (v.kind === "diff" && v.returnTo?.kind === "release_matrix") {
+      return {
+        label: t(loc, "rightPane.backToMatrix"),
+        a11y: t(loc, "rightPane.backToMatrixA11y"),
+        showLabel: true,
+      };
+    }
+    return {
+      label: t(loc, "rightPane.backToBriefing"),
+      a11y: t(loc, "rightPane.backToBriefingA11y"),
+      showLabel: false,
+    };
   };
 
   const imgStageBg = () => {
@@ -450,11 +495,11 @@ export function RightPane(props: RightPaneProps) {
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: LAYOUT_SPACE.inlineGroup, flex: 1, minWidth: 0 }}>
-          {/* Single circular `←` back to ANNA's Debrief from ANY right-pane sub-view (display toggle avoids hot-switch remount/re-measure) */}
+          {/* Back button: returns to parent view (Timeline / Matrix) when inspecting Diff from there, else ANNA's Debrief */}
           <View
             role="button"
             testID="right-back-overview-btn"
-            accessibilityLabel={t(store.locale(), "rightPane.backToBriefingA11y")}
+            accessibilityLabel={backButtonMeta().a11y}
             tooltip={
               <Tooltip
                 placement="bottom"
@@ -474,17 +519,18 @@ export function RightPane(props: RightPaneProps) {
                     color: props.palette().textPrimary,
                   }}
                 >
-                  {t(store.locale(), "rightPane.backToBriefing")}
+                  {backButtonMeta().label}
                 </Text>
               </Tooltip>
             }
-            onPress={() => store.showOverviewView()}
+            onPress={() => store.returnFromDiffView()}
             hoverStyle={{ backgroundColor: props.palette().bgHover }}
             style={{
               ...HOVER_TRANSITION,
               display: view().kind !== "overview" ? "flex" : "none",
-              width: 28,
-              height: 28,
+              ...(backButtonMeta().showLabel
+                ? { paddingHorizontal: 9, height: 28, flexDirection: "row" as const, gap: 4 }
+                : { width: 28, height: 28 }),
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: props.palette().bgSurface,
@@ -496,6 +542,20 @@ export function RightPane(props: RightPaneProps) {
             }}
           >
             <SolarIcon name="arrow-left" size={14} color={props.palette().textPrimary} />
+            <If when={backButtonMeta().showLabel}>
+              <Text
+                testID="right-back-label"
+                style={{
+                  fontFamily: FONT_SANS,
+                  fontSize: fs(11.5),
+                  fontWeight: "600",
+                  color: props.palette().textPrimary,
+                  numberOfLines: 1,
+                }}
+              >
+                {backButtonMeta().label}
+              </Text>
+            </If>
           </View>
 
           <View style={{ display: view().kind !== "overview" ? "flex" : "none", flexShrink: 0 }}>
@@ -635,6 +695,30 @@ export function RightPane(props: RightPaneProps) {
               <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
                 <If when={Boolean(activeProjectId())}>
                   <ReleaseTimelinePane
+                    store={store}
+                    palette={props.palette}
+                    themeMode={props.themeMode}
+                    projectId={activeProjectId}
+                    initialChannel={activeInitialChannel}
+                  />
+                </If>
+              </View>
+            );
+          }
+          if (slotKind === "release_matrix") {
+            const activeTarget = () => {
+              const v = view();
+              if (v.kind === "release_matrix") {
+                return { projectId: v.projectId, initialChannel: v.initialChannel ?? null };
+              }
+              return lastReleaseMatrixTarget();
+            };
+            const activeProjectId = () => activeTarget()?.projectId ?? "";
+            const activeInitialChannel = () => activeTarget()?.initialChannel ?? null;
+            return (
+              <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
+                <If when={Boolean(activeProjectId())}>
+                  <ReleaseMatrixPane
                     store={store}
                     palette={props.palette}
                     themeMode={props.themeMode}

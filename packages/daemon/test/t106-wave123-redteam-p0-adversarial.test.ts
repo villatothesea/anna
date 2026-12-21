@@ -20,6 +20,7 @@ import {
 import { runAnnaCli } from "../src/cli/anna-cli.ts";
 import { isPrivateOrMetadataHost, probeCustomEndpoint } from "../src/cli-supply/endpoint-probe.ts";
 import { AnnaDaemon } from "../src/daemon.ts";
+import { seedDefaultRoleProfilesAndGroups } from "../src/db/schema.ts";
 import { scanGlobalMemoryContent } from "../src/db/memory-security.ts";
 import { redactSensitiveText } from "../src/diagnostics/diagnostics.service.ts";
 import { buildClaudePermissionArgs } from "../src/harness/claude-driver.ts";
@@ -380,8 +381,9 @@ describe("T106 Wave 1+2+3 Red-Team Adversarial P0 & P1 Regression Suite (Live An
     mkdirSync(join(repoDir, ".anna"), { recursive: true });
     mkdirSync(wtDir, { recursive: true });
 
-    // P0-07: Cold start automatically seeded built-in `prof_pr_reviewer`!
-    expect(daemon.repos.agentProfiles.getProfile("prof_pr_reviewer")).not.toBeNull();
+    // v0.1.00 fresh-install invariant: cold start leaves agent_profiles & role_profiles empty (zero auto-seeded roles)
+    expect(daemon.repos.agentProfiles.getProfile("prof_pr_reviewer")).toBeNull();
+    expect(daemon.repos.roleProfiles.list()).toEqual([]);
 
     // P0-06: `anna.yaml` rejecting NODE_OPTIONS & PATH override + NTFS ADS / trailing dot
     const badEnvYaml = parseAnnaYaml("version: 1\nworktree:\n  env:\n    NODE_OPTIONS: --require evil.js\n", repoDir);
@@ -486,6 +488,8 @@ describe("T106 Wave 1+2+3 Red-Team Adversarial P0 & P1 Regression Suite (Live An
 
   test("P0-10 + P0-11 + P0-12 + P0-13 + P1s: Real anna CLI over live /rpc, CollabBus FIFO/depth/event wiring, Presence/E2EE, PluginV2 zero echo, Memory NFKC, SSRF & Diagnostics", async () => {
     const { dir, annaHome, daemon, info } = await startLiveDaemon({ writeDiscoveryFile: true });
+    seedDefaultRoleProfilesAndGroups(daemon.sqlite.db);
+    daemon.repos.agentProfiles.seedBuiltinProfiles();
     const repoDir = join(dir, "proj4");
     mkdirSync(repoDir, { recursive: true });
     const proj = await daemon.projectService.createProject({ name: "LiveCliProj", rootPath: repoDir });
@@ -916,6 +920,8 @@ describe("T106 Wave 1+2+3 Red-Team Adversarial P0 & P1 Regression Suite (Live An
     }
 
     // R2-P0-05: automationLocked Worker cannot switch to writable profile or clear profile
+    seedDefaultRoleProfilesAndGroups(daemon.sqlite.db);
+    daemon.repos.agentProfiles.seedBuiltinProfiles();
     const lockedSa = daemon.repos.subAgents.create({
       projectId: proj.id,
       code: "LOCKED-PR",

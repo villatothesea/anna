@@ -62,36 +62,36 @@ test("DeliverablesPanel pure helpers: web URL detection, kind visuals & project-
 
   // C-078: Deliverable local path resolution (relative -> project root, Windows backslash normalization)
   expect(isAbsoluteDeliverablePath("docs/design/anna-anatomy-website-demo.html")).toBe(false);
-  expect(isAbsoluteDeliverablePath("C:\\Workspace\\anna\\docs\\demo.html")).toBe(true);
-  expect(isAbsoluteDeliverablePath("C:/Workspace/anna/docs/demo.html")).toBe(true);
+  expect(isAbsoluteDeliverablePath("C:\\workspace\\project\\docs\\demo.html")).toBe(true);
+  expect(isAbsoluteDeliverablePath("C:/workspace/project/docs/demo.html")).toBe(true);
   expect(isAbsoluteDeliverablePath("/Users/dev/anna/docs/spec.md")).toBe(true);
 
   expect(
     resolveDeliverableLocalPath(
       "docs/design/anna-anatomy-website-demo.html",
-      "C:\\Workspace\\anna",
+      "C:\\workspace\\project",
     ),
-  ).toBe("C:\\Workspace\\anna\\docs\\design\\anna-anatomy-website-demo.html");
+  ).toBe("C:\\workspace\\project\\docs\\design\\anna-anatomy-website-demo.html");
   expect(
     resolveDeliverableLocalPath(
       "./docs/design/2026-12-18-anna-anatomy-website-spec.md",
-      "C:/Workspace/anna/",
+      "C:/workspace/project/",
     ),
-  ).toBe("C:\\Workspace\\anna\\docs\\design\\2026-12-18-anna-anatomy-website-spec.md");
+  ).toBe("C:\\workspace\\project\\docs\\design\\2026-12-18-anna-anatomy-website-spec.md");
   expect(
-    resolveDeliverableLocalPath("E:/Output/demo.html", "C:\\Workspace\\anna"),
+    resolveDeliverableLocalPath("E:/Output/demo.html", "C:\\workspace\\project"),
   ).toBe("E:\\Output\\demo.html");
   expect(
-    resolveDeliverableLocalPath("docs/design/demo.html#hero", "C:\\Workspace\\anna"),
-  ).toBe("C:\\Workspace\\anna\\docs\\design\\demo.html#hero");
+    resolveDeliverableLocalPath("docs/design/demo.html#hero", "C:\\workspace\\project"),
+  ).toBe("C:\\workspace\\project\\docs\\design\\demo.html#hero");
   expect(resolveDeliverableLocalPath("docs/spec.md", "/Users/dev/anna")).toBe(
     "/Users/dev/anna/docs/spec.md",
   );
   expect(
-    resolveDeliverableLocalPath("https://preview.example.com/v2", "C:\\Workspace\\anna"),
+    resolveDeliverableLocalPath("https://preview.example.com/v2", "C:\\workspace\\project"),
   ).toBe("https://preview.example.com/v2");
   expect(
-    resolveDeliverableLocalPath("../../Windows/System32/cmd.exe", "C:\\Workspace\\anna"),
+    resolveDeliverableLocalPath("../../Windows/System32/cmd.exe", "C:\\workspace\\project"),
   ).toBe("../../Windows/System32/cmd.exe");
 });
 
@@ -225,7 +225,7 @@ test("DeliverablesPanel headless UI: renders above Project Overview, compacts wh
   });
   expect(rpcCalls("deliverables.markViewed").length).toBe(markViewedCountBeforeReveal);
 
-  // 5b. C-078: Relative-path pending deliverable resolves against project root (`C:\Workspace\anna`)
+  // 5b. C-078: Relative-path pending deliverable resolves against project root (`C:\workspace\project`)
   //     with Windows backslashes on BOTH reveal-in-folder and row open!
   await app.host.send("anna.event", {
     seqId: 91045,
@@ -245,14 +245,14 @@ test("DeliverablesPanel headless UI: renders above Project Overview, compacts wh
   const markViewedBeforeRelReveal = rpcCalls("deliverables.markViewed").length;
   await app.press("id:deliverable-reveal-deliv_rel_html");
   expect(rpcCalls("fs.openPath").at(-1)?.params).toEqual({
-    path: "C:\\Workspace\\anna\\docs\\design\\anna-anatomy-website-demo.html",
+    path: "C:\\workspace\\project\\docs\\design\\anna-anatomy-website-demo.html",
     mode: "reveal",
   });
   expect(rpcCalls("deliverables.markViewed").length).toBe(markViewedBeforeRelReveal);
 
   await app.press("id:deliverable-row-deliv_rel_html");
   expect(rpcCalls("fs.openPath").at(-1)?.params).toEqual({
-    path: "C:\\Workspace\\anna\\docs\\design\\anna-anatomy-website-demo.html",
+    path: "C:\\workspace\\project\\docs\\design\\anna-anatomy-website-demo.html",
     mode: "browser",
   });
   await app.press("id:deliverable-archive-deliv_rel_html");
@@ -330,14 +330,14 @@ test("DeliverablesPanel headless UI: renders above Project Overview, compacts wh
   expect(app.layout("id:briefing-deliverables-history-show-more")).not.toBeNull();
   await app.press("id:deliverable-reveal-deliv_hist_rel");
   expect(rpcCalls("fs.openPath").at(-1)?.params).toEqual({
-    path: "C:\\Workspace\\anna\\docs\\design\\2026-12-18-anna-anatomy-website-spec.md",
+    path: "C:\\workspace\\project\\docs\\design\\2026-12-18-anna-anatomy-website-spec.md",
     mode: "reveal",
   });
   // Clicking a historical `web` relative-path `.html` row (even when projectId is null and only projectName matches)
   // resolves against the matched project root and opens in browser!
   await app.press("id:deliverable-row-deliv_hist_web_rel");
   expect(rpcCalls("fs.openPath").at(-1)?.params).toEqual({
-    path: "C:\\Workspace\\anna\\docs\\design\\anna-anatomy-website-demo.html",
+    path: "C:\\workspace\\project\\docs\\design\\anna-anatomy-website-demo.html",
     mode: "browser",
   });
   // First 10 mounted; 16th item hidden until Show More

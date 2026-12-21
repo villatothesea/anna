@@ -12,9 +12,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { BUILTIN_ORCHESTRATION_SKILLS } from "@anna/shared";
+import { ANNA_DAEMON_VERSION, BUILTIN_ORCHESTRATION_SKILLS } from "@anna/shared";
 
-export const ANNA_CLI_VERSION = "2.3.0";
+export const ANNA_CLI_VERSION = ANNA_DAEMON_VERSION;
 
 export interface LiveSkillGuideDef {
   slug: string;

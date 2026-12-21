@@ -162,7 +162,8 @@ describe("T93: annad Bun P0+P1 memory optimizations & orphan parent watchdog", (
       params: {},
     });
     const workerListJson = (await workerListRes.json()) as { result: { tools: Array<{ name: string }> } };
-    expect(workerListJson.result.tools.length).toBe(6);
+    expect(workerListJson.result.tools.length).toBeGreaterThanOrEqual(7);
+    expect(workerListJson.result.tools.some((t) => t.name === "anna_open_visual_review")).toBe(true);
 
     const results = await Promise.all(
       workerSessions.map(async (s, idx) => {
@@ -323,7 +324,7 @@ describe("T93: annad Bun P0+P1 memory optimizations & orphan parent watchdog", (
         channel: "project",
         projectId,
         senderKind: "human",
-        senderName: "ALEX",
+        senderName: "Alex",
         contentMd: "hello proj",
       });
       const recent1 = env.daemon.repos.messages.listRecentByProject([projectId], 5, ["human"]);

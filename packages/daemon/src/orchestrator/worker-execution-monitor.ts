@@ -1,15 +1,15 @@
 /**
  * Worker Execution Status Monitor & Structured Error Classifier.
  *
- * Absorbs Paseo's failure classification, reset-window hint extraction, and actionable
- * recovery-hint design, adapted to ANNA's two-tier (ANNA Global -> Project Worker) Auto-Wake
+ * Implements structured failure classification, reset-window hint extraction, and actionable
+ * recovery hints tailored to ANNA's two-tier (ANNA Global -> Project Worker) Auto-Wake
  * pipeline:
  *  - Classifies stderr, RPC errors, non-zero exit codes, and stream error replies into
  *    structured categories (`quota_exceeded`, `network_error`, `auth_error`,
  *    `model_unavailable`, `empty_turn_abort`, `process_error`).
  *  - Detects silent ACP/CLI "empty turn aborts" (0 tool calls, 0 text output, 0 diff,
  *    no checklist progress, no handoff) so they NEVER masquerade as normal `waiting`.
- *  - Produces concise truncated summaries + Paseo-style actionable recovery hints so ANNA
+ *  - Produces concise truncated summaries + actionable recovery hints so ANNA
  *    can immediately intervene (switch CLI/model, re-dispatch, or report to user).
  */
 import type { CliDriverId, WorkerErrorCategory } from "@anna/shared";
@@ -24,7 +24,7 @@ export interface WorkerExecutionDiagnosis {
   label: string;
   /** Truncated human-readable error summary (<= 360 chars). */
   message: string;
-  /** Paseo-style actionable recovery suggestion for ANNA / user. */
+  /** Actionable recovery suggestion for ANNA / user. */
   recoveryHint: string;
   /** Optional parsed quota/rate-limit reset hint (e.g. "5m", "14:00 UTC"). */
   retryAfterHint?: string | null;
@@ -58,7 +58,7 @@ export interface EvaluateWorkerTurnInput {
 const MAX_ERROR_MESSAGE_LEN = 360;
 
 /**
- * Category metadata & Paseo-style recovery hints.
+ * Category metadata & recovery hints.
  */
 const CATEGORY_META: Record<
   WorkerErrorCategory,
@@ -205,7 +205,7 @@ const EXTRA_NETWORK_ERROR_PATTERNS: readonly RegExp[] = [
   /网络(?:异常|中断|超时|连接失败)/,
 ];
 
-/** Paseo-inspired reset-window extraction from quota / rate-limit errors. */
+/** Reset-window extraction from quota / rate-limit errors. */
 const RETRY_AFTER_RE =
   /(?:resets?\s+(?:at|in)\s+([^.,;\n]{2,40})|resets?\s+([0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm|utc|cst|gmt)?[^.,;\n]{0,24})|try\s+again\s+(?:in|after)\s+([^.,;\n]{2,32})|retry[\s-]+after[:\s]+([^.,;\n]{2,24}))/i;
 

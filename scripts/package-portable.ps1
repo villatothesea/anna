@@ -85,7 +85,7 @@ $ResolvedOutDir = $ResolvedOutDir.TrimEnd("\")
 $MetaInstallDir = if (-not [string]::IsNullOrWhiteSpace($TargetInstallDir)) {
   [System.IO.Path]::GetFullPath($TargetInstallDir)
 } elseif ($IsReadyOutput) {
-  "C:\Program Files\ANNA"
+  "C:\Programs\ANNA"
 } else {
   $ResolvedOutDir
 }

@@ -41,7 +41,7 @@ test("Calendar: multi-day bar spans the month row, week/day views show all-day l
   const app = await openCalendar();
   const texts = app.texts().join("\n");
   // Demo seeds a 4-day all-day sprint starting today.
-  expect(texts).toContain("QuairMatrix · 日历 2.0 联调冲刺（跨 4 天）");
+  expect(texts).toContain("App-Core · 日历 2.0 联调冲刺（跨 4 天）");
   expect(app.layout("id:cal-month-view")).not.toBeNull();
 
   await app.press("id:cal-view-week");

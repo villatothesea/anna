@@ -20,13 +20,13 @@ describe("T60: Project '+' Standby Direct-Chat Agent Spawn & Pre-Flight Failure 
     });
 
     try {
-      const plainDir = join(env.tempRoot, "quair-matrix");
+      const plainDir = join(env.tempRoot, "demo-app");
       mkdirSync(plainDir, { recursive: true });
-      writeFileSync(join(plainDir, "README.md"), "# QuairMatrix\n", "utf8");
+      writeFileSync(join(plainDir, "README.md"), "# DemoApp\n", "utf8");
 
       const client = await TestWsClient.connect(env.wsUrl, env.token);
       const { project } = await client.call("project.create", {
-        name: "QuairMatrix",
+        name: "DemoApp",
         rootPath: plainDir,
         orchestratorCli: "claude",
       });
@@ -106,13 +106,13 @@ describe("T60: Project '+' Standby Direct-Chat Agent Spawn & Pre-Flight Failure 
     });
 
     try {
-      const plainDir = join(env.tempRoot, "quair-matrix-inst");
+      const plainDir = join(env.tempRoot, "demo-app-inst");
       mkdirSync(plainDir, { recursive: true });
       writeFileSync(join(plainDir, "notes.txt"), "hello\n", "utf8");
 
       const client = await TestWsClient.connect(env.wsUrl, env.token);
       const { project } = await client.call("project.create", {
-        name: "QuairMatrixInst",
+        name: "DemoAppInst",
         rootPath: plainDir,
         orchestratorCli: "claude",
       });
@@ -158,12 +158,12 @@ describe("T60: Project '+' Standby Direct-Chat Agent Spawn & Pre-Flight Failure 
     });
 
     try {
-      const plainDir = join(env.tempRoot, "quair-matrix-fail");
+      const plainDir = join(env.tempRoot, "demo-app-fail");
       mkdirSync(plainDir, { recursive: true });
 
       const client = await TestWsClient.connect(env.wsUrl, env.token);
       const { project } = await client.call("project.create", {
-        name: "QuairMatrixFail",
+        name: "DemoAppFail",
         rootPath: plainDir,
         orchestratorCli: "claude",
       });

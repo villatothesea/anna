@@ -374,8 +374,8 @@ describe("T48: Two-Tier Architecture Phase 2 — ANNA Direct-Control MCP, Anti-B
       });
 
       // 1. Static byte-identical ANNA system prompt without anna_dispatch_to_project or project internals
-      const sys1 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "ALEX" });
-      const sys2 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "ALEX" });
+      const sys1 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "Alex" });
+      const sys2 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "Alex" });
       expect(sys1).toBe(sys2);
       expect(sys1).not.toContain("anna_dispatch_to_project");
       expect(sys1).not.toContain(repoDir);

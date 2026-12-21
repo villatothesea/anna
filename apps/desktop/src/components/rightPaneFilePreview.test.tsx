@@ -37,7 +37,7 @@ test("RightPane file preview: clicking Markdown & anchored code links in replies
         senderKind: "anna",
         senderName: "ANNA",
         contentMd:
-          "规范文档：[PROJECT_GOALS.md](file:///C:/Workspace/anna/docs/PROJECT_GOALS.md)\n\n核心实现：[env-isolator.ts](file:///C:/Workspace/anna/packages/daemon/env-isolator.ts#L10-L20)。",
+          "规范文档：[PROJECT_GOALS.md](file:///C:/workspace/project/docs/PROJECT_GOALS.md)\n\n核心实现：[env-isolator.ts](file:///C:/workspace/project/packages/daemon/env-isolator.ts#L10-L20)。",
         createdAt: Date.now(),
       },
     },
@@ -56,7 +56,7 @@ test("RightPane file preview: clicking Markdown & anchored code links in replies
   expect(app.texts()).toContain("MD · PROJECT_GOALS.md");
   const mdReads = rpcPosts(app, "fs.readFile");
   expect(mdReads[mdReads.length - 1]?.params?.path).toBe(
-    "C:\\Workspace\\anna\\docs\\PROJECT_GOALS.md",
+    "C:\\workspace\\project\\docs\\PROJECT_GOALS.md",
   );
 
   // 2. Toggle Markdown reader to raw source view and back to rendered preview
@@ -70,7 +70,7 @@ test("RightPane file preview: clicking Markdown & anchored code links in replies
   await app.press("id:right-md-open-external-btn");
   const mdExtOpen = rpcPosts(app, "fs.openPath");
   expect(mdExtOpen[mdExtOpen.length - 1]?.params?.path).toBe(
-    "C:\\Workspace\\anna\\docs\\PROJECT_GOALS.md",
+    "C:\\workspace\\project\\docs\\PROJECT_GOALS.md",
   );
   expect(mdExtOpen[mdExtOpen.length - 1]?.params?.mode).toBe("open");
 
@@ -88,7 +88,7 @@ test("RightPane file preview: clicking Markdown & anchored code links in replies
   expect(app.texts()).toContain("L10–L20");
   const codeReads = rpcPosts(app, "fs.readFile");
   expect(codeReads[codeReads.length - 1]?.params?.path).toBe(
-    "C:\\Workspace\\anna\\packages\\daemon\\env-isolator.ts",
+    "C:\\workspace\\project\\packages\\daemon\\env-isolator.ts",
   );
   expect(codeReads[codeReads.length - 1]?.params?.line).toBe(10);
   expect(codeReads[codeReads.length - 1]?.params?.endLine).toBe(20);
@@ -97,7 +97,7 @@ test("RightPane file preview: clicking Markdown & anchored code links in replies
   await app.press("id:right-code-open-external-btn");
   const codeExtOpen = rpcPosts(app, "fs.openPath");
   expect(codeExtOpen[codeExtOpen.length - 1]?.params?.path).toBe(
-    "C:\\Workspace\\anna\\packages\\daemon\\env-isolator.ts",
+    "C:\\workspace\\project\\packages\\daemon\\env-isolator.ts",
   );
   expect(codeExtOpen[codeExtOpen.length - 1]?.params?.mode).toBe("open");
 
@@ -159,7 +159,7 @@ test("resolveFileViewerDisplayName resolves SKILL.md to explicit title, frontmat
   // Ordinary Markdown & code files keep their normal basename
   expect(
     resolveFileViewerDisplayName({
-      path: "C:\\Workspace\\anna\\docs\\PROJECT_GOALS.md",
+      path: "C:\\workspace\\project\\docs\\PROJECT_GOALS.md",
     }),
   ).toBe("PROJECT_GOALS.md");
 });

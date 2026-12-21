@@ -13,6 +13,7 @@ import type {
   SystemStatusResult,
 } from "@anna/shared";
 import {
+  ANNA_DAEMON_VERSION,
   AnnaRpcError,
   clampSidechatContext,
   getSerializableRbacMatrix,
@@ -335,7 +336,7 @@ export class AnnaDaemon {
   constructor(options?: AnnaDaemonOptions) {
     this.paths = resolveAnnaPaths(options?.annaHome);
     ensureAnnaDirectories(this.paths);
-    this.version = options?.version ?? "1.0.0";
+    this.version = options?.version ?? ANNA_DAEMON_VERSION;
     this.authToken = options?.authToken ?? randomBytes(32).toString("hex");
     this.startedAt = Date.now();
     this.writeDiscoveryFile = options?.writeDiscoveryFile ?? true;
@@ -553,6 +554,7 @@ export class AnnaDaemon {
       fastshManager: this.fastshManager,
       cargoCacheManager: this.cargoCacheManager,
       customToolsService: this.customToolsService,
+      getVisualReviewService: () => this.visualReviewService,
     });
 
     this.fastshManager.setWorkerReloadHooks({
@@ -663,6 +665,37 @@ export class AnnaDaemon {
       getGatewayPort: () => this.gateway?.port ?? 0,
       resolveSubAgentProjectId: (subAgentId) =>
         this.repos.subAgents.getById(subAgentId)?.projectId ?? null,
+      resolveProject: (projectRef) => {
+        const proj =
+          this.repos.projects.getById(projectRef) ?? this.repos.projects.getByIdOrName(projectRef);
+        return proj ? { id: proj.id, name: proj.name, rootPath: proj.rootPath } : null;
+      },
+      resolveTaskCard: (cardRef, projectId) => {
+        const card =
+          this.repos.taskCards.getById(cardRef) ??
+          (projectId ? this.repos.taskCards.getByCode(projectId, cardRef) : null);
+        return card
+          ? {
+              id: card.id,
+              projectId: card.projectId,
+              code: card.code,
+              title: card.title,
+              subAgentId: card.subAgentId,
+            }
+          : null;
+      },
+      resolveActiveTaskCardBySubAgent: (subAgentId) => {
+        const card = this.repos.taskCards.findActiveBySubAgent(subAgentId);
+        return card
+          ? {
+              id: card.id,
+              projectId: card.projectId,
+              code: card.code,
+              title: card.title,
+              subAgentId: card.subAgentId,
+            }
+          : null;
+      },
       dispatchToConversation: async ({ conversationKey, text, deliveryMode, principal }) => {
         const parsed = parseConversationKey(conversationKey);
         if (!parsed) {
@@ -1108,7 +1141,6 @@ export class AnnaDaemon {
       return this.getDiscoveryInfo();
     }
     this.projectService.backfillMissingLogos({ includeArchived: true });
-    this.repos.agentProfiles.seedBuiltinProfiles();
     this.lifecycleService.backfillArchivedMergedChecklists();
     this.taskCardService.backfillActiveWorkersOnBoot();
     this.taskCardService.reconcileZombieCardsOnBoot();
@@ -1293,7 +1325,7 @@ export class AnnaDaemon {
       }, 2_000);
       this.bootTrimTimer.unref?.();
     }
-    // Paseo-style startup auto-recovery: runs asynchronously without blocking daemon startup.
+    // Startup auto-recovery: runs asynchronously without blocking daemon startup.
     void this.startupRecovery.triggerAsync().catch((err) => {
       console.warn("[annad] startup recovery failed:", err);
     });
@@ -3297,6 +3329,8 @@ export class AnnaDaemon {
       // ---- Web / `nsh` Independent Visual Pin Annotator (`visualReview.*`) ----
       "visualReview.open": (params) => this.visualReviewService.open(params),
       "visualReview.list": (params) => this.visualReviewService.list(params),
+      "visualReview.discoverTargets": (params) =>
+        this.visualReviewService.discoverTargets(params.projectId),
       "visualReview.submit": (params, ctx) => this.visualReviewService.submit(params, ctx.principal),
       "visualReview.close": (params) => this.visualReviewService.close(params.sessionId),
 
@@ -3514,14 +3548,10 @@ export class AnnaDaemon {
       "rbac.getMatrix": () => getSerializableRbacMatrix(),
 
       // ---- Wave 2 N-P0-1 + C-113: Unified Role/Profile Catalog, Bot ToolPolicy & ProjectTeamTemplate ----
-      "profile.list": (params) => {
-        this.repos.agentProfiles.seedBuiltinProfiles();
-        return {
-          profiles: listUnifiedAgentProfileViews(this.repos, params.includeBuiltin),
-        };
-      },
+      "profile.list": (params) => ({
+        profiles: listUnifiedAgentProfileViews(this.repos, params.includeBuiltin),
+      }),
       "profile.get": (params) => {
-        this.repos.agentProfiles.seedBuiltinProfiles();
         const resolved = resolveUnifiedRoleOrProfile(this.repos, params.profileId);
         if (!resolved) return { profile: null };
         const profile = resolved.roleProfile
@@ -3533,7 +3563,6 @@ export class AnnaDaemon {
         return { profile };
       },
       "profile.upsert": (params) => {
-        this.repos.agentProfiles.seedBuiltinProfiles();
         const existingRole = params.id ? this.repos.roleProfiles.getByIdOrCode(params.id) : null;
         if (existingRole) {
           const updatedRole = this.repos.roleProfiles.update(existingRole.id, {
@@ -3618,7 +3647,6 @@ export class AnnaDaemon {
         };
       },
       "team.applyToProject": async (params) => {
-        this.repos.agentProfiles.seedBuiltinProfiles();
         const team = this.repos.agentProfiles.getTeam(params.teamId);
         if (!team) {
           throw new AnnaRpcError("NOT_FOUND", `Team template not found: ${params.teamId}`, JSON_RPC_ERRORS.NOT_FOUND);
@@ -3790,7 +3818,6 @@ export class AnnaDaemon {
         };
       },
       "subagent.setProfile": (params) => {
-        this.repos.agentProfiles.seedBuiltinProfiles();
         const existing = this.repos.subAgents.getById(params.subAgentId);
         if (!existing) {
           throw new AnnaRpcError("NOT_FOUND", `Sub-agent not found: ${params.subAgentId}`, JSON_RPC_ERRORS.NOT_FOUND);

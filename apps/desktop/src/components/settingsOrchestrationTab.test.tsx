@@ -600,7 +600,7 @@ test("C-064: resolveModelContextOptions, groupSkillsForRolePicker & Composer Mod
     platform: "windows",
   });
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:paseo-model-picker")).not.toBeNull();
+  expect(app.layout("id:anna-model-picker")).not.toBeNull();
   expect(app.layout("id:picker-ctx-200k")).not.toBeNull();
   expect(app.layout("id:picker-ctx-1m")).not.toBeNull();
   await app.press("id:picker-ctx-200k");

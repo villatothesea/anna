@@ -164,7 +164,7 @@ test("V2 LeftSidebar clean project/sub-agent cards (no checklist/pulse/focus-bar
   expect(app.layout("id:new-proj-dir-browser")).toBeNull();
   await app.press("id:new-proj-confirm-btn");
   expect(app.layout("id:modal-new-project-card")).toBeNull();
-  expect(app.texts().join("\n")).toContain("VibeCoding");
+  expect(app.texts().join("\n")).toContain("workspace");
   // Re-open modal via ANNA '+' add menu to verify cancel button also closes cleanly
   await app.press("id:sidebar-new-project");
   await app.press("id:sidebar-add-menu-new-project");

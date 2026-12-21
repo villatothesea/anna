@@ -16,6 +16,7 @@ import {
   OrchestrationPolicy,
 } from "../src/orchestrator/orchestration-policy.ts";
 import { execGit } from "../src/worktree/git.ts";
+import { seedDefaultRoleProfilesAndGroups } from "../src/db/schema.ts";
 import { createTestDaemon, createTestGitRepo, waitUntil, type TestEnv } from "./helpers.ts";
 
 async function callRpc<M extends RpcMethodName>(
@@ -58,6 +59,7 @@ describe("T124 (C-189): Unified OrchestrationPolicy Hard Gates", () => {
 
   async function boot(): Promise<TestEnv> {
     const env = await createTestDaemon({ useFixtures: true });
+    seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
     envs.push(env);
     return env;
   }

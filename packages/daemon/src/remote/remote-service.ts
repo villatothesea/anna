@@ -191,7 +191,7 @@ export class RemoteService {
   public getConfig(): RemoteHostConfigDTO {
     const s = this.store.get();
     const port = this.getPort() || s.lanPort;
-    // Paseo pure-relay mode: do NOT guess multi-NIC LAN IPs unless LAN mode is explicitly enabled.
+    // Pure-relay mode: do NOT guess multi-NIC LAN IPs unless LAN mode is explicitly enabled.
     const lanUrls = s.lanEnabled ? getLanIpv4Addresses().map((ip) => `http://${ip}:${port}`) : [];
     const relayUrls = normalizeRelayUrlList([...(s.relayUrls ?? []), s.relayUrl]);
     const preferredRelayUrl =

@@ -1,5 +1,5 @@
-import { batch, cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, Overlay, PanResponder, platform, Scroll, signal, Text, untracked, View } from "nsh";
-import type { ViewRef } from "nsh";
+import { batch, cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, Overlay, PanResponder, platform, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import type { PressEvent, ViewRef } from "nsh";
 import { Dialog, Input, Tooltip } from "nsh/base";
 import { LazyCollapsible, MeasuredReveal } from "./MeasuredReveal";
 import type { AnnaStore } from "../client/annaClient";
@@ -77,7 +77,13 @@ import {
   resolveQuotaRefreshForeground,
   type CliAccountView,
 } from "./quota";
-import { closeContextMenu, openContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import {
+  closeContextMenu,
+  openContextMenu,
+  type ContextMenuAnchorRect,
+  type ContextMenuEntry,
+  type ContextMenuOptions,
+} from "./ContextMenu";
 import { ProviderLogo, resolveProjectAvatarLogoUrl, SolarIcon, type SolarIconName } from "./Icons";
 import {
   buildDesktopProjectSortOpts,
@@ -3760,12 +3766,18 @@ export function LeftSidebar(props: LeftSidebarProps) {
           const rv = store.rightView();
           return rv.kind === "remote_peer" ? rv.peerId : null;
         });
+        const remotePeerPrefsBtnRefs = new Map<string, ViewRef>();
         const openRemotePeerPrefsMenu = (
           peer: RemotePeerDTO,
           at?: { x: number; y: number },
+          options?: ContextMenuOptions,
         ) => {
           const loc = store.locale();
           const prefs = normalizeRemotePeerDisplayPrefs(peer.displayPrefs);
+          const fallbackAnchor = {
+            x: 12,
+            y: Math.max(120, (windowSize().height || 900) - 96),
+          };
           openContextMenu(
             [
               {
@@ -3819,8 +3831,56 @@ export function LeftSidebar(props: LeftSidebarProps) {
                 },
               },
             ],
-            at ?? { x: 220, y: 360 },
+            at ?? fallbackAnchor,
+            options,
           );
+        };
+        const openRemotePeerPrefsMenuFromButton = (peer: RemotePeerDTO, e?: PressEvent) => {
+          const hasPointer = Boolean(
+            e &&
+              e.pagePosition &&
+              Number.isFinite(e.pagePosition.x) &&
+              Number.isFinite(e.pagePosition.y) &&
+              (e.clickCount > 0 || e.pagePosition.x > 0 || e.pagePosition.y > 0),
+          );
+          if (hasPointer && e) {
+            const localX = Number.isFinite(e.position?.x) ? e.position.x : 9;
+            const localY = Number.isFinite(e.position?.y) ? e.position.y : 9;
+            const anchorRect: ContextMenuAnchorRect = {
+              x: e.pagePosition.x - localX,
+              y: e.pagePosition.y - localY,
+              width: 18,
+              height: 18,
+            };
+            openRemotePeerPrefsMenu(peer, e.pagePosition, {
+              anchorRect,
+              placement: "top",
+              align: "end",
+            });
+            return;
+          }
+          const btnRef = remotePeerPrefsBtnRefs.get(peer.id);
+          if (btnRef) {
+            void btnRef.measure().then((m) => {
+              if (m) {
+                const anchorRect: ContextMenuAnchorRect = {
+                  x: m.pagePosition.x,
+                  y: m.pagePosition.y,
+                  width: m.bounds.size.width || 18,
+                  height: m.bounds.size.height || 18,
+                };
+                openRemotePeerPrefsMenu(
+                  peer,
+                  { x: anchorRect.x + anchorRect.width, y: anchorRect.y },
+                  { anchorRect, placement: "top", align: "end" },
+                );
+              } else {
+                openRemotePeerPrefsMenu(peer, undefined, { placement: "top" });
+              }
+            });
+            return;
+          }
+          openRemotePeerPrefsMenu(peer, undefined, { placement: "top" });
         };
         return (
           <If when={store.remotePeers().length > 0}>
@@ -3887,10 +3947,14 @@ export function LeftSidebar(props: LeftSidebarProps) {
                     return (
                       <View
                         onContextMenu={(e) => {
-                          openRemotePeerPrefsMenu(peerAcc(), {
-                            x: e.pagePosition.x,
-                            y: e.pagePosition.y,
-                          });
+                          openRemotePeerPrefsMenu(
+                            peerAcc(),
+                            {
+                              x: e.pagePosition.x,
+                              y: e.pagePosition.y,
+                            },
+                            { placement: "top" },
+                          );
                         }}
                         hoverStyle={{ backgroundColor: props.palette().sidebarHover }}
                         style={{
@@ -3969,10 +4033,14 @@ export function LeftSidebar(props: LeftSidebarProps) {
                           </Text>
                         </View>
                         <View
+                          ref={(el) => {
+                            if (el) remotePeerPrefsBtnRefs.set(peerAcc().id, el);
+                            else remotePeerPrefsBtnRefs.delete(peerAcc().id);
+                          }}
                           role="button"
                           testID={`sidebar-remote-peer-prefs-btn-${peerAcc().id}`}
                           accessibilityLabel={t(store.locale(), "remoteNodes.prefsBtnA11y")}
-                          onPress={() => openRemotePeerPrefsMenu(peerAcc())}
+                          onPress={(e) => openRemotePeerPrefsMenuFromButton(peerAcc(), e)}
                           hoverStyle={{ backgroundColor: props.palette().sidebarHover }}
                           style={{
                             ...HOVER_TRANSITION,

@@ -9,7 +9,7 @@ import annaLogoDark from "../assets/anna-logo-dark.svg";
 import annaLogoLight from "../assets/anna-logo-light.svg";
 import annaWordmarkDark from "../assets/anna-wordmark-dark.svg";
 import annaWordmarkLight from "../assets/anna-wordmark-light.svg";
-import { setLocale as setGlobalI18nLocale, t, type Locale } from "../i18n";
+import { DEFAULT_LOCALE, setLocale as setGlobalI18nLocale, t, type Locale } from "../i18n";
 import {
   isCliUpdateActionable,
   mergeIgnoredCliUpdateVersions,
@@ -55,6 +55,7 @@ import {
   type PluginSkillsBridge,
 } from "./pluginSkillsBridge";
 import { createSideThreadController } from "./sideThreadStore";
+import { createVisualReviewController } from "./visualReviewStore";
 import {
   DEFAULT_MATTE_GRAIN_CONFIG,
   hydrateMatteGrainConfig,
@@ -86,6 +87,7 @@ import {
   THEME_ACCENT_STORAGE_KEY,
   THEME_CORNER_RADIUS_STORAGE_KEY,
   THEME_CORNER_STYLE_STORAGE_KEY,
+  THEME_MODE_STORAGE_KEY,
   THEME_SIDEBAR_RAIL_STORAGE_KEY,
   THEME_SURFACE_STORAGE_KEY,
   THEME_TRI_ROLE_ACCENT_OVERRIDE_STORAGE_KEY,
@@ -348,6 +350,7 @@ import type {
   CargoToolSetConfigPatch,
   CargoToolStatus,
   CargoToolUpdateResult,
+  DiffReturnTarget,
   ExternalMcpCreateInput,
   ExternalMcpImportJsonInput,
   ExternalMcpImportJsonResult,
@@ -1497,7 +1500,8 @@ export function selectLiveToolsForTurn(params: {
     );
   }
   const byId = new Map<string, LiveToolStep>();
-  for (const e of matched) {
+  for (let i = matched.length - 1; i >= 0; i -= 1) {
+    const e = matched[i]!;
     const toolName = (e.item.toolName || e.item.title || "tool").trim();
     byId.set(e.item.id, {
       id: e.item.id,
@@ -1505,6 +1509,9 @@ export function selectLiveToolsForTurn(params: {
       label: formatLiveToolLabel(toolName, e.item.title, e.item.args),
       status: e.item.status === "error" ? "error" : e.item.status === "ok" ? "ok" : "running",
       durationMs: e.item.durationMs,
+      detail: e.item.detail,
+      args: e.item.args,
+      result: e.item.result,
       ts: e.item.ts,
     });
   }
@@ -2525,7 +2532,9 @@ export function createAnnaStore(
   /** `instanceId` of the daemon boot we last synced with; a restarted daemon must send a full snapshot. */
   let lastDaemonInstanceId: string | undefined;
   const breakerActive = signal(false);
-  const locale = signal<Locale>("zh");
+  const initialLocale: Locale = isDemoMode ? "zh" : DEFAULT_LOCALE;
+  const locale = signal<Locale>(initialLocale);
+  setGlobalI18nLocale(initialLocale);
 
   // Real startup progress state machine (immediately ready in demoMode; real 5-stage async pipeline otherwise)
   let bootCompleted = isDemoMode;
@@ -2643,7 +2652,9 @@ export function createAnnaStore(
     client.sendRpc("settings.update", { locale: next });
   }
 
+  let themeModeTouchedLocally = false;
   function syncThemeMode(next: ThemeMode) {
+    themeModeTouchedLocally = true;
     client.sendRpc("system.setTheme", { theme: next });
   }
 
@@ -5912,6 +5923,8 @@ export function createAnnaStore(
   // V2 Single-Orchestrator State: Composer Injection & DEV Mode
   // =========================================================================
   const composerInjectedText = signal<string | null>(null);
+  let composerDraftSetSeq = 0;
+  const composerDraftSetRequest = signal<{ text: string; seq: number } | null>(null);
   let composerPendingQuoteSeq = 0;
   const composerPendingQuote = signal<{ text: string; sender?: string; seq: number } | null>(null);
 
@@ -5921,6 +5934,16 @@ export function createAnnaStore(
 
   function clearComposerInjectedText() {
     composerInjectedText.set(null);
+  }
+
+  /** Idempotently replaces the active Composer draft (never appends). */
+  function setComposerDraft(text: string) {
+    composerDraftSetSeq += 1;
+    composerDraftSetRequest.set({ text, seq: composerDraftSetSeq });
+  }
+
+  function clearComposerDraftRequest() {
+    composerDraftSetRequest.set(null);
   }
 
   function queueComposerQuote(text: string, sender?: string) {
@@ -6920,6 +6943,19 @@ export function createAnnaStore(
     });
   }
 
+  function openReleaseMatrixView(projectId: string, initialChannel?: string | null) {
+    const pid = projectId.trim();
+    if (!pid) return;
+    batch(() => {
+      rightView.set({
+        kind: "release_matrix",
+        projectId: pid,
+        initialChannel: initialChannel?.trim() || null,
+      });
+      setRightPaneOpenAnimated(true);
+    });
+  }
+
   function toggleOverviewPane() {
     batch(() => {
       if (rightPaneOpen()) {
@@ -7079,13 +7115,48 @@ export function createAnnaStore(
     client.sendRpc("global.updateAvatar", { avatarUrl });
   }
 
-  function showDiffView(commitSha?: string | null) {
+  function showDiffView(
+    commitSha?: string | null,
+    opts?: { returnTo?: DiffReturnTarget | null },
+  ) {
     const cleanSha = typeof commitSha === "string" && commitSha.trim() ? commitSha.trim() : null;
+    const cur = untracked(rightView);
+    let returnTo: DiffReturnTarget | null = opts?.returnTo ?? null;
+    if (returnTo === null && opts?.returnTo === undefined) {
+      if (cur.kind === "release_timeline") {
+        returnTo = {
+          kind: "release_timeline",
+          projectId: cur.projectId,
+          initialChannel: cur.initialChannel ?? null,
+        };
+      } else if (cur.kind === "release_matrix") {
+        returnTo = {
+          kind: "release_matrix",
+          projectId: cur.projectId,
+          initialChannel: cur.initialChannel ?? null,
+        };
+      }
+    }
     batch(() => {
       diffCommitSha.set(cleanSha);
-      rightView.set({ kind: "diff" });
+      rightView.set(returnTo ? { kind: "diff", returnTo } : { kind: "diff" });
       setRightPaneOpenAnimated(true);
     });
+  }
+
+  function returnFromDiffView() {
+    const rv = untracked(rightView);
+    if (rv.kind === "diff" && rv.returnTo) {
+      if (rv.returnTo.kind === "release_timeline") {
+        openReleaseTimelineView(rv.returnTo.projectId, rv.returnTo.initialChannel ?? null);
+        return;
+      }
+      if (rv.returnTo.kind === "release_matrix") {
+        openReleaseMatrixView(rv.returnTo.projectId, rv.returnTo.initialChannel ?? null);
+        return;
+      }
+    }
+    showOverviewView();
   }
 
   function showFilesView() {
@@ -8425,6 +8496,32 @@ export function createAnnaStore(
     defaultModelId: () => settings().annaModel?.modelId ?? null,
   });
 
+  // Web / `nsh` Independent Visual Pin Annotator store (`visualReview.*`).
+  const resolveVisualReviewProjectId = (): string | null => {
+    if (talkLevel() === "agent") {
+      const pid = activeProject().id.trim();
+      return pid || null;
+    }
+    const filtered = briefingProjectFilter()?.trim();
+    if (filtered) return filtered;
+    const pid = activeProject().id.trim();
+    return pid || null;
+  };
+  const visualReview = createVisualReviewController({
+    callRpc: (method, params, timeoutMs) => client.callRpc(method, params, timeoutMs),
+    isDemoMode: () => isDemoMode || isShowcaseMode,
+    activeConversationKey: () => activeQueueKey() ?? "anna:global",
+    activeProjectId: resolveVisualReviewProjectId,
+    activeSubAgentId: () => (talkLevel() === "agent" ? activeAgent().id.trim() || null : null),
+    resolveProjectMeta: (pid) => {
+      const hit =
+        untracked(projects).find((p) => p.id === pid) ??
+        untracked(archivedProjects).find((p) => p.id === pid);
+      return hit ? { id: hit.id, name: hit.name, path: hit.path } : null;
+    },
+    onDemoRpc: (method, params) => demoEchoRpc(method, params),
+  });
+
   function findQueueItem(queueId: string): ChatQueueItem | null {
     for (const items of Object.values(chatQueues())) {
       const hit = items.find((it) => it.id === queueId);
@@ -9637,6 +9734,14 @@ export function createAnnaStore(
         typeof p.isGitRepo === "boolean"
           ? p.isGitRepo
           : prev?.isGitRepo,
+      defaultBranch:
+        typeof p.defaultBranch === "string" && p.defaultBranch.trim()
+          ? p.defaultBranch.trim()
+          : prev?.defaultBranch,
+      integrationBranch:
+        typeof p.integrationBranch === "string" && p.integrationBranch.trim()
+          ? p.integrationBranch.trim()
+          : prev?.integrationBranch,
       enabledRoles:
         p.enabledRoles === null
           ? null
@@ -10115,10 +10220,10 @@ export function createAnnaStore(
           mapServerMessage,
         );
         globalState.update((g) => {
-          if (!isDemoMode && mappedRecent.length === 0 && g.messages.length > 0) {
+          if (!(isDemoMode || isShowcaseMode) && mappedRecent.length === 0 && g.messages.length > 0) {
             return g;
           }
-          if (!isDemoMode && mappedRecent.length > 0 && g.messages.length > 0) {
+          if (!(isDemoMode || isShowcaseMode) && mappedRecent.length > 0 && g.messages.length > 0) {
             return {
               ...g,
               messages: mergeChatHistoryMessages(g.messages, mappedRecent),
@@ -10161,6 +10266,12 @@ export function createAnnaStore(
 
       if (fullSettings) {
         daemonThemeHydrated = true;
+        if (
+          !themeModeTouchedLocally &&
+          (fullSettings.theme === "dark" || fullSettings.theme === "light")
+        ) {
+          syncBootThemeField(THEME_MODE_STORAGE_KEY, fullSettings.theme);
+        }
         if (
           !triRoleTouchedLocally &&
           !surfaceTouchedLocally &&
@@ -10413,7 +10524,7 @@ export function createAnnaStore(
                 showProcessInChat: fullSettings.showProcessInChat === true,
                 // Absent on the server = default on (smooth UI motion)
                 uiAnimationsEnabled: fullSettings.uiAnimationsEnabled !== false,
-                // Absent on the server = default right edge of CenterStage
+                // Absent on the server = default left edge of CenterStage
                 chatRailPosition: normalizeChatRailPosition(fullSettings.chatRailPosition),
                 fileClickAction: fullSettings.fileClickAction === "open" ? "open" : "reveal",
                 closeWindowAction:
@@ -10421,7 +10532,7 @@ export function createAnnaStore(
                     ? "close_directly"
                     : "minimize_to_tray",
                 defaultBusySendMode:
-                  fullSettings.defaultBusySendMode === "steer" ? "steer" : "queue",
+                  fullSettings.defaultBusySendMode === "queue" ? "queue" : "steer",
                 cornerRadius: resolveCornerRadius(
                   typeof fullSettings.cornerRadius === "number" ? fullSettings.cornerRadius : undefined,
                   fullSettings.cornerStyle === "sharp" || fullSettings.cornerStyle === "rounded"
@@ -10636,6 +10747,10 @@ export function createAnnaStore(
     }
     // Ephemeral `/side` pure-chat transient events (`seqId: 0`, broadcast-only, never touch main queue/history).
     if (typeof ev.type === "string" && sideThreads.ingestServerEvent(ev.type, ev.payload)) {
+      return;
+    }
+    // Web / `nsh` Visual Pin Annotator transient events (`visualReview.sessionUpdated` / `visualReview.submitted`).
+    if (typeof ev.type === "string" && visualReview.ingestServerEvent(ev.type, ev.payload)) {
       return;
     }
     if (typeof ev.seqId === "number" && ev.seqId > lastSeqId()) {
@@ -12306,7 +12421,7 @@ export function createAnnaStore(
             "system.hello",
             {
               clientName: "anna-desktop-nsh",
-              clientVersion: "0.1.0",
+              clientVersion: "0.1.00",
               lastSeqId: lastSeqId(),
               ...(lastDaemonInstanceId ? { lastInstanceId: lastDaemonInstanceId } : {}),
             },
@@ -12335,6 +12450,7 @@ export function createAnnaStore(
           void syncDaemonStatusQuietly();
           void refreshThemeCatalog();
           void sideThreads.listSideThreads();
+          void visualReview.listSessions();
           if (hello.syncMode === "full_snapshot" && hello.snapshot) {
             chatHistoryState.set({});
             hydrateFromWorkspaceSnapshot(hello.snapshot);
@@ -13178,7 +13294,7 @@ export function createAnnaStore(
   }
 
   // =========================================================================
-  // Settings & Paseo/Orca Two-Column Model / Character Pickers (Zero Toasts!)
+  // Settings & Two-Column Model / Character Pickers (Zero Toasts!)
   // =========================================================================
 
   function updateProvider(id: CliDriverId, patch: Partial<CliProviderConfig>) {
@@ -14050,7 +14166,7 @@ export function createAnnaStore(
   }
 
   // =========================================================================
-  // Orca Spawn, Arena Fan-out, Pick Winner, Fork, Retry, Discard
+  // Worker Spawn, Arena Fan-out, Pick Winner, Fork, Retry, Discard
   // =========================================================================
 
   function spawnAgents(params: SpawnAgentParams) {
@@ -14207,16 +14323,16 @@ export function createAnnaStore(
               id: uid("l"),
               ts: nowHHMMSS(),
               tag: "acp",
-              msg: `Orca Arena #${arenaNum} 候选 ${slotLetters[idx]} (${prov.name} · Bypass) 启动于 ${branch}`,
+              msg: `Arena #${arenaNum} 候选 ${slotLetters[idx]} (${prov.name} · Bypass) 启动于 ${branch}`,
             },
           ],
-          ptyInit: `\x1b[36mPS ${branch}>\x1b[0m # Orca Arena #${arenaNum} (${prov.name})\r\n\x1b[32mPASS\x1b[0m ready for Diff comparison\r\n`,
+          ptyInit: `\x1b[36mPS ${branch}>\x1b[0m # Arena #${arenaNum} (${prov.name})\r\n\x1b[32mPASS\x1b[0m ready for Diff comparison\r\n`,
           directMessages: [
             {
               id: uid("dm"),
               kind: "worker",
               sender: `${code} · ${prov.name}`,
-              subtag: `Orca ARENA #${arenaNum} · ${prov.defaultModelId} · Bypass`,
+              subtag: `ARENA #${arenaNum} · ${prov.defaultModelId} · Bypass`,
               time,
               text: `${userGreeting()}我是 ARENA #${arenaNum} 候选 ${slotLetters[idx]}（${prov.name}），已在独立目录 ${branch} 完成「${title}」实现。`,
             },
@@ -14666,7 +14782,7 @@ export function createAnnaStore(
           id: uid("l"),
           ts: nowHHMMSS(),
           tag: "acp",
-          msg: `Orca Fork 自 ${src.code}（含脏改动快照）-> ${branch} (${prov.name})`,
+          msg: `Fork 自 ${src.code}（含脏改动快照）-> ${branch} (${prov.name})`,
         },
       ],
       ptyInit: `\x1b[36mPS ${branch}>\x1b[0m # Forked from ${src.code} (${src.branch}) with dirty changes\r\n`,
@@ -14728,7 +14844,7 @@ export function createAnnaStore(
                   id: uid("l"),
                   ts: nowHHMMSS(),
                   tag: "warn",
-                  msg: `Orca Retry #${a.retryCount + 1}：已重置 ${a.branch} 至干净基线并重新执行`,
+                  msg: `Retry #${a.retryCount + 1}：已重置 ${a.branch} 至干净基线并重新执行`,
                 },
               ],
             }
@@ -14738,7 +14854,7 @@ export function createAnnaStore(
 
     emitPtyChunk(
       `${projectId}:${agentId}`,
-      `\r\n\x1b[33m[orca-retry]\x1b[0m Resetting ${ag.branch} to clean base_commit & restarting...\r\n\x1b[36mPS>\x1b[0m `,
+      `\r\n\x1b[33m[arena-retry]\x1b[0m Resetting ${ag.branch} to clean base_commit & restarting...\r\n\x1b[36mPS>\x1b[0m `,
     );
   }
 
@@ -16520,8 +16636,8 @@ export function createAnnaStore(
       (botKind === "ops"
         ? `C:\\Ops\\${name}`
         : botKind === "daily"
-          ? `C:\\Workspace\\notes\\${name}`
-          : `C:\\Workspace\\${name}`);
+          ? `C:\\Notes\\${name}`
+          : `C:\\Projects\\${name}`);
     const id = uid("proj");
     const accentIndex = projects().length;
     const cliId: CliDriverId = typeof modelOrCli === "string" ? modelOrCli : modelOrCli.cli;
@@ -19792,6 +19908,30 @@ export function createAnnaStore(
     return nextLocal;
   }
 
+  function resetShowcaseSnapshot(snap: Record<string, unknown>) {
+    if (!isShowcaseMode) return;
+    batch(() => {
+      globalState.update((g) => ({
+        ...g,
+        messages: [],
+        lastError: null,
+        lastFailedPrompt: null,
+        pendingCliHandoff: null,
+      }));
+      projects.update((list) =>
+        list.map((p) => ({
+          ...p,
+          messages: [],
+          agents: p.agents.map((a) => ({ ...a, directMessages: [] })),
+        })),
+      );
+      chatHistoryState.set({});
+      hydrateFromWorkspaceSnapshot(snap);
+      composerInjectedText.set(null);
+      setComposerDraft("");
+    });
+  }
+
   return {
     client,
     isDemoMode,
@@ -20048,8 +20188,10 @@ export function createAnnaStore(
     closeRemotePeerCenter,
     activeRemotePeerCenterId,
     openReleaseTimelineView,
+    openReleaseMatrixView,
     toggleOverviewPane,
     showDiffView,
+    returnFromDiffView,
     showFilesView,
     toggleSettingsPane,
     openSettingsTab,
@@ -20154,6 +20296,10 @@ export function createAnnaStore(
     composerInjectedText,
     injectComposerText,
     clearComposerInjectedText,
+    composerDraftSetRequest,
+    setComposerDraft,
+    clearComposerDraftRequest,
+    resetShowcaseSnapshot,
     composerPendingQuote,
     queueComposerQuote,
     clearComposerPendingQuote,
@@ -20354,6 +20500,21 @@ export function createAnnaStore(
     closeSideThread: sideThreads.closeSideThread,
     selectSideThread: sideThreads.selectSideThread,
     clearSideThreadError: sideThreads.clearSideThreadError,
+    // Web / `nsh` Independent Visual Pin Annotator (`visualReview.*`)
+    visualReviewSessions: visualReview.sessions,
+    activeVisualReviewSessions: visualReview.activeConversationSessions,
+    visualReviewPendingByConv: visualReview.pendingSubmissionsByConv,
+    visualReviewDiscoveredByProject: visualReview.discoveredByProject,
+    visualReviewDiscoverLoading: visualReview.discoverLoading,
+    visualReviewLoading: visualReview.loading,
+    visualReviewError: visualReview.error,
+    listVisualReviewSessions: visualReview.listSessions,
+    discoverVisualReviewTargets: visualReview.discoverTargets,
+    openVisualReview: visualReview.openSession,
+    submitVisualReview: visualReview.submitSession,
+    closeVisualReview: visualReview.closeSession,
+    consumeVisualReviewSubmissions: visualReview.consumePendingSubmissions,
+    clearVisualReviewError: visualReview.clearError,
   };
 }
 

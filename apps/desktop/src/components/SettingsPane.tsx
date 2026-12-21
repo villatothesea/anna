@@ -81,6 +81,11 @@ import { SettingsMcpTab } from "./SettingsMcpTab";
 import { SettingsOrchestrationTab } from "./SettingsOrchestrationTab";
 import { SettingsRemoteTab } from "./SettingsRemoteTab";
 import { SettingsPluginsTab } from "./SettingsPluginsTab";
+import {
+  SettingsExpandChevron,
+  settingsCollapsibleBodyStyle,
+  settingsCollapsibleCardStyle,
+} from "./SettingsCollapsibleCard";
 import { SettingsAboutTab } from "./SettingsAboutTab";
 import type { PluginManager } from "../plugins/host/manager";
 import {
@@ -1109,14 +1114,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                 return (
                   <View
                     testID={`provider-card-${prov().id}`}
-                    style={{
-                      backgroundColor: props.palette().bgSurface,
-                      borderWidth: 1,
-                      borderColor: props.palette().lineSubtle,
-                      borderRadius: props.palette().radius.md,
-                      paddingHorizontal: SPACE[3],
-                      paddingVertical: SPACE[2],
-                    }}
+                    style={settingsCollapsibleCardStyle(props.palette())}
                   >
                     <View
                       testID={`provider-card-header-${prov().id}`}
@@ -1125,7 +1123,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                         alignItems: "center",
                         justifyContent: "space-between",
                         minHeight: 28,
-                        gap: 6,
+                        gap: 8,
                       }}
                     >
                       <View
@@ -1133,24 +1131,23 @@ export function SettingsPane(props: SettingsPaneProps) {
                         testID={`provider-card-toggle-${prov().id}`}
                         accessibilityState={{ expanded: !isCollapsed() }}
                         onPress={() => toggleProviderCard(prov().id)}
-                        hoverStyle={{ opacity: 0.85 }}
+                        hoverStyle={{ opacity: 0.88 }}
                         style={{
-                          ...HOVER_TRANSITION,
                           backgroundColor: "transparent",
                           flexDirection: "row",
                           alignItems: "center",
-                          gap: SPACE[2],
+                          gap: 8,
                           flex: 1,
                           minWidth: 0,
                           minHeight: 24,
                           cursor: "pointer",
                         }}
                       >
-                        <ProviderLogo id={prov().id} size={16} />
+                        <ProviderLogo id={prov().id} size={18} />
                         <Text
                           style={{
-                            fontFamily: FONT_MONO,
-                            fontSize: fs(12),
+                            fontFamily: FONT_SANS,
+                            fontSize: fs(12.5),
                             lineHeight: lh(16),
                             fontWeight: "700",
                             color: prov().enabled ? props.palette().textPrimary : props.palette().textMuted,
@@ -1163,9 +1160,9 @@ export function SettingsPane(props: SettingsPaneProps) {
                         <Text
                           style={{
                             fontFamily: FONT_MONO,
-                            fontSize: fs(11),
-                            lineHeight: lh(16),
-                            color: props.palette().textMuted,
+                            fontSize: fs(10.5),
+                            lineHeight: lh(15),
+                            color: props.palette().textFaint,
                             numberOfLines: 1,
                             flexShrink: 1,
                             minWidth: 0,
@@ -1177,8 +1174,8 @@ export function SettingsPane(props: SettingsPaneProps) {
                           <Text
                             style={{
                               fontFamily: FONT_MONO,
-                              fontSize: fs(11),
-                              lineHeight: lh(16),
+                              fontSize: fs(10.5),
+                              lineHeight: lh(15),
                               fontWeight: "700",
                               color: props.palette().greenText,
                               numberOfLines: 1,
@@ -1275,6 +1272,12 @@ export function SettingsPane(props: SettingsPaneProps) {
                             },
                           ]}
                         />
+                        <SettingsExpandChevron
+                          testID={`provider-card-expand-${prov().id}`}
+                          expanded={() => !isCollapsed()}
+                          onPress={() => toggleProviderCard(prov().id)}
+                          palette={props.palette}
+                        />
                       </View>
                     </View>
 
@@ -1286,11 +1289,8 @@ export function SettingsPane(props: SettingsPaneProps) {
                       <View
                         testID={`provider-card-body-${prov().id}`}
                         style={{
-                          gap: 7,
-                          marginTop: SPACE[2],
-                          paddingTop: SPACE[2],
-                          borderTopWidth: 1,
-                          borderTopColor: props.palette().lineSubtle,
+                          ...settingsCollapsibleBodyStyle(props.palette()),
+                          gap: 8,
                         }}
                       >
                         <ProviderInstallBox store={store} palette={props.palette} provider={prov} />
@@ -2087,7 +2087,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                       );
                     })()}
 
-                    {/* Paseo-style Safe Usage Section:
+                    {/* Safe Usage Section:
                         - Claude Code & Codex: Local offline log query (5h window + Weekly stats)
                         - Antigravity: Explicitly disable remote quota polling (anti-risk) */}
                     <If when={prov().id === "claude" || prov().id === "codex"}>

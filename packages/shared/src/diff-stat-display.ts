@@ -8,7 +8,7 @@
 
 export type DiffStatDisplayMode = "hidden" | "card" | "branch";
 
-export const DEFAULT_DIFF_STAT_DISPLAY: DiffStatDisplayMode = "hidden";
+export const DEFAULT_DIFF_STAT_DISPLAY: DiffStatDisplayMode = "card";
 
 export const DIFF_STAT_DISPLAY_MODES: readonly DiffStatDisplayMode[] = [
   "hidden",
@@ -80,7 +80,7 @@ function hasExplicitCardDiff(card: TaskCardDiffLike): boolean {
   );
 }
 
-/** Normalizes any unknown/persisted value into a valid `DiffStatDisplayMode` (default `"hidden"`). */
+/** Normalizes any unknown/persisted value into a valid `DiffStatDisplayMode` (default `"card"`). */
 export function normalizeDiffStatDisplay(raw: unknown): DiffStatDisplayMode {
   if (raw === "card" || raw === "branch" || raw === "hidden") {
     return raw;

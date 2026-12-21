@@ -63,8 +63,8 @@ export function normalizeWindowsDrivePath(rawPath: string): string {
 
 /**
  * Resolves a deliverable's local path against its owning project/worktree root when relative
- * (e.g. `docs/design/anna-anatomy-website-demo.html` + `C:\Workspace\anna` ->
- * `C:\Workspace\anna\docs\design\anna-anatomy-website-demo.html`).
+ * (e.g. `docs/design/demo.html` + `C:\workspace\demo-project` ->
+ * `C:\workspace\demo-project\docs\design\demo.html`).
  * - Leaves `http(s)://` URLs and paths containing `..` traversal untouched (daemon guards reject traversal).
  * - Normalizes Windows drive paths from forward slashes to backslashes for `explorer.exe /select,` compatibility.
  */

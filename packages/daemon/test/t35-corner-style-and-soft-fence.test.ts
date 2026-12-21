@@ -5,13 +5,13 @@ import { buildSubAgentSystemPrompt } from "../src/harness/prompt-builder.ts";
 import { createTestDaemon, TestWsClient } from "./helpers.ts";
 
 describe("T35: cornerStyle persistence & soft-fence sub-agent system prompt", () => {
-  test("T35.1: cornerRadius defaults to 6px (rounded), supports 0px sharp & legacy cornerStyle migration across settings.get, settings.update & system.hello", async () => {
+  test("T35.1: cornerRadius defaults to 12px (rounded), supports 0px sharp & legacy cornerStyle migration across settings.get, settings.update & system.hello", async () => {
     const env = await createTestDaemon();
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
 
       const initial = await client.call("settings.get", {});
-      expect(initial.settings.cornerRadius).toBe(6);
+      expect(initial.settings.cornerRadius).toBe(12);
       expect(initial.settings.cornerStyle).toBe("rounded");
 
       const toSharp = await client.call("settings.update", { cornerRadius: 0 });
@@ -40,7 +40,7 @@ describe("T35: cornerStyle persistence & soft-fence sub-agent system prompt", ()
       expect(legacySharp.settings.cornerStyle).toBe("sharp");
 
       const legacyRounded = await client.call("settings.update", { cornerStyle: "rounded" });
-      expect(legacyRounded.settings.cornerRadius).toBe(6);
+      expect(legacyRounded.settings.cornerRadius).toBe(12);
       expect(legacyRounded.settings.cornerStyle).toBe("rounded");
 
       await client.close();
@@ -71,7 +71,7 @@ describe("T35: cornerStyle persistence & soft-fence sub-agent system prompt", ()
       globalMemory: [],
       projectMemory: [],
       upstreamHandoffs: [],
-      userName: "ALEX",
+      userName: "Alex",
     });
 
     expect(prompt).toContain("软围栏建议");

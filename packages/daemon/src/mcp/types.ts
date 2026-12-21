@@ -446,4 +446,29 @@ export interface McpOrchestratorBridge {
     query?: string;
     maxCharsPerMessage?: number;
   }) => Promise<unknown>;
+  /** C-212 automated daemon-hosted Visual Review preview (`anna_open_visual_review`). */
+  openVisualReview?: (input: {
+    callerScope: McpRoleScope;
+    callerProjectId?: string;
+    callerSubAgentId?: string;
+    projectId?: string;
+    taskCardId?: string;
+    staticDir?: string;
+    targetUrl?: string;
+    title?: string;
+    openWindow?: boolean;
+  }) => Promise<{
+    sessionId: string;
+    proxyUrl: string;
+    projectId: string | null;
+    projectName: string | null;
+    taskCardId: string | null;
+    taskCardCode: string | null;
+    taskCardTitle: string | null;
+    title: string;
+    targetKind: "url" | "dir";
+    openWindow: boolean;
+    browserAppLaunched: boolean;
+    reused: boolean;
+  }>;
 }

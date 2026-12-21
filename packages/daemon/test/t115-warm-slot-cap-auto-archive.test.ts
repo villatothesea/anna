@@ -2,12 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execGit } from "../src/worktree/git.ts";
+import { seedDefaultRoleProfilesAndGroups } from "../src/db/schema.ts";
 import { createTestDaemon, createTestGitRepo, type TestEnv } from "./helpers.ts";
 
 const envs: TestEnv[] = [];
 
 async function boot(): Promise<TestEnv> {
   const env = await createTestDaemon();
+  seedDefaultRoleProfilesAndGroups(env.daemon.sqlite.db);
   envs.push(env);
   return env;
 }

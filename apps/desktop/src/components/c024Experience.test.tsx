@@ -208,15 +208,17 @@ test("UI E2E: Multi-select release batch, chronological archive, archived delive
   expect(sunkDeliverablesSlot).not.toBeNull();
   expect(sunkDeliverablesSlot!.y).toBeGreaterThanOrEqual(archiveBox!.y + archiveBox!.height - 2);
 
-  // Open multi-select release picker, check TWO channels (Local Full + Public) and click batch confirm!
+  // Open horizontal Release Matrix pane (C-210), verify TWO formal channels (Local Full + Public) pre-checked, confirm batch release!
   await app.press(`id:briefing-v2-confirm-release-${projId}`);
-  expect(app.layout(`id:briefing-v2-release-profile-picker-${projId}`)).not.toBeNull();
-  await app.press(`id:briefing-v2-release-profile-check-${projId}-local`);
-  await app.press(`id:briefing-v2-release-profile-check-${projId}-public`);
-  expect(app.layout(`id:briefing-v2-release-profile-batch-confirm-${projId}`)).not.toBeNull();
-  await app.press(`id:briefing-v2-release-profile-batch-confirm-${projId}`);
-  expect(app.layout(`id:briefing-v2-release-profile-picker-${projId}`)).toBeNull();
-  expect(app.layout("id:briefing-v2-settled-releases")).not.toBeNull();
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+  expect(app.accessibility("id:release-matrix-channel-row-local")?.checked).toBe("true");
+  expect(app.accessibility("id:release-matrix-channel-row-public")?.checked).toBe("true");
+  await app.press("id:release-matrix-preview-confirm-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-confirm-sheet") !== null);
+  await app.press("id:release-matrix-confirm-execute-btn");
+  await app.waitUntil(() => app.layout("id:release-matrix-feedback") !== null);
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:briefing-v2-settled-releases") !== null);
 
   // 2. Open NewAgentModal on non-git project (`isGitRepo: false`): defaults to Direct Workspace (`direct`)!
   await app.host.send("anna.event", {

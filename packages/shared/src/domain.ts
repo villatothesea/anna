@@ -1,3 +1,7 @@
+/** Canonical ANNA formal release version reported across daemon, CLI, and protocol surfaces. */
+export const ANNA_APP_VERSION = "0.1.00";
+export const ANNA_DAEMON_VERSION = ANNA_APP_VERSION;
+
 export type CliDriverId = "claude" | "antigravity" | "codex" | "opencode";
 import type {
   OrchestrationSettingsDTO,
@@ -63,9 +67,11 @@ export type CloseWindowAction = "minimize_to_tray" | "close_directly";
 /** Horizontal edge where the vertical session tool & message timeline rail sits in CenterStage. */
 export type ChatRailPosition = "right" | "left";
 
-/** Normalizes persisted/external chat rail position values (`"left"` | `"right"`, default `"right"`). */
+export const DEFAULT_CHAT_RAIL_POSITION: ChatRailPosition = "left";
+
+/** Normalizes persisted/external chat rail position values (`"left"` | `"right"`, default `"left"`). */
 export function normalizeChatRailPosition(raw: unknown): ChatRailPosition {
-  return raw === "left" ? "left" : "right";
+  return raw === "right" ? "right" : "left";
 }
 export type PortableUpgradeMode = "ui_only" | "full_stack";
 export type PortableUpgradeApplyMode = "when_idle" | "immediate";
@@ -1148,7 +1154,7 @@ export interface SubAgentDTO {
   lastErrorCategory?: WorkerErrorCategory | null;
   /** Concise human-readable summary of the latest Worker execution failure (truncated). */
   lastErrorMessage?: string | null;
-  /** Paseo-style actionable recovery hint for ANNA / user (e.g. switch CLI/model, re-auth, check network). */
+  /** Actionable recovery hint for ANNA / user (e.g. switch CLI/model, re-auth, check network). */
   lastErrorRecoveryHint?: string | null;
   /** Timestamp (ms epoch) when the latest Worker execution failure was recorded. */
   lastErrorAt?: number | null;

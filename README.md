@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Local-first native AI orchestration workbench</strong><br />
-  Two-tier control plane · Isolated Git worktrees · Sub-20 MB native Rust UI · Optional E2EE relay
+  <code>v0.1.00</code> · Two-tier control plane · Isolated Git worktrees · Sub-20 MB native Rust UI · Optional E2EE relay
 </p>
 
 <p align="center">
@@ -67,6 +67,7 @@ flowchart TB
 - **Worktree isolation by default**: Every worker edits inside its own Git worktree with Win32 Job Object process-tree tracking and port offset isolation, then lands via a controlled merge pipeline.
 - **Decoupled daemon (`annad`)**: Desktop restarts, theme switches, or remote disconnects do not interrupt running agents, SQLite state, or MCP tools.
 - **Single source of truth (`@anna/shared`)**: DTOs, Zod schemas, RPC contracts, state classifiers, and calendar/quota/deliverable logic live in one shared package across desktop and daemon.
+- **Clean fresh-install defaults**: Starts with zero preloaded demo projects, roles, or personal settings (Stone Light theme, dark left rail, 12px radius, English locale, alphabetical A–Z open-source notices).
 
 ---
 
@@ -74,6 +75,7 @@ flowchart TB
 
 - **Multi-CLI Agent Drivers**: Unified adapter layer over ACP/JSONL streams for **Claude Code**, **Codex**, **OpenCode**, and **Antigravity**, with parallel Arena (Best-of-N) comparison, Fork, Retry, and stall detection.
 - **Sub-20 MB Native Desktop (`nsh`)**: Compiled directly on the Rust `nsh` engine (Direct2D / DirectWrite on Windows, AppKit on macOS) with QuickJS + TSX—no bundled Chromium, no WebView tax.
+- **Stone Light & Stone Dark Themes**: Calm neutral matte surfaces with subtle grain texture, collapsible settings cards, neutral tool status bars, and unified diff return stack.
 - **Ephemeral `/side` Drawer**: Composer-anchored side thread for quick follow-up questions and context checks without polluting the main task conversation.
 - **Visual Pin Review**: Local preview proxy with Shadow DOM pin annotations (`visualReview.*`) to point directly at UI issues and submit structured review loops back to the active worker.
 - **E2EE Relay & Peer Federation**: Optional self-hosted Cloudflare Workers + SQLite Durable Objects relay (`packages/relay`) for remote pairing and peer ANNA workstation sync.
@@ -173,7 +175,7 @@ bunx wrangler secret put RELAY_SECRET
 
 ## Acknowledgments
 
-ANNA incorporates architectural patterns and engineering mechanisms inspired by these MIT-licensed open-source projects (see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)):
+ANNA incorporates architectural patterns and engineering mechanisms inspired by these MIT-licensed open-source projects (see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for the complete alphabetical list of 18 notices):
 
 - [`0xfe-project/eta`](https://github.com/0xfe-project/eta) — Wire protocol envelopes, ACP stdio runtime, cold JSONL storage, scoped MCP
 - [`huacnlee/noop`](https://github.com/huacnlee/noop) — Decision gate lifecycle, stall detector, worktree merge pipeline, JSONL parsers

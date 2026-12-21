@@ -122,7 +122,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
 
   // 1c. Centered Composer & Reading Stream (maxWidth <= 800)
   // + Square 28x28 Up-Arrow Send button + @ Mentions Popover + / Skills Popover + Paste image attachment flow
-  const composerBox = app.layout("id:orca-composer-panel");
+  const composerBox = app.layout("id:anna-composer-panel");
   const streamBox = app.layout("id:chat-stream-column");
   const sendBtnBox = app.layout("id:chat-send-btn");
   expect(composerBox).not.toBeNull();
@@ -164,7 +164,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   expect(app.texts().join("\n")).toContain("/plan");
 
   await app.paste("id:chat-composer-input", {
-    files: ["C:\\Workspace\\anna\\apps\\desktop\\src\\assets\\anna-icon.png"],
+    files: ["src/assets/anna-icon.png"],
   });
   await app.wait(60);
   expect(app.layout("id:composer-attachments-bar")).not.toBeNull();
@@ -181,7 +181,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   expect(app.layout("id:composer-attachments-bar")).toBeNull();
   expect(app.texts().join("\n")).toContain("anna-icon.png");
 
-  // 1d. LeftSidebar bottom Paseo-style Quota Bar + anchored detail popover (Antigravity never polls remotely)
+  // 1d. LeftSidebar bottom Quota Bar + anchored detail popover (Antigravity never polls remotely)
   expect(app.layout("id:sidebar-quota-bar")).not.toBeNull();
   // Footer shows REMAINING % (demo Claude: 28% used / 41% used -> 72% / 59% left), same semantics as SettingsPane
   expect(initialJoined).toContain("72% 5h");
@@ -201,7 +201,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   const triggerBox = app.layout("id:composer-model-picker-btn");
   expect(triggerBox).not.toBeNull();
   await app.press("id:composer-model-picker-btn");
-  const pickerBox = app.layout("id:paseo-model-picker");
+  const pickerBox = app.layout("id:anna-model-picker");
   const railBox = app.layout("id:picker-logo-rail");
   expect(pickerBox).not.toBeNull();
   expect(railBox).not.toBeNull();
@@ -221,7 +221,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   expect(favText).toContain("Claude Sonnet 4.6");
   expect(favText).toContain("Gemini 4 Neon");
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:paseo-model-picker")).toBeNull();
+  expect(app.layout("id:anna-model-picker")).toBeNull();
 
   // 3. Clicking a review sub-agent card + View Diff opens Diff Inspector in RightPane with `← 返回简报`
   await app.press("id:subagent-d-1");
@@ -273,7 +273,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   const claudeAcctTexts = app.texts().join("\n");
   expect(claudeAcctTexts).toContain("单活互斥：切换将先退出当前账号");
   await app.press("id:provider-switch-claude-claude-work");
-  expect(app.texts().join("\n")).toContain("studio@example.com");
+  expect(app.texts().join("\n")).toContain("team@example.com");
 
   // Logout & One-Click Re-Login
   await app.press("id:provider-logout-btn-claude");
@@ -303,7 +303,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   expect(app.layout("id:picker-model-claude-opus-4.6")).not.toBeNull();
   expect(app.layout("id:picker-model-claude-haiku-4.5")).toBeNull();
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:paseo-model-picker")).toBeNull();
+  expect(app.layout("id:anna-model-picker")).toBeNull();
 
   // 6. Right-click project header 「项目设置」 → opens standalone ProjectSettingsModal cleanly (Bots settings tab retired)
   expect(app.layout("id:settings-bots-panel")).toBeNull();
@@ -642,7 +642,7 @@ test("Calendar & Agenda uses native nsh/base Calendar and Settings switches deco
   await app.press("id:settings-accent-frost");
 });
 
-test("Orca Automations UI: Debrief 3-tier priority, Schedules precheck/once/routing/skipped_precheck, and Bot Templates", async () => {
+test("Automations UI: Debrief 3-tier priority, Schedules precheck/once/routing/skipped_precheck, and New Project Modal", async () => {
   const app = await open("./App.demo.tsx", {
     width: 1440,
     height: 900,
@@ -657,7 +657,7 @@ test("Orca Automations UI: Debrief 3-tier priority, Schedules precheck/once/rout
     expect(s1.y).toBeLessThan(s2.y);
   }
 
-  // 2. CenterStage -> Automations tab: skipped_precheck badge & new Orca fields (precheck, once, session, resultsTo)
+  // 2. CenterStage -> Automations tab: skipped_precheck badge & automation fields (precheck, once, session, resultsTo)
   await app.press("id:stage-tab-automations");
   expect(app.layout("id:center-automations-pane")).not.toBeNull();
   expect(app.layout("id:schedule-skipped-badge-sched-anna-patrol")).not.toBeNull();
@@ -688,9 +688,9 @@ test("Orca Automations UI: Debrief 3-tier priority, Schedules precheck/once/rout
   expect(app.layout("id:new-proj-mode-dev")).not.toBeNull();
   expect(app.layout("id:new-proj-mode-daily")).not.toBeNull();
   await app.press("id:new-proj-mode-daily");
-  await app.type("id:new-proj-name-input", "Stringers-Brief");
+  await app.type("id:new-proj-name-input", "Daily-Ops-Brief");
   await app.press("id:new-proj-confirm-btn");
-  expect(app.texts()).toContain("Stringers-Brief");
+  expect(app.texts()).toContain("Daily-Ops-Brief");
 });
 
 test("Zero-flash switches: Settings tabs, center tabs, right-pane views, provider rail and modals show fully opaque at once (no replayed fade)", async () => {
@@ -787,7 +787,7 @@ test("Zero-flash switches: Settings tabs, center tabs, right-pane views, provide
   expect(app.layout("id:picker-model-claude-opus-4.6")).not.toBeNull();
   expectOpaque("id:picker-models-scroll");
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:paseo-model-picker")).toBeNull();
+  expect(app.layout("id:anna-model-picker")).toBeNull();
 
   // 5. Modal card: no extra card fade on top of the Dialog's own native entrance
   await app.press("id:sidebar-new-project");
@@ -1108,7 +1108,7 @@ test("Real App.tsx LIVE connection: reads ~/.anna/daemon.json, handshakes WS -> 
   if (!app.texts().includes("运行中不可切")) {
     await app.press("id:composer-model-picker-btn");
     await app.wait(120);
-    expect(app.layout("id:paseo-model-picker")).not.toBeNull();
+    expect(app.layout("id:anna-model-picker")).not.toBeNull();
 
     // Check Claude real probed models (claude-opus-4-6, NOT old hardcoded dot-notation)
     expect(app.layout("id:picker-provider-claude")).not.toBeNull();
@@ -1146,7 +1146,7 @@ test("Real App.tsx LIVE connection: reads ~/.anna/daemon.json, handshakes WS -> 
     }
 
     await app.press("id:composer-model-picker-btn");
-    expect(app.layout("id:paseo-model-picker")).toBeNull();
+    expect(app.layout("id:anna-model-picker")).toBeNull();
   }
 
   // Open LeftSidebar Quota Detail Popover (zero-scale / single-frame crisp Overlay; headerless, click trigger/outside closes)
@@ -1190,7 +1190,7 @@ test("quota capsule expands upward in-place with same-line tier tag, hidden pers
   expect(texts).toContain("Max 20x");
   expect(texts).toContain("Google AI Ultra");
   expect(texts).not.toContain("demo@example.com");
-  expect(texts).not.toContain("demo.user@example.com");
+  expect(texts).not.toContain("dev@example.com");
   // Removed verbose footer note
   expect(texts.join("\n")).not.toContain("JSONL");
 
@@ -1259,7 +1259,7 @@ test("FileTree path bar, context menu (Add to chat / Copy full path / Preview) a
   await app.press("id:topbar-filetree-btn");
   await app.wait(260);
 
-  const ROOT = "C:\\Workspace\\anna";
+  const ROOT = "C:\\workspace\\project";
   // Nothing selected: the path bar shows the root; it is one line and does not overflow the pane
   expect(app.texts()).toContain(ROOT);
   const bar = app.layout("id:ft-path-bar");
@@ -1326,7 +1326,7 @@ test("FileTree path bar, context menu (Add to chat / Copy full path / Preview) a
 
   // Drag a row onto the composer: accent outline while over it, a chip on drop
   const row = app.layout("id:ft-entry-packages");
-  const composer = app.layout("id:orca-composer-panel");
+  const composer = app.layout("id:anna-composer-panel");
   expect(row && composer).toBeTruthy();
   if (row && composer) {
     const by = {
@@ -1346,8 +1346,8 @@ test("FileTree path bar, context menu (Add to chat / Copy full path / Preview) a
   }
 
   // Files dragged in from the OS file manager are accepted by the composer too
-  await app.dropFiles("id:orca-composer-panel", ["file:///E:/backup/pith-HEAD.txt"]);
-  await app.waitUntil(() => app.count("id:composer-attachments-bar >> text:pith-HEAD.txt") === 1);
+  await app.dropFiles("id:anna-composer-panel", ["file:///C:/Workspace/sample.txt"]);
+  await app.waitUntil(() => app.count("id:composer-attachments-bar >> text:sample.txt") === 1);
 });
 
 test("Real App.tsx with zero bots: Settings → Bots shows only the pinned ANNA card; Characters ship the 4 defaults only", async () => {
@@ -1435,7 +1435,7 @@ test("Default layout: RightPane Briefing starts open at 6:4 ratio and toggles cl
   expect(app.layout("id:decision-card-DC-01")).not.toBeNull();
   // The composer never clips anything below the last card: the stream ends above it
   const anchor = app.layout("id:chat-scroll-bottom-anchor");
-  const composer = app.layout("id:orca-composer-panel");
+  const composer = app.layout("id:anna-composer-panel");
   expect(anchor && composer).toBeTruthy();
   if (anchor && composer) expect(anchor.y + anchor.height).toBeLessThanOrEqual(composer.y);
 
@@ -1555,7 +1555,7 @@ test("Chat tick rail: one tick per message on CenterStage right rail below the 5
   }
   // Without a rail: the Composer below is centered by the same 20px padding / 800px cap and has no
   // rail beside it; the stream column lines up with it exactly
-  const composerBox = app.layout("id:orca-composer-panel");
+  const composerBox = app.layout("id:anna-composer-panel");
   expect(composerBox && column).toBeTruthy();
   if (composerBox && column) {
     expect(column.x).toBe(composerBox.x);
@@ -1624,7 +1624,7 @@ test("Back-to-bottom button: hidden at the bottom, 28×28 centered above the Com
   // Past it: the button shows, 28×28, centered over the Composer, just above it
   await app.scroll("id:chat-message-scroll", -400);
   const btn = app.layout("id:chat-scroll-bottom-btn");
-  const composer = app.layout("id:orca-composer-panel");
+  const composer = app.layout("id:anna-composer-panel");
   expect(btn && composer).toBeTruthy();
   if (btn && composer) {
     expect(btn.width).toBe(28);
@@ -2056,7 +2056,7 @@ test("Queue & steer: Composer stays editable mid-turn, Enter queues (never stops
 
   // The strip sits directly above the Composer, aligned with it, below the chat area
   const strip = app.layout("id:chat-queue-strip");
-  const composer = app.layout("id:orca-composer-panel");
+  const composer = app.layout("id:anna-composer-panel");
   const area = app.layout("id:chat-scroll-area");
   expect(strip && composer && area).toBeTruthy();
   if (strip && composer && area) {
@@ -2143,7 +2143,7 @@ test("ANNA console direct mail: > / 》 open a Bot picker, fuzzy filter, capsule
   expect(app.layout("id:composer-mention-popover")).toBeNull();
   // Directly above the Composer, 0px popover like the @-mention one
   const picker = app.layout("id:composer-direct-picker");
-  const composer = app.layout("id:orca-composer-panel");
+  const composer = app.layout("id:anna-composer-panel");
   if (picker && composer) expect(picker.y + picker.height).toBeLessThanOrEqual(composer.y);
 
   // Fuzzy (subsequence) filtering on name / handle
@@ -2158,7 +2158,7 @@ test("ANNA console direct mail: > / 》 open a Bot picker, fuzzy filter, capsule
   expect(joined()).toContain("→ 关联项目 App-Core（发给 ANNA）");
   expect(joined()).not.toContain(">acor");
   const capsule = app.layout("id:composer-route-capsule");
-  const panel = app.layout("id:orca-composer-panel");
+  const panel = app.layout("id:anna-composer-panel");
   if (capsule && panel) {
     expect(capsule.x - panel.x).toBeLessThanOrEqual(14);
     expect(capsule.y - panel.y).toBeLessThanOrEqual(12);
@@ -2582,13 +2582,13 @@ test("MarkdownMessage: full GFM syntax (headings, table, code copy, tasks, quote
     "export const answer = 42;",
     "```",
     "",
-    "![Icon PNG](C:\\Workspace\\anna\\assets\\anna-icon.png)",
+    "![Icon PNG](C:\\workspace\\project\\assets\\anna-icon.png)",
     "",
-    "本地矢量与图标：C:\\Workspace\\anna\\assets\\anna-logo.svg 和 assets/anna-icon.ico",
+    "本地矢量与图标：C:\\workspace\\project\\assets\\anna-logo.svg 和 assets/anna-icon.ico",
   ].join("\n");
 
   const { doc, extractedImages } = buildEnrichedMarkdownDocument(sampleMd, {
-    basePath: "C:\\Workspace\\anna",
+    basePath: "C:\\workspace\\project",
   });
   const blockTypes = doc.blocks.map((b) => b.type);
   expect(blockTypes).toContain("heading");
@@ -2662,7 +2662,7 @@ test("Local HTML file links open directly in default browser; right-click Contex
   const joined = () => app.texts().join("\n");
 
   const replyWithFiles =
-    "已生成演示页面：[preview.html](file:///C:/Workspace/anna/demo/preview.html)\n\n补充网页：C:\\Workspace\\anna\\docs\\report.html。\n\n附件手册：C:\\Workspace\\anna\\docs\\manual.pdf。";
+    "已生成演示页面：[preview.html](file:///C:/workspace/project/demo/preview.html)\n\n补充网页：C:\\workspace\\project\\docs\\report.html。\n\n附件手册：C:\\workspace\\project\\docs\\manual.pdf。";
 
   await emit(app, "chat.message", {
     message: {
@@ -2680,16 +2680,16 @@ test("Local HTML file links open directly in default browser; right-click Contex
   expect(app.layout(mdLinkSelector)).not.toBeNull();
   await app.press(mdLinkSelector);
   const firstOpen = lastRpc(app, "fs.openPath");
-  expect(firstOpen?.params.path).toBe("C:\\Workspace\\anna\\demo\\preview.html");
+  expect(firstOpen?.params.path).toBe("C:\\workspace\\project\\demo\\preview.html");
   expect(firstOpen?.params.mode).toBe("browser");
   expect(app.layout("id:right-code-pane")).toBeNull();
 
   // 2. Bare local HTML path also opens directly in default browser (mode: "browser")
-  const bareHtmlSelector = "id:md-file-link-E_Demo_VibeCoding_ANNA_docs_report.html";
+  const bareHtmlSelector = "id:md-file-link-C_workspace_project_docs_report.html";
   expect(app.layout(bareHtmlSelector)).not.toBeNull();
   await app.press(bareHtmlSelector);
   const bareHtmlOpen = lastRpc(app, "fs.openPath");
-  expect(bareHtmlOpen?.params.path).toBe("C:\\Workspace\\anna\\docs\\report.html");
+  expect(bareHtmlOpen?.params.path).toBe("C:\\workspace\\project\\docs\\report.html");
   expect(bareHtmlOpen?.params.mode).toBe("browser");
 
   // 3. Right-click on HTML link opens self-drawn ContextMenu with Browser / Preview / Reveal / Open / Copy Path
@@ -2703,15 +2703,15 @@ test("Local HTML file links open directly in default browser; right-click Contex
   await app.press("id:ctx-file-open");
   expect(app.layout("id:anna-context-menu")).toBeNull();
   const ctxOpen = lastRpc(app, "fs.openPath");
-  expect(ctxOpen?.params.path).toBe("C:\\Workspace\\anna\\demo\\preview.html");
+  expect(ctxOpen?.params.path).toBe("C:\\workspace\\project\\demo\\preview.html");
   expect(ctxOpen?.params.mode).toBe("open");
 
   // 4. Non-HTML non-code local file (e.g. .pdf) defaults to reveal, then follows Settings toggle to "open"
-  const pdfLinkSelector = "id:md-file-link-E_Demo_VibeCoding_ANNA_docs_manual.pdf";
+  const pdfLinkSelector = "id:md-file-link-C_workspace_project_docs_manual.pdf";
   expect(app.layout(pdfLinkSelector)).not.toBeNull();
   await app.press(pdfLinkSelector);
   const pdfDefaultOpen = lastRpc(app, "fs.openPath");
-  expect(pdfDefaultOpen?.params.path).toBe("C:\\Workspace\\anna\\docs\\manual.pdf");
+  expect(pdfDefaultOpen?.params.path).toBe("C:\\workspace\\project\\docs\\manual.pdf");
   expect(pdfDefaultOpen?.params.mode).toBe("reveal");
 
   // 5. Switch Settings → Workspace 「文件链接点击行为」 to 「默认程序打开」
@@ -2726,7 +2726,7 @@ test("Local HTML file links open directly in default browser; right-click Contex
   // 6. Subsequent click on bare local PDF path now uses mode: "open"
   await app.press(pdfLinkSelector);
   const afterSetting = lastRpc(app, "fs.openPath");
-  expect(afterSetting?.params.path).toBe("C:\\Workspace\\anna\\docs\\manual.pdf");
+  expect(afterSetting?.params.path).toBe("C:\\workspace\\project\\docs\\manual.pdf");
   expect(afterSetting?.params.mode).toBe("open");
 });
 
@@ -2786,8 +2786,8 @@ test("TopBar portable update circular button: hidden by default, appears on syst
       currentCommit: "6369628",
       latestCommit: "a1b2c3d",
       latestSubject: "feat: portable auto-update",
-      sourceRepoPath: "C:\\Workspace\\anna",
-      installDir: "C:\\Program Files\\ANNA",
+      sourceRepoPath: "C:\\workspace\\project",
+      installDir: "C:\\Programs\\ANNA",
     },
     9701,
   );

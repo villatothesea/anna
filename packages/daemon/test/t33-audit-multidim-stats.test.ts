@@ -303,8 +303,8 @@ describe("T33: Audit multi-dimensional usage stats (SQL filtering + byModel/byCl
           .run(id, name, slug, `/tmp/${slug}`, now, now);
       };
       seedProject("proj-anna", "PROJECT ANNA", "project-anna");
-      seedProject("proj-qm", "QuairMatrix", "quairmatrix");
-      seedProject("proj-sb", "SkillBro", "skillbro");
+      seedProject("proj-demo", "DemoEngine", "demo-engine");
+      seedProject("proj-tools", "DemoTools", "demo-tools");
 
       // ANNA has smaller tokens than PROJECT ANNA, yet MUST stay pinned at row #0
       repo.upsertTurn(
@@ -364,11 +364,11 @@ describe("T33: Audit multi-dimensional usage stats (SQL filtering + byModel/byCl
         }),
       );
 
-      // QuairMatrix (total tokens = 10_000)
+      // DemoEngine (total tokens = 10_000)
       repo.upsertTurn(
         makeTurn({
-          turnId: "bp-qm-w1",
-          scope: { kind: "subagent", id: "w-qm", name: "QM-DEV", projectId: "proj-qm" },
+          turnId: "bp-demo-w1",
+          scope: { kind: "subagent", id: "w-demo", name: "DEMO-DEV", projectId: "proj-demo" },
           cli: "codex",
           modelId: "gpt-5.4",
           startedAt: now - 40_000,
@@ -384,11 +384,11 @@ describe("T33: Audit multi-dimensional usage stats (SQL filtering + byModel/byCl
         }),
       );
 
-      // SkillBro (total tokens = 80_000 -> highest project, ranks #1 right after ANNA)
+      // DemoTools (total tokens = 80_000 -> highest project, ranks #1 right after ANNA)
       repo.upsertTurn(
         makeTurn({
-          turnId: "bp-sb-w1",
-          scope: { kind: "subagent", id: "w-sb", name: "SKILLBRO-DEV", projectId: "proj-sb" },
+          turnId: "bp-tools-w1",
+          scope: { kind: "subagent", id: "w-tools", name: "TOOLS-DEV", projectId: "proj-tools" },
           cli: "claude",
           modelId: "claude-sonnet-4-6",
           startedAt: now - 50_000,
@@ -411,9 +411,9 @@ describe("T33: Audit multi-dimensional usage stats (SQL filtering + byModel/byCl
       // byProject pins ANNA first, rolls up UI-POLISH + FE-WORKER into PROJECT ANNA, and sorts projects desc
       expect(res.byProject.map((r) => ({ kind: r.kind, name: r.name, turns: r.turns, tools: r.toolCalls }))).toEqual([
         { kind: "anna", name: "ANNA", turns: 1, tools: 1 },
-        { kind: "project", name: "SkillBro", turns: 1, tools: 4 },
+        { kind: "project", name: "DemoTools", turns: 1, tools: 4 },
         { kind: "project", name: "PROJECT ANNA", turns: 2, tools: 8 },
-        { kind: "project", name: "QuairMatrix", turns: 1, tools: 2 },
+        { kind: "project", name: "DemoEngine", turns: 1, tools: 2 },
       ]);
       const annaProj = res.byProject[2]!;
       expect(annaProj.usage?.inputTokens).toBe(7000);

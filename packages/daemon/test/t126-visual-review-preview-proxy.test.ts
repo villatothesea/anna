@@ -20,10 +20,11 @@ import {
 } from "../src/server/visual-review-overlay.ts";
 import {
   ANNA_VISUAL_REVIEW_HOP_HEADER,
+  discoverVisualReviewTargets,
   resolveSafeStaticFile,
   validateVisualReviewTargetUrl,
 } from "../src/server/visual-review-service.ts";
-import { createTempDir, createTestDaemon, TestWsClient, waitUntil } from "./helpers.ts";
+import { createTempDir, createTestDaemon, createTestGitRepo, TestWsClient, waitUntil } from "./helpers.ts";
 
 function extractOverlayToken(script: string): string {
   const match = /"token"\s*:\s*"([a-f0-9]+)"/.exec(script);
@@ -504,4 +505,499 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
       throw err;
     }
   });
+
+  test("T126.4 Project & TaskCard binding, auto-enrichment, filtered list & submit Markdown/event context", async () => {
+    const launchedUrls: string[] = [];
+    const env = await createTestDaemon({
+      visualReviewOptions: {
+        browserLauncher: (proxyUrl) => {
+          launchedUrls.push(proxyUrl);
+          return { launched: true, command: `chrome --app=${proxyUrl}` };
+        },
+      },
+    });
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+    try {
+      const repoA = await createTestGitRepo(env.tempRoot, "vr-proj-alpha");
+      const repoB = await createTestGitRepo(env.tempRoot, "vr-proj-beta");
+      const siteA = join(repoA, "apps", "website");
+      const siteB = join(repoB, "dist");
+      mkdirSync(siteA, { recursive: true });
+      mkdirSync(siteB, { recursive: true });
+      writeFileSync(join(siteA, "index.html"), "<html><body><h1>Alpha</h1></body></html>", "utf8");
+      writeFileSync(join(siteB, "index.html"), "<html><body><h1>Beta</h1></body></html>", "utf8");
+
+      const { project: projA } = await client.call("project.create", {
+        name: "ProjAlpha",
+        rootPath: repoA,
+      });
+      const { project: projB } = await client.call("project.create", {
+        name: "ProjBeta",
+        rootPath: repoB,
+      });
+
+      const workerA = await env.daemon.lifecycleService.spawnSubAgent({
+        projectId: projA.id,
+        code: "FE-ALPHA",
+        taskTitle: "官网首屏改版",
+        isolationMode: "direct",
+        autoStart: false,
+      });
+      const cardA = env.daemon.taskCardService.onWorkerDispatched({
+        project: env.daemon.repos.projects.getById(projA.id)!,
+        subAgent: env.daemon.repos.subAgents.getById(workerA.id)!,
+        titleHint: "官网首屏改版",
+      });
+      expect(cardA.code).toBe("C-001");
+
+      const workerB = await env.daemon.lifecycleService.spawnSubAgent({
+        projectId: projB.id,
+        code: "FE-BETA",
+        taskTitle: "控制台样式优化",
+        isolationMode: "direct",
+        autoStart: false,
+      });
+      const cardB = env.daemon.taskCardService.onWorkerDispatched({
+        project: env.daemon.repos.projects.getById(projB.id)!,
+        subAgent: env.daemon.repos.subAgents.getById(workerB.id)!,
+        titleHint: "控制台样式优化",
+      });
+      expect(cardB.code).toBe("C-001");
+
+      // Open session on ProjAlpha + cardA with openWindow: false (no focus steal)
+      const openedA = await client.call("visualReview.open", {
+        targetDir: siteA,
+        projectId: projA.id,
+        taskCardId: cardA!.id,
+        title: "Alpha 官网走查",
+        openWindow: false,
+      });
+      expect(openedA.reused).toBe(false);
+      expect(openedA.session.projectId).toBe(projA.id);
+      expect(openedA.session.projectName).toBe("ProjAlpha");
+      expect(openedA.session.taskCardId).toBe(cardA!.id);
+      expect(openedA.session.taskCardCode).toBe(cardA!.code);
+      expect(openedA.session.taskCardTitle).toBe(cardA!.title);
+      expect(openedA.session.browserAppLaunched).toBe(false);
+      expect(launchedUrls).toHaveLength(0);
+
+      // Open session on ProjBeta + cardB
+      const openedB = await client.call("visualReview.open", {
+        targetDir: siteB,
+        projectId: projB.id,
+        taskCardId: cardB!.code, // lookup by taskCardCode also works
+        openWindow: false,
+      });
+      expect(openedB.session.projectId).toBe(projB.id);
+      expect(openedB.session.projectName).toBe("ProjBeta");
+      expect(openedB.session.taskCardId).toBe(cardB!.id);
+      expect(openedB.session.taskCardCode).toBe(cardB!.code);
+
+      // Filter list by projectId & taskCardId (by ID and by Code)
+      const listA = await client.call("visualReview.list", { projectId: projA.id });
+      expect(listA.sessions.map((s) => s.id)).toEqual([openedA.session.id]);
+
+      const listBByCard = await client.call("visualReview.list", {
+        projectId: projB.id,
+        taskCardId: cardB!.code,
+      });
+      expect(listBByCard.sessions.map((s) => s.id)).toEqual([openedB.session.id]);
+
+      const listMismatch = await client.call("visualReview.list", {
+        projectId: projA.id,
+        taskCardId: cardB!.id,
+      });
+      expect(listMismatch.sessions).toHaveLength(0);
+
+      // Submit pins and verify projectName & taskCardCode in Markdown summary and real-time event
+      const submitted = await client.call("visualReview.submit", {
+        sessionId: openedA.session.id,
+        autoSend: false,
+        pins: [
+          {
+            index: 1,
+            x: 0.4,
+            y: 0.2,
+            selector: "h1",
+            tagName: "h1",
+            textSnippet: "Alpha",
+            computedStyleSummary: "font:32px",
+            comment: "主标题字号增大到 40px",
+            viewport: { width: 1280, height: 800 },
+          },
+        ],
+      });
+      expect(submitted.submission.projectName).toBe("ProjAlpha");
+      expect(submitted.submission.taskCardCode).toBe(cardA!.code);
+      expect(submitted.submission.summaryMd).toContain("- **关联项目**：ProjAlpha");
+      expect(submitted.submission.summaryMd).toContain(`- **关联任务卡**：\`${cardA!.code}\``);
+
+      await waitUntil(() =>
+        client.events.some(
+          (ev): ev is AnnaServerEvent<"visualReview.submitted"> =>
+            ev.type === "visualReview.submitted" &&
+            ev.payload.submission.submissionId === submitted.submission.submissionId,
+        ),
+      );
+      const ev = client.events.find(
+        (e): e is AnnaServerEvent<"visualReview.submitted"> =>
+          e.type === "visualReview.submitted" &&
+          e.payload.submission.submissionId === submitted.submission.submissionId,
+      );
+      expect(ev?.payload.submission.projectName).toBe("ProjAlpha");
+      expect(ev?.payload.submission.taskCardCode).toBe(cardA!.code);
+      expect(ev?.payload.session.projectName).toBe("ProjAlpha");
+      expect(ev?.payload.session.taskCardCode).toBe(cardA!.code);
+    } finally {
+      client.close();
+      await env.cleanup();
+    }
+  }, 30_000);
+
+  test("T126.5 Same-origin idempotent reuse across dir & URL modes, on-demand window launch & isolation across project/card", async () => {
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("<html><body><p>dev server</p></body></html>", { headers: { "content-type": "text/html" } }),
+    });
+    const launchedUrls: string[] = [];
+    const env = await createTestDaemon({
+      visualReviewOptions: {
+        browserLauncher: (proxyUrl) => {
+          launchedUrls.push(proxyUrl);
+          return { launched: true, command: `chrome --app=${proxyUrl}` };
+        },
+      },
+    });
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+    try {
+      const siteDir = createTempDir("anna-t126-reuse-");
+      writeFileSync(join(siteDir, "index.html"), "<html><body>Reuse</body></html>", "utf8");
+
+      // 1. Dir mode: open silently, then re-open same (projectId, taskCardId, dir) with openWindow: true + new title
+      const firstDir = await client.call("visualReview.open", {
+        targetDir: siteDir,
+        projectId: "proj-1",
+        taskCardId: "card-1",
+        title: "初版预览",
+        openWindow: false,
+      });
+      expect(firstDir.reused).toBe(false);
+      expect(launchedUrls).toHaveLength(0);
+
+      const secondDir = await client.call("visualReview.open", {
+        targetDir: `${siteDir}/`,
+        projectId: "proj-1",
+        taskCardId: "card-1",
+        title: "更新后标题",
+        openWindow: true,
+      });
+      expect(secondDir.reused).toBe(true);
+      expect(secondDir.session.id).toBe(firstDir.session.id);
+      expect(secondDir.session.proxyPort).toBe(firstDir.session.proxyPort);
+      expect(secondDir.session.proxyUrl).toBe(firstDir.session.proxyUrl);
+      expect(secondDir.session.title).toBe("更新后标题");
+      expect(secondDir.session.browserAppLaunched).toBe(true);
+      expect(launchedUrls).toEqual([firstDir.session.proxyUrl]);
+
+      // Different taskCardId gets its own isolated session & port
+      const otherCard = await client.call("visualReview.open", {
+        targetDir: siteDir,
+        projectId: "proj-1",
+        taskCardId: "card-2",
+        openWindow: false,
+      });
+      expect(otherCard.reused).toBe(false);
+      expect(otherCard.session.id).not.toBe(firstDir.session.id);
+      expect(otherCard.session.proxyPort).not.toBe(firstDir.session.proxyPort);
+
+      // 2. URL mode: trailing slash normalization reuses live proxy port
+      const firstUrl = await client.call("visualReview.open", {
+        targetUrl: `http://127.0.0.1:${upstream.port}`,
+        projectId: "proj-1",
+        taskCardId: "card-1",
+        openWindow: false,
+      });
+      const secondUrl = await client.call("visualReview.open", {
+        targetUrl: `http://127.0.0.1:${upstream.port}/`,
+        projectId: "proj-1",
+        taskCardId: "card-1",
+        openWindow: false,
+      });
+      expect(firstUrl.reused).toBe(false);
+      expect(secondUrl.reused).toBe(true);
+      expect(secondUrl.session.id).toBe(firstUrl.session.id);
+      expect(secondUrl.session.proxyPort).toBe(firstUrl.session.proxyPort);
+
+      const allActive = await client.call("visualReview.list", {});
+      expect(allActive.sessions).toHaveLength(3);
+    } finally {
+      upstream.stop(true);
+      client.close();
+      await env.cleanup();
+    }
+  });
+
+  test("T126.6 visualReview.discoverTargets: auto-discovers static/dist/nsh_web dirs, enforces depth/cap/symlink guards & RBAC", async () => {
+    const outsideDir = createTempDir("anna-t126-outside-");
+    writeFileSync(join(outsideDir, "index.html"), "<html><body>OUTSIDE_SECRET</body></html>", "utf8");
+
+    const env = await createTestDaemon();
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+    try {
+      const repoRoot = await createTestGitRepo(env.tempRoot, "vr-discover-proj");
+      // Valid candidates
+      mkdirSync(join(repoRoot, "apps", "website"), { recursive: true });
+      writeFileSync(join(repoRoot, "apps", "website", "index.html"), "<html><body>Website</body></html>", "utf8");
+
+      mkdirSync(join(repoRoot, "apps", "desktop", "dist"), { recursive: true });
+      writeFileSync(join(repoRoot, "apps", "desktop", "dist", "index.html"), "<html><body>NSH Web</body></html>", "utf8");
+      writeFileSync(join(repoRoot, "apps", "desktop", "dist", "anna.wasm"), new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+
+      mkdirSync(join(repoRoot, "dist", "preview"), { recursive: true });
+      writeFileSync(join(repoRoot, "dist", "preview", "index.html"), "<html><body>Dist Preview</body></html>", "utf8");
+
+      // Ignored noisy dirs & depth-exceeded dir
+      mkdirSync(join(repoRoot, "node_modules", "some-pkg"), { recursive: true });
+      writeFileSync(join(repoRoot, "node_modules", "some-pkg", "index.html"), "<html></html>", "utf8");
+      mkdirSync(join(repoRoot, "a", "b", "c", "d", "e"), { recursive: true });
+      writeFileSync(join(repoRoot, "a", "b", "c", "d", "e", "index.html"), "<html></html>", "utf8");
+
+      // Symlink escape attempts (skip gracefully if OS disallows symlinks without elevation)
+      try {
+        symlinkSync(outsideDir, join(repoRoot, "escaped-link"), "junction");
+      } catch {
+        // ignore if OS disallows
+      }
+      mkdirSync(join(repoRoot, "sym-index-dir"), { recursive: true });
+      try {
+        symlinkSync(join(outsideDir, "index.html"), join(repoRoot, "sym-index-dir", "index.html"));
+      } catch {
+        // ignore if OS disallows
+      }
+
+      const { project } = await client.call("project.create", {
+        name: "DiscoverProj",
+        rootPath: repoRoot,
+      });
+
+      const discovered = await client.call("visualReview.discoverTargets", {
+        projectId: project.id,
+      });
+      expect(discovered.projectId).toBe(project.id);
+      expect(discovered.projectName).toBe("DiscoverProj");
+      const relPaths = discovered.targets.map((t) => t.relativePath);
+      expect(relPaths).toContain("apps/desktop/dist");
+      expect(relPaths).toContain("apps/website");
+      expect(relPaths).toContain("dist/preview");
+      expect(relPaths).not.toContain("node_modules/some-pkg");
+      expect(relPaths).not.toContain("a/b/c/d/e");
+      expect(relPaths).not.toContain("escaped-link");
+      expect(relPaths).not.toContain("sym-index-dir");
+
+      const nshTarget = discovered.targets.find((t) => t.relativePath === "apps/desktop/dist");
+      expect(nshTarget?.kind).toBe("nsh_web");
+      const websiteTarget = discovered.targets.find((t) => t.relativePath === "apps/website");
+      expect(websiteTarget?.kind).toBe("static");
+      const distTarget = discovered.targets.find((t) => t.relativePath === "dist/preview");
+      expect(distTarget?.kind).toBe("dist");
+
+      // Direct unit cap check
+      const capped = discoverVisualReviewTargets(repoRoot, { maxResults: 2 });
+      expect(capped).toHaveLength(2);
+
+      // Non-existent project throws NOT_FOUND
+      await expect(
+        client.call("visualReview.discoverTargets", { projectId: "non-existent-project-id" }),
+      ).rejects.toThrow(/not found/i);
+
+      // RBAC checks for visualReview.discoverTargets
+      expect(evaluateRpcAccess("visualReview.discoverTargets", { role: "local_owner", source: "local_ws" }).allowed).toBe(true);
+      expect(evaluateRpcAccess("visualReview.discoverTargets", { role: "remote_viewer", source: "relay" }).allowed).toBe(true);
+      expect(evaluateRpcAccess("visualReview.discoverTargets", { role: "bot_worker", source: "bot" }).allowed).toBe(false);
+    } finally {
+      client.close();
+      await env.cleanup();
+    }
+  }, 30_000);
+
+  test("T126.7 MCP tool anna_open_visual_review: ANNA & Worker hosting, idempotent reuse, security guards & shutdown cleanup", async () => {
+    const outsideDir = createTempDir("anna-t126-mcp-outside-");
+    writeFileSync(join(outsideDir, "index.html"), "<html><body>SECRET</body></html>", "utf8");
+
+    const launchedUrls: string[] = [];
+    const env = await createTestDaemon({
+      visualReviewOptions: {
+        browserLauncher: (proxyUrl) => {
+          launchedUrls.push(proxyUrl);
+          return { launched: true, command: `chrome --app=${proxyUrl}` };
+        },
+      },
+    });
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+
+    async function callMcp(token: string, method: string, params: Record<string, unknown>) {
+      const res = await fetch(`${env.httpUrl}/mcp?st=${token}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        result?: {
+          tools?: Array<{ name: string }>;
+          content?: Array<{ text: string }>;
+          isError?: boolean;
+        };
+      };
+    }
+
+    let hostedProxyUrl = "";
+    try {
+      const repoA = await createTestGitRepo(env.tempRoot, "vr-mcp-a");
+      const repoB = await createTestGitRepo(env.tempRoot, "vr-mcp-b");
+      mkdirSync(join(repoA, "apps", "website"), { recursive: true });
+      writeFileSync(join(repoA, "apps", "website", "index.html"), "<html><body><h1>MCP Hosted</h1></body></html>", "utf8");
+      mkdirSync(join(repoB, "dist"), { recursive: true });
+      writeFileSync(join(repoB, "dist", "index.html"), "<html><body><h1>ProjB</h1></body></html>", "utf8");
+
+      const { project: projA } = await client.call("project.create", { name: "McpProjA", rootPath: repoA });
+      const { project: projB } = await client.call("project.create", { name: "McpProjB", rootPath: repoB });
+
+      const workerA = await env.daemon.lifecycleService.spawnSubAgent({
+        projectId: projA.id,
+        code: "WEB-WORKER",
+        taskTitle: "官网落地页交付",
+        isolationMode: "direct",
+        autoStart: false,
+      });
+      const cardA = env.daemon.taskCardService.onWorkerDispatched({
+        project: env.daemon.repos.projects.getById(projA.id)!,
+        subAgent: env.daemon.repos.subAgents.getById(workerA.id)!,
+        titleHint: "官网落地页交付",
+      });
+      expect(cardA.code).toBe("C-001");
+
+      const annaSession = env.daemon.mcpGateway.issueSessionToken({ roleScope: "anna" });
+      const workerSession = env.daemon.mcpGateway.issueSessionToken({
+        roleScope: "sub_agent",
+        projectId: projA.id,
+        subAgentId: workerA.id,
+      });
+
+      // 1. Registered in both ANNA and Worker MCP tool catalogs
+      const annaList = await callMcp(annaSession.token, "tools/list", {});
+      expect(annaList.result?.tools?.some((t) => t.name === "anna_open_visual_review")).toBe(true);
+      const workerList = await callMcp(workerSession.token, "tools/list", {});
+      expect(workerList.result?.tools?.some((t) => t.name === "anna_open_visual_review")).toBe(true);
+
+      // 2. ANNA opens preview via relative staticDir + taskCardCode (defaults to openWindow: false)
+      const call1 = await callMcp(annaSession.token, "tools/call", {
+        name: "anna_open_visual_review",
+        arguments: {
+          projectId: projA.id,
+          taskCardId: cardA!.code,
+          staticDir: "apps/website",
+          title: "官网交付预览",
+        },
+      });
+      expect(call1.result?.isError).not.toBe(true);
+      const data1 = JSON.parse(call1.result!.content![0]!.text) as {
+        sessionId: string;
+        proxyUrl: string;
+        projectId: string;
+        taskCardCode: string;
+        reused: boolean;
+        openWindow: boolean;
+        browserAppLaunched: boolean;
+      };
+      expect(data1.reused).toBe(false);
+      expect(data1.projectId).toBe(projA.id);
+      expect(data1.taskCardCode).toBe(cardA!.code);
+      expect(data1.openWindow).toBe(false);
+      expect(data1.browserAppLaunched).toBe(false);
+      expect(data1.proxyUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//);
+      expect(launchedUrls).toHaveLength(0);
+      hostedProxyUrl = data1.proxyUrl;
+
+      // Served HTML contains overlay injection
+      const previewRes = await fetch(hostedProxyUrl);
+      expect(previewRes.status).toBe(200);
+      expect(await previewRes.text()).toContain(VISUAL_REVIEW_OVERLAY_SCRIPT_PATH);
+
+      // Frontend receives visualReview.sessionUpdated event
+      await waitUntil(() =>
+        client.events.some(
+          (ev): ev is AnnaServerEvent<"visualReview.sessionUpdated"> =>
+            ev.type === "visualReview.sessionUpdated" &&
+            ev.payload.session.id === data1.sessionId &&
+            ev.payload.session.taskCardCode === cardA!.code,
+        ),
+      );
+
+      // 3. Worker calling anna_open_visual_review with omitted projectId & taskCardId auto-binds and reuses!
+      const call2 = await callMcp(workerSession.token, "tools/call", {
+        name: "anna_open_visual_review",
+        arguments: {
+          staticDir: "apps/website",
+        },
+      });
+      expect(call2.result?.isError).not.toBe(true);
+      const data2 = JSON.parse(call2.result!.content![0]!.text) as {
+        sessionId: string;
+        proxyUrl: string;
+        projectId: string;
+        taskCardCode: string;
+        reused: boolean;
+      };
+      expect(data2.reused).toBe(true);
+      expect(data2.sessionId).toBe(data1.sessionId);
+      expect(data2.proxyUrl).toBe(data1.proxyUrl);
+      expect(data2.projectId).toBe(projA.id);
+      expect(data2.taskCardCode).toBe(cardA!.code);
+
+      // 4. Security guards: cross-project Worker block, path traversal block, SSRF block
+      const crossProj = await callMcp(workerSession.token, "tools/call", {
+        name: "anna_open_visual_review",
+        arguments: {
+          projectId: projB.id,
+          staticDir: "dist",
+        },
+      });
+      expect(crossProj.result?.isError).toBe(true);
+      expect(crossProj.result?.content?.[0]?.text).toContain("FORBIDDEN");
+
+      const traversal = await callMcp(annaSession.token, "tools/call", {
+        name: "anna_open_visual_review",
+        arguments: {
+          projectId: projA.id,
+          staticDir: outsideDir,
+        },
+      });
+      expect(traversal.result?.isError).toBe(true);
+      expect(traversal.result?.content?.[0]?.text).toContain("FORBIDDEN");
+
+      const ssrf = await callMcp(annaSession.token, "tools/call", {
+        name: "anna_open_visual_review",
+        arguments: {
+          projectId: projA.id,
+          targetUrl: "https://example.com/secret",
+        },
+      });
+      expect(ssrf.result?.isError).toBe(true);
+      expect(ssrf.result?.content?.[0]?.text).toMatch(/SSRF|loopback/i);
+
+      // 5. Daemon shutdown automatically cleans up MCP-hosted proxy server
+      client.close();
+      await env.cleanup();
+      await expect(fetch(hostedProxyUrl)).rejects.toThrow();
+    } catch (err) {
+      client.close();
+      await env.cleanup();
+      throw err;
+    }
+  }, 30_000);
 });

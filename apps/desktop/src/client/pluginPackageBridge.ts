@@ -412,8 +412,8 @@ export function createMockPluginPackageBridge(seed?: {
       registered: associated,
       extension: ANNA_PLUGIN_FILE_EXT,
       progId: "ANNA.PluginPackage",
-      command: associated ? `"C:\\Program Files\\ANNA\\ANNA.exe" --install-plugin "%1"` : null,
-      exePath: "C:\\Program Files\\ANNA\\ANNA.exe",
+      command: associated ? `"C:\\Programs\\ANNA\\ANNA.exe" --install-plugin "%1"` : null,
+      exePath: "C:\\Programs\\ANNA\\ANNA.exe",
     }),
     ensureFileAssociation: async () => {
       associated = true;
@@ -422,8 +422,8 @@ export function createMockPluginPackageBridge(seed?: {
         registered: true,
         extension: ANNA_PLUGIN_FILE_EXT,
         progId: "ANNA.PluginPackage",
-        command: `"C:\\Program Files\\ANNA\\ANNA.exe" --install-plugin "%1"`,
-        exePath: "C:\\Program Files\\ANNA\\ANNA.exe",
+        command: `"C:\\Programs\\ANNA\\ANNA.exe" --install-plugin "%1"`,
+        exePath: "C:\\Programs\\ANNA\\ANNA.exe",
       };
     },
     subscribe: (listener) => {

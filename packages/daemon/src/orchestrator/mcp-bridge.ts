@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type {
   BotModelConfigDTO,
@@ -23,6 +23,7 @@ import { sha256Hex } from "../cli-supply/skill-importer.ts";
 import { detectProjectLogo, validateProjectLogoPath } from "../config/logo-detector.ts";
 import { buildWorkerRoundDispatchPrompt } from "../harness/prompt-builder.ts";
 import { McpToolError } from "../mcp/errors.ts";
+import { isPathInsideRoot, validateVisualReviewTargetDir } from "../server/visual-review-service.ts";
 import { assertSafeGlobalMemoryContent } from "../db/memory-security.ts";
 import type { ProjectRecord } from "../db/repos/project.repo.ts";
 import type { McpOrchestratorBridge } from "../mcp/types.ts";
@@ -2565,7 +2566,6 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
     },
 
     listProfiles: async (input) => {
-      host.deps.repos.agentProfiles.seedBuiltinProfiles();
       const resolvedProjectId = input?.projectId
         ? (() => {
             try {
@@ -2598,6 +2598,169 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
       if (!policy) return { allowed: true };
       const decision = evaluateBotMcpToolAccess(toolName, policy);
       return { allowed: decision.allowed, ...(decision.reason ? { reason: decision.reason } : {}) };
+    },
+
+    openVisualReview: async (input) => {
+      const visualReviewService = host.deps.getVisualReviewService?.();
+      if (!visualReviewService) {
+        throw new McpToolError(
+          "INTERNAL_ERROR",
+          "VisualReviewService is not available on this daemon.",
+        );
+      }
+
+      const staticDirRaw = input.staticDir?.trim();
+      const targetUrlRaw = input.targetUrl?.trim();
+      if (Boolean(staticDirRaw) === Boolean(targetUrlRaw)) {
+        throw new McpToolError(
+          "INVALID_PARAMS",
+          "Specify exactly one of `staticDir` or `targetUrl`.",
+        );
+      }
+
+      let project: ProjectRecord;
+      if (input.callerScope === "sub_agent") {
+        const callerProjRef = input.callerProjectId?.trim();
+        if (!callerProjRef) {
+          throw new McpToolError(
+            "FORBIDDEN",
+            "Worker session is missing project scope for visual review.",
+          );
+        }
+        const callerProj = host.resolveTargetProject(callerProjRef);
+        if (input.projectId?.trim()) {
+          const requestedProj = host.resolveTargetProject(input.projectId);
+          if (requestedProj.id !== callerProj.id) {
+            throw new McpToolError(
+              "FORBIDDEN",
+              `Workers may only host visual review previews inside their own project ("${callerProj.name}").`,
+            );
+          }
+        }
+        project = callerProj;
+      } else {
+        const projRef = input.projectId?.trim() || input.callerProjectId?.trim();
+        if (!projRef) {
+          throw new McpToolError("INVALID_PARAMS", "projectId is required.");
+        }
+        project = host.resolveTargetProject(projRef);
+      }
+
+      let resolvedCard = null as ReturnType<typeof host.deps.repos.taskCards.getById>;
+      if (input.taskCardId?.trim()) {
+        const cardRef = input.taskCardId.trim();
+        resolvedCard =
+          host.deps.repos.taskCards.getById(cardRef) ??
+          host.deps.repos.taskCards.getByCode(project.id, cardRef);
+        if (!resolvedCard) {
+          throw new McpToolError(
+            "NOT_FOUND",
+            `Task card "${cardRef}" not found in project "${project.name}".`,
+          );
+        }
+        if (resolvedCard.projectId !== project.id) {
+          throw new McpToolError(
+            "FORBIDDEN",
+            `Task card "${resolvedCard.code}" belongs to another project, not "${project.name}".`,
+          );
+        }
+      } else if (input.callerSubAgentId?.trim()) {
+        resolvedCard = host.deps.repos.taskCards.findActiveBySubAgent(input.callerSubAgentId.trim());
+        if (resolvedCard && resolvedCard.projectId !== project.id) {
+          resolvedCard = null;
+        }
+      }
+
+      const resolvedSubAgentId =
+        input.callerSubAgentId?.trim() || resolvedCard?.subAgentId || undefined;
+
+      let resolvedStaticDir: string | undefined;
+      if (staticDirRaw) {
+        if (staticDirRaw.includes("\0")) {
+          throw new McpToolError("INVALID_PARAMS", "Invalid staticDir: null byte is not allowed.");
+        }
+
+        const allowedRealRoots: string[] = [];
+        const addAllowedRoot = (dirPath: string | null | undefined) => {
+          const clean = dirPath?.trim();
+          if (!clean || !existsSync(clean)) return;
+          try {
+            const real = realpathSync(clean);
+            if (!allowedRealRoots.includes(real)) allowedRealRoots.push(real);
+          } catch {
+            // ignore unreadable root
+          }
+        };
+
+        addAllowedRoot(project.rootPath);
+        const callerWorker = input.callerSubAgentId?.trim()
+          ? host.deps.repos.subAgents.getById(input.callerSubAgentId.trim())
+          : null;
+        if (callerWorker?.worktreePath) {
+          addAllowedRoot(callerWorker.worktreePath);
+        }
+        for (const sa of host.deps.repos.subAgents.list({ projectId: project.id })) {
+          if (sa.worktreePath) addAllowedRoot(sa.worktreePath);
+        }
+
+        let candidateDir: string;
+        if (isAbsolute(staticDirRaw)) {
+          candidateDir = resolve(staticDirRaw);
+        } else if (
+          callerWorker?.worktreePath &&
+          existsSync(resolve(callerWorker.worktreePath, staticDirRaw))
+        ) {
+          candidateDir = resolve(callerWorker.worktreePath, staticDirRaw);
+        } else {
+          candidateDir = resolve(project.rootPath, staticDirRaw);
+        }
+
+        const dirInfo = validateVisualReviewTargetDir(candidateDir);
+        const insideAllowedRoot = allowedRealRoots.some((root) =>
+          isPathInsideRoot(root, dirInfo.realDir),
+        );
+        if (!insideAllowedRoot) {
+          throw new McpToolError(
+            "FORBIDDEN",
+            `staticDir "${staticDirRaw}" escapes project "${project.name}" root (path traversal / symlink escape blocked).`,
+          );
+        }
+        resolvedStaticDir = dirInfo.realDir;
+      }
+
+      const shouldOpenWindow = input.openWindow === true;
+      const { session, reused } = visualReviewService.open({
+        ...(resolvedStaticDir ? { targetDir: resolvedStaticDir } : {}),
+        ...(targetUrlRaw ? { targetUrl: targetUrlRaw } : {}),
+        conversationKey: "anna:global",
+        projectId: project.id,
+        projectName: project.name,
+        ...(resolvedSubAgentId ? { subAgentId: resolvedSubAgentId } : {}),
+        ...(resolvedCard
+          ? {
+              taskCardId: resolvedCard.id,
+              taskCardCode: resolvedCard.code,
+              taskCardTitle: resolvedCard.title,
+            }
+          : {}),
+        ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+        openWindow: shouldOpenWindow,
+      });
+
+      return {
+        sessionId: session.id,
+        proxyUrl: session.proxyUrl,
+        projectId: session.projectId,
+        projectName: session.projectName ?? null,
+        taskCardId: session.taskCardId ?? null,
+        taskCardCode: session.taskCardCode ?? null,
+        taskCardTitle: session.taskCardTitle ?? null,
+        title: session.title,
+        targetKind: session.targetKind,
+        openWindow: shouldOpenWindow,
+        browserAppLaunched: session.browserAppLaunched,
+        reused,
+      };
     },
   };
 

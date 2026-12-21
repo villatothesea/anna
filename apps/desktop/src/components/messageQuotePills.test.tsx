@@ -119,7 +119,7 @@ test("User message renders leading quotes as compact pills with Markdown-rendere
   });
 
   const quotedRaw = [
-    "**核心步骤**：检查 `RightPane.tsx` 与 [RightPane.tsx](file:///C:/Workspace/anna/apps/desktop/src/components/RightPane.tsx)",
+    "**核心步骤**：检查 `RightPane.tsx` 与 [RightPane.tsx](file:///C:/workspace/project/apps/desktop/src/components/RightPane.tsx)",
     "",
     "- 保持紧凑胶囊外观",
     "  - 悬停展示 Markdown 渲染与层级缩进",
@@ -137,7 +137,7 @@ test("User message renders leading quotes as compact pills with Markdown-rendere
       id: "msg-quote-user-1",
       channel: "anna",
       senderKind: "human",
-      senderName: "ALEX",
+      senderName: "Alex",
       contentMd: userContent,
       createdAt: Date.now(),
     },
@@ -178,7 +178,7 @@ test("User message renders leading quotes as compact pills with Markdown-rendere
   expect(popoverAllText).toContain("保持紧凑胶囊外观");
   expect(popoverAllText).toContain("支持移入浮层复制原文");
   expect(popoverAllText).not.toContain("**核心步骤**");
-  expect(popoverAllText).not.toContain("file:///C:/Workspace/anna");
+  expect(popoverAllText).not.toContain("file:///C:/workspace/project");
   expect(app.layout("id:msg-quote-popover-msg-quote-user-1-q1 >> id:md-file-link-RightPane.tsx")).not.toBeNull();
 
   // Moving mouse into the popover keeps it open past closeDelay (240ms)
@@ -223,7 +223,7 @@ test("Quote hover preview survives scrolled chat, CenterStage tab switches, sess
         id: `msg-quote-filler-${i}`,
         channel: "anna",
         senderKind: i % 2 === 0 ? "human" : "anna",
-        senderName: i % 2 === 0 ? "ALEX" : "ANNA",
+        senderName: i % 2 === 0 ? "Alex" : "ANNA",
         contentMd: `Filler turn #${i}\n\nLine 2\nLine 3\nLine 4`,
         createdAt: Date.now() + i,
       },
@@ -236,7 +236,7 @@ test("Quote hover preview survives scrolled chat, CenterStage tab switches, sess
       id: "msg-quote-scrolled-1",
       channel: "anna",
       senderKind: "human",
-      senderName: "ALEX",
+      senderName: "Alex",
       contentMd: composeMessageWithQuotes([{ id: "q1", text: multiParaQuote }], "请按这两段排查。"),
       createdAt: Date.now() + 100,
     },

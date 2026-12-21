@@ -575,7 +575,7 @@ test("Fix 1 — Streaming isolation: chat.delta stays scoped per conversation wi
 test("Fix 2 — Display Name: changing userName reactively syncs historical and new human message sender labels", async () => {
   expect(resolveHumanSenderLabel("")).toBe("YOU");
   expect(resolveHumanSenderLabel("   ")).toBe("YOU");
-  expect(resolveHumanSenderLabel("  ALEX  ")).toBe("ALEX");
+  expect(resolveHumanSenderLabel("  Alex  ")).toBe("Alex");
 
   const app = await open("../../App.demo.tsx", {
     width: 1440,
@@ -588,20 +588,20 @@ test("Fix 2 — Display Name: changing userName reactively syncs historical and 
   await app.submit("id:chat-composer-input");
   expect(app.count("id:chat-stream-column >> text:YOU")).toBeGreaterThan(0);
 
-  // Update 07 / Display Name to ALEX
+  // Update 07 / Display Name to Alex
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-guardrails");
-  await app.type("id:settings-user-name-input", "ALEX");
+  await app.type("id:settings-user-name-input", "Alex");
   await app.submit("id:settings-user-name-input");
 
-  // Historical human messages immediately update to ALEX (zero leftover YOU sender labels)
-  expect(app.count("id:chat-stream-column >> text:ALEX")).toBeGreaterThan(0);
+  // Historical human messages immediately update to Alex (zero leftover YOU sender labels)
+  expect(app.count("id:chat-stream-column >> text:Alex")).toBeGreaterThan(0);
   expect(app.count("id:chat-stream-column >> text:YOU")).toBe(0);
 
   // Clearing Display Name immediately falls back to YOU
   await app.clear("id:settings-user-name-input");
   await app.submit("id:settings-user-name-input");
-  expect(app.count("id:chat-stream-column >> text:ALEX")).toBe(0);
+  expect(app.count("id:chat-stream-column >> text:Alex")).toBe(0);
   expect(app.count("id:chat-stream-column >> text:YOU")).toBeGreaterThan(0);
 });
 

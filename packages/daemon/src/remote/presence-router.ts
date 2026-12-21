@@ -1,7 +1,7 @@
 /**
  * Wave 2 O-P1-1: Multi-Client Presence-Routed Attention & Offline Push Service.
  *
- * Implements Paseo-inspired 3-tier attention routing with ZERO background timers:
+ * Implements 3-tier attention routing with ZERO background timers:
  * 1. Focus Suppression: if any visible active client is focused on `eventScope`, suppress popup/push.
  * 2. Most Recently Active Client: if at least one visible client was active within `PRESENCE_ACTIVE_THRESHOLD_MS`
  *    (180s), route notification ONLY to that single most-recently-active client.

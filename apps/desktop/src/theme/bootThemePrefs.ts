@@ -58,7 +58,7 @@ export interface BootThemePrefs {
 }
 
 export const DEFAULT_BOOT_THEME_PREFS: Readonly<BootThemePrefs> = {
-  themeMode: "dark",
+  themeMode: "light",
   surfaceTheme: DEFAULT_SURFACE_THEME_ID,
   accentTheme: DEFAULT_ACCENT_THEME_ID,
   triRolePreset: DEFAULT_TRI_ROLE_PRESET_ID,

@@ -778,14 +778,21 @@ export function ReleaseTimelinePane(props: ReleaseTimelinePaneProps) {
   };
 
   // Hot-Reuse Slot Snapshot Rule (docs/LESSONS.md §11): always pass sealed commitSha when opening diff
+  const diffReturnTarget = () => ({
+    kind: "release_timeline" as const,
+    projectId: props.projectId(),
+    initialChannel: selectedChannel() ?? null,
+  });
+
   const openCardDiff = (card: TaskCardRecord) => {
     const sealedCommitSha = card.mergedCommit?.trim() || card.commits[0]?.trim() || null;
+    const returnTo = diffReturnTarget();
     if (card.subAgentId) {
       store.selectSubAgent(card.projectId, card.subAgentId);
-      store.showDiffView(sealedCommitSha);
+      store.showDiffView(sealedCommitSha, { returnTo });
     } else if (sealedCommitSha) {
       store.selectProjectWorkspace(card.projectId);
-      store.showDiffView(sealedCommitSha);
+      store.showDiffView(sealedCommitSha, { returnTo });
     } else {
       store.selectProjectWorkspace(card.projectId);
     }
@@ -795,8 +802,9 @@ export function ReleaseTimelinePane(props: ReleaseTimelinePaneProps) {
     const clean = sha.trim();
     if (!clean) return;
     const pid = props.projectId();
+    const returnTo = diffReturnTarget();
     if (pid) store.selectProjectWorkspace(pid);
-    store.showDiffView(clean);
+    store.showDiffView(clean, { returnTo });
   };
 
   const toggleRelease = (relId: string) => {
@@ -1001,20 +1009,54 @@ export function ReleaseTimelinePane(props: ReleaseTimelinePaneProps) {
                   </View>
                 </If>
               </View>
-              <Text
-                testID="release-timeline-release-count"
-                style={{
-                  fontFamily: FONT_MONO,
-                  fontSize: fs(10.5),
-                  color: props.palette().textMuted,
-                  fontVariant: ["tabular-nums"],
-                  flexShrink: 0,
-                }}
-              >
-                {t(store.locale(), "releaseTimeline.releaseCount", {
-                  count: versionOverview().releasedCount,
-                })}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <Text
+                  testID="release-timeline-release-count"
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(10.5),
+                    color: props.palette().textMuted,
+                    fontVariant: ["tabular-nums"],
+                    flexShrink: 0,
+                  }}
+                >
+                  {t(store.locale(), "releaseTimeline.releaseCount", {
+                    count: versionOverview().releasedCount,
+                  })}
+                </Text>
+                <View
+                  role="button"
+                  testID="right-timeline-open-matrix-btn"
+                  onPress={() => store.openReleaseMatrixView(props.projectId(), activeChannel())}
+                  hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                  style={{
+                    ...HOVER_TRANSITION,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 3,
+                    height: 22,
+                    paddingHorizontal: 8,
+                    borderRadius: props.palette().radius.sm,
+                    borderWidth: 1,
+                    borderColor: props.palette().lineSubtle,
+                    backgroundColor: props.palette().bgSurface,
+                    cursor: "pointer",
+                    flexShrink: 0,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: FONT_SANS,
+                      fontSize: fs(10.5),
+                      fontWeight: "600",
+                      color: props.palette().textPrimary,
+                      numberOfLines: 1,
+                    }}
+                  >
+                    {t(store.locale(), "releaseMatrix.openMatrix")}
+                  </Text>
+                </View>
+              </View>
             </View>
 
             {/* Channel Filter Strip */}
@@ -1320,16 +1362,44 @@ export function ReleaseTimelinePane(props: ReleaseTimelinePaneProps) {
 
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
                             <If when={cardAcc().diffAdd > 0 || cardAcc().diffDel > 0}>
-                              <Text
-                                style={{
-                                  fontFamily: FONT_MONO,
-                                  fontSize: fs(10),
-                                  color: props.palette().textFaint,
-                                  fontVariant: ["tabular-nums"],
-                                }}
+                              <View
+                                testID={`release-timeline-card-diff-stat-${cardAcc().id}`}
+                                style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}
                               >
-                                {`+${cardAcc().diffAdd}/-${cardAcc().diffDel}`}
-                              </Text>
+                                <Text
+                                  testID={`release-timeline-card-diff-add-${cardAcc().id}`}
+                                  style={{
+                                    fontFamily: FONT_MONO,
+                                    fontSize: fs(10),
+                                    fontWeight: "600",
+                                    color: props.palette().greenText,
+                                    fontVariant: ["tabular-nums"],
+                                  }}
+                                >
+                                  {`+${cardAcc().diffAdd}`}
+                                </Text>
+                                <Text
+                                  style={{
+                                    fontFamily: FONT_MONO,
+                                    fontSize: fs(10),
+                                    color: props.palette().textFaint,
+                                  }}
+                                >
+                                  /
+                                </Text>
+                                <Text
+                                  testID={`release-timeline-card-diff-del-${cardAcc().id}`}
+                                  style={{
+                                    fontFamily: FONT_MONO,
+                                    fontSize: fs(10),
+                                    fontWeight: "600",
+                                    color: props.palette().redText,
+                                    fontVariant: ["tabular-nums"],
+                                  }}
+                                >
+                                  {`-${cardAcc().diffDel}`}
+                                </Text>
+                              </View>
                             </If>
                             <View
                               role="button"

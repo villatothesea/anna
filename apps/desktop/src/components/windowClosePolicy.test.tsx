@@ -56,14 +56,30 @@ test("windowClosePolicy: minimize_to_tray hides window; close_directly prompts w
   expect(closeEvents()).toEqual(["hide"]);
   expect(app.layout("id:close-active-tasks-modal")).toBeNull();
 
-  // 1b) Tray click & Show Window restore + focus the captured WindowRef; Tray "Hide to Tray" hides without disposing tray or quitting
+  // 1b) Tray click restores + focuses the captured WindowRef; Tray "Settings" restores + focuses & opens Settings pane (idempotent)
   await app.host.send("tray.trigger", { action: "click" });
   await app.wait(20);
   expect(closeEvents()).toEqual(["hide", "win_show", "win_focus"]);
 
-  await app.host.send("tray.trigger", { action: "hide_ui" });
+  await app.host.send("tray.trigger", { action: "settings" });
+  await app.wait(40);
+  expect(closeEvents()).toEqual(["hide", "win_show", "win_focus", "win_show", "win_focus"]);
+  expect(app.layout("id:right-settings-pane")).not.toBeNull();
+
+  // Triggering tray "Settings" again keeps Settings open (no accidental toggle-off)
+  await app.host.send("tray.trigger", { action: "settings" });
   await app.wait(20);
-  expect(closeEvents()).toEqual(["hide", "win_show", "win_focus", "hide"]);
+  expect(app.layout("id:right-settings-pane")).not.toBeNull();
+
+  // 1c) Tray "Quit" while tasks are running restores main window & opens FullQuitConfirmModal (cancel dismisses)
+  await app.host.send("tray.trigger", { action: "full_quit" });
+  await app.wait(20);
+  expect(app.layout("id:full-quit-confirm-modal")).not.toBeNull();
+  await app.press("id:full-quit-modal-cancel");
+  await app.wait(20);
+  expect(app.layout("id:full-quit-confirm-modal")).toBeNull();
+
+  const eventsAfterTray = closeEvents();
 
   // 2) Switch to close_directly while demo workers are running -> shows 3-choice protection modal
   await app.host.send("close.setAction", { action: "close_directly" });
@@ -71,12 +87,12 @@ test("windowClosePolicy: minimize_to_tray hides window; close_directly prompts w
   await app.host.send("close.trigger", { reason: "closeButton" });
   await app.wait(20);
   expect(app.layout("id:close-active-tasks-modal")).not.toBeNull();
-  expect(closeEvents()).toEqual(["hide", "win_show", "win_focus", "hide"]);
+  expect(closeEvents()).toEqual(eventsAfterTray);
 
   // 2a) Primary action: Exit UI Only (does NOT call shutdownAll; disposes tray when actually quitting UI process)
   await app.press("id:close-modal-exit-ui-only");
   await app.wait(20);
-  expect(closeEvents()).toEqual(["hide", "win_show", "win_focus", "hide", "tray_disposed", "quit_ui_only"]);
+  expect(closeEvents()).toEqual([...eventsAfterTray, "tray_disposed", "quit_ui_only"]);
 
   // 2b) Re-open modal and pick Full Quit -> calls shutdownAll
   await app.wait(90);
@@ -86,10 +102,7 @@ test("windowClosePolicy: minimize_to_tray hides window; close_directly prompts w
   await app.press("id:close-modal-full-quit");
   await app.wait(20);
   expect(closeEvents()).toEqual([
-    "hide",
-    "win_show",
-    "win_focus",
-    "hide",
+    ...eventsAfterTray,
     "tray_disposed",
     "quit_ui_only",
     "shutdown_all",
@@ -102,10 +115,7 @@ test("windowClosePolicy: minimize_to_tray hides window; close_directly prompts w
   await app.wait(20);
   expect(app.layout("id:close-active-tasks-modal")).toBeNull();
   expect(closeEvents()).toEqual([
-    "hide",
-    "win_show",
-    "win_focus",
-    "hide",
+    ...eventsAfterTray,
     "tray_disposed",
     "quit_ui_only",
     "shutdown_all",

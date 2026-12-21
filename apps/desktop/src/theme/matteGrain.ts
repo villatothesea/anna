@@ -311,29 +311,44 @@ interface DensitySpec {
   seedOffset: number;
   pixelated: boolean;
   alphaBoost: number;
+  /** Toroidal smoothing center weight (`< 1` softly damps Nyquist aliasing & wraps seamlessly across tile edges). */
+  smoothCenterWeight: number;
+  /** Subtle diagonal weight for 3×3 isotropic micro-smoothing on 1px fine grain. */
+  smoothDiagWeight: number;
+  /** Skip subtle center noise band to keep the surface airy and crisp. */
+  deadzone: number;
 }
 
 const DENSITY_SPECS: Record<MatteGrainDensity, DensitySpec> = {
   fine: {
-    tileSize: 128,
+    tileSize: 256,
     blockSize: 1,
     seedOffset: 0x19a3,
-    pixelated: true,
-    alphaBoost: 1.0,
+    pixelated: false,
+    alphaBoost: 1.12,
+    smoothCenterWeight: 0.68,
+    smoothDiagWeight: 0.016,
+    deadzone: 0.1,
   },
   standard: {
-    tileSize: 160,
+    tileSize: 256,
     blockSize: 2,
     seedOffset: 0x4b71,
     pixelated: false,
     alphaBoost: 1.08,
+    smoothCenterWeight: 0.86,
+    smoothDiagWeight: 0,
+    deadzone: 0.13,
   },
   film: {
-    tileSize: 192,
+    tileSize: 288,
     blockSize: 3,
     seedOffset: 0x8e2d,
     pixelated: false,
     alphaBoost: 1.18,
+    smoothCenterWeight: 0.9,
+    smoothDiagWeight: 0,
+    deadzone: 0.13,
   },
 };
 
@@ -342,6 +357,14 @@ const TILE_CACHE = new Map<string, MatteGrainTileAsset>();
 /**
  * Returns a pre-generated, cached seamless transparent PNG noise tile for `(density, themeMode)`.
  * Each pair is synthesized at most once per process lifetime (0 CPU cost per rendered frame).
+ *
+ * Anti-Moiré & seamless tiling guarantees:
+ * - All densities use smooth filtering (`pixelated: false` -> `imageRendering: "auto"`) to prevent
+ *   nearest-neighbor grid striping under fractional DPI scaling (125% / 150% / 175%).
+ * - Tile dimensions (`256` / `288`) are exact multiples of both `blockSize` and `32`, so edges never
+ *   clip partial grain blocks and land on exact physical pixels at all standard display scales.
+ * - Noise is zero-mean Irwin-Hall bell-distributed and toroidally filtered modulo `cells`, keeping
+ *   statistical density and local correlation continuous across every tile boundary.
  */
 export function getMatteGrainTile(
   density: MatteGrainDensity,
@@ -355,18 +378,62 @@ export function getMatteGrainTile(
   const size = spec.tileSize;
   const block = spec.blockSize;
   const cells = Math.ceil(size / block);
+  const totalCells = cells * cells;
   const rand = mulberry32(0x2026c198 ^ spec.seedOffset ^ (themeMode === "dark" ? 0x55aa : 0xaa55));
-  const rgba = new Uint8Array(size * size * 4);
+  const rawField = new Float32Array(totalCells);
+  let sum = 0;
+  for (let i = 0; i < totalCells; i++) {
+    // 3-uniform Irwin-Hall bell distribution in [-1, 1] for smooth, organic low-contrast matte grain
+    const v = (rand() + rand() + rand()) / 1.5 - 1;
+    rawField[i] = v;
+    sum += v;
+  }
+  const mean = sum / totalCells;
+  for (let i = 0; i < totalCells; i++) {
+    rawField[i] = rawField[i]! - mean;
+  }
 
+  const field = new Float32Array(totalCells);
+  const wCenter = spec.smoothCenterWeight;
+  const wDiag = spec.smoothDiagWeight;
+  const wCard = Math.max(0, (1 - wCenter - 4 * wDiag) / 4);
+  for (let cy = 0; cy < cells; cy++) {
+    const ym = (cy - 1 + cells) % cells;
+    const yp = (cy + 1) % cells;
+    const rowC = cy * cells;
+    const rowM = ym * cells;
+    const rowP = yp * cells;
+    for (let cx = 0; cx < cells; cx++) {
+      const xm = (cx - 1 + cells) % cells;
+      const xp = (cx + 1) % cells;
+      let val =
+        wCenter * rawField[rowC + cx]! +
+        wCard *
+          (rawField[rowC + xm]! +
+            rawField[rowC + xp]! +
+            rawField[rowM + cx]! +
+            rawField[rowP + cx]!);
+      if (wDiag > 0) {
+        val +=
+          wDiag *
+          (rawField[rowM + xm]! +
+            rawField[rowM + xp]! +
+            rawField[rowP + xm]! +
+            rawField[rowP + xp]!);
+      }
+      field[rowC + cx] = Math.max(-1, Math.min(1, val));
+    }
+  }
+
+  const rgba = new Uint8Array(size * size * 4);
   const isDark = themeMode === "dark";
 
   for (let cy = 0; cy < cells; cy++) {
     for (let cx = 0; cx < cells; cx++) {
-      // Triangular distribution centered near 0 for natural matte grain (less harsh than uniform salt-and-pepper)
-      const n = rand() + rand() - 1; // [-1, 1]
+      const n = field[cy * cells + cx]!;
       const mag = Math.abs(n);
       // Skip subtle center band so the tile stays crisp, airy and transparent
-      if (mag < 0.14) continue;
+      if (mag < spec.deadzone) continue;
 
       let r: number;
       let g: number;

@@ -546,18 +546,18 @@ test("C-192 · Level-1 version overview, horizontal push-screen Project Version 
     },
   });
 
-  // === Verify Level-1 Overview in Briefing V2 ===
+  // === Verify Level-1 Overview in Briefing V2 (C-210: strictly 1-line row without outer version/channel pill pileup) ===
   expect(app.layout("id:briefing-v2-version-history-toggle")).toBeNull();
   expect(app.layout("id:briefing-v2-plan-queue-section")).toBeNull();
-  expect(app.layout(`id:briefing-v2-proj-current-ver-${projA}`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-proj-next-ver-${projA}`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-ch-watermark-${projA}-desktop`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-ch-watermark-${projA}-mobile-ota`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-proj-current-ver-${projA}`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-proj-next-ver-${projA}`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-ch-watermark-${projA}-desktop`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-ch-watermark-${projA}-mobile-ota`)).toBeNull();
   expect(app.layout(`id:briefing-v2-version-timeline-btn-${projA}`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-confirm-release-${projA}`)).not.toBeNull();
 
   const level1Texts = app.texts().join("\n");
-  expect(level1Texts).toContain("v0.14.1");
-  expect(level1Texts).toContain("→ v0.14.2");
+  expect(level1Texts).toContain("1/2 端待发 · 2 项");
 
   // === Click 「时间线 ›」 -> Horizontal Push-Screen into Full-Page Project Version Timeline ===
   await app.press(`id:briefing-v2-version-timeline-btn-${projA}`);
@@ -634,19 +634,27 @@ test("C-192 · Level-1 version overview, horizontal push-screen Project Version 
   await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
   expect(app.layout(`id:briefing-v2-version-timeline-btn-${projA}`)).not.toBeNull();
 
-  // Click a specific channel watermark pill (`mobile-ota`) -> pushes straight into timeline pre-filtered to `mobile-ota`
-  await app.press(`id:briefing-v2-ch-watermark-${projA}-mobile-ota`);
+  // Click 「时间线 ›」 again and filter to `mobile-ota` inside timeline, then drill into Diff
+  await app.press(`id:briefing-v2-version-timeline-btn-${projA}`);
   await app.waitUntil(() => app.layout("id:release-timeline-pane") !== null);
+  await app.press("id:release-timeline-ch-mobile-ota");
   expect(app.accessibility("id:release-timeline-ch-mobile-ota")?.selected).toBe(true);
   expect(app.layout("id:release-timeline-release-rel_alpha_9")).not.toBeNull();
   expect(app.layout("id:release-timeline-release-rel_alpha_10")).toBeNull();
   expect(app.layout("id:release-timeline-unreleased-card-tc_alpha_unrel_1")).not.toBeNull();
 
-  // Click 「看 Diff」 on unreleased C-192 -> opens right-pane diff view cleanly
+  // Click 「看 Diff」 on unreleased C-192 -> opens right-pane diff view with 「← 返回时间线」 back button
   await app.press("id:release-timeline-card-diff-tc_alpha_unrel_1");
   await app.waitUntil(() => app.layout("id:right-pane-slot-diff") !== null);
+  expect(app.layout("id:right-back-label")).not.toBeNull();
+  expect(app.texts()).toContain("返回时间线");
 
-  // Return to Briefing V2 via `←` back button
+  // First back press returns to the project's Release Timeline (preserving `mobile-ota` channel filter!)
+  await app.press("id:right-back-overview-btn");
+  await app.waitUntil(() => app.layout("id:release-timeline-pane") !== null);
+  expect(app.accessibility("id:release-timeline-ch-mobile-ota")?.selected).toBe(true);
+
+  // Second back press returns from Timeline to Briefing V2
   await app.press("id:right-back-overview-btn");
   await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
 });

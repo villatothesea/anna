@@ -43,7 +43,7 @@ describe("T126: Channel-level versionPolicy auto-bump, versionSource atomic rewr
     expect(bumpVersionString("0.1.5", { bump: "major" })).toBe("1.0.0");
     expect(bumpVersionString("v1.4.2", { bump: "major" })).toBe("v2.0.0");
 
-    // QuairOne-style 3-digit zero-padded patch (`0.1.003 -> 0.1.004`)
+    // SampleApp-style 3-digit zero-padded patch (`0.1.003 -> 0.1.004`)
     expect(bumpVersionString("0.1.003", { bump: "padded_patch" })).toBe("0.1.004");
     expect(bumpVersionString("0.1.009", { bump: "padded_patch" })).toBe("0.1.010");
     expect(bumpVersionString("0.1.099", { bump: "padded_patch" })).toBe("0.1.100");
@@ -182,7 +182,7 @@ describe("T126: Channel-level versionPolicy auto-bump, versionSource atomic rewr
       const pkgPath = join(repoDir, "package.json");
       writeFileSync(
         pkgPath,
-        '{\n  "name": "quairone",\n  "version": "0.1.003",\n  "private": true\n}\n',
+        '{\n  "name": "sampleapp",\n  "version": "0.1.003",\n  "private": true\n}\n',
         "utf8",
       );
       expect(readRawVersionFromSource(repoDir, "package.json")).toBe("0.1.003");
@@ -192,7 +192,7 @@ describe("T126: Channel-level versionPolicy auto-bump, versionSource atomic rewr
       expect(pkgRes.nextVersion).toBe("0.1.004");
       const pkgAfter = readFileSync(pkgPath, "utf8");
       expect(pkgAfter).toBe(
-        '{\n  "name": "quairone",\n  "version": "0.1.004",\n  "private": true\n}\n',
+        '{\n  "name": "sampleapp",\n  "version": "0.1.004",\n  "private": true\n}\n',
       );
       expect(readRawVersionFromSource(repoDir, "package.json#version")).toBe("0.1.004");
 
@@ -225,7 +225,7 @@ describe("T126: Channel-level versionPolicy auto-bump, versionSource atomic rewr
       const cargoPath = join(repoDir, "Cargo.toml");
       const cargoOriginal = [
         "[package]",
-        'name = "quairone-core"',
+        'name = "sampleapp-core"',
         'version = "0.1.003" # release version',
         'edition = "2021"',
         "",
@@ -309,7 +309,7 @@ describe("T126: Channel-level versionPolicy auto-bump, versionSource atomic rewr
       const pkgPath = join(repoDir, "package.json");
       writeFileSync(
         pkgPath,
-        JSON.stringify({ name: "quairone-demo", version: "0.1.003" }, null, 2) + "\n",
+        JSON.stringify({ name: "sampleapp-demo", version: "0.1.003" }, null, 2) + "\n",
         "utf8",
       );
       writeFileSync(join(repoDir, "src", "app.ts"), "export const v = 1;\n", "utf8");

@@ -11,6 +11,23 @@ export type VisualReviewTargetKind = "url" | "dir";
 
 export type VisualReviewSessionStatus = "active" | "closed";
 
+export type VisualReviewDiscoveredTargetKind = "static" | "nsh_web" | "dist";
+
+export interface VisualReviewDiscoveredTargetDTO {
+  /** Human-readable label (e.g. `apps/website`, `dist/web`). */
+  label: string;
+  /** POSIX-style path relative to the project root (`.` for project root itself). */
+  relativePath: string;
+  /** Canonical absolute directory path ready for `visualReview.open({ targetDir })`. */
+  dirPath: string;
+  /** Target flavor (`nsh_web` for `.wasm` / `nsh --target web` outputs, `dist` for build folders, else `static`). */
+  kind: VisualReviewDiscoveredTargetKind;
+  /** Suggested preview window/session title. */
+  suggestedTitle: string;
+  /** Last modified timestamp (ms) of `index.html`. */
+  updatedAt: number;
+}
+
 export const VISUAL_REVIEW_LIMITS = {
   maxActiveSessions: 12,
   maxRetainedClosedSessions: 16,
@@ -27,6 +44,9 @@ export const VISUAL_REVIEW_LIMITS = {
   maxConversationKeyChars: 160,
   maxScreenshotDataUrlChars: 2_500_000,
   maxHtmlInjectBytes: 4 * 1024 * 1024,
+  maxDiscoverDepth: 4,
+  maxDiscoverResults: 24,
+  maxDiscoverVisitedDirs: 600,
 } as const;
 
 export const VisualReviewViewportSchema = z.object({
@@ -108,6 +128,11 @@ export interface VisualReviewSubmissionDTO {
   submissionId: string;
   sessionId: string;
   conversationKey: string;
+  projectId?: string | null;
+  projectName?: string | null;
+  taskCardId?: string | null;
+  taskCardCode?: string | null;
+  taskCardTitle?: string | null;
   targetKind: VisualReviewTargetKind;
   targetLabel: string;
   targetUrl: string | null;
@@ -129,7 +154,11 @@ export interface VisualReviewSessionDTO {
   id: string;
   conversationKey: string;
   projectId: string | null;
+  projectName?: string | null;
   subAgentId: string | null;
+  taskCardId?: string | null;
+  taskCardCode?: string | null;
+  taskCardTitle?: string | null;
   title: string;
   targetKind: VisualReviewTargetKind;
   targetUrl: string | null;
@@ -223,6 +252,9 @@ export function normalizeVisualPins(
  */
 export function formatVisualReviewSummaryMd(input: {
   title?: string | null;
+  projectName?: string | null;
+  taskCardCode?: string | null;
+  taskCardTitle?: string | null;
   targetKind: VisualReviewTargetKind;
   targetUrl?: string | null;
   targetDir?: string | null;
@@ -237,8 +269,21 @@ export function formatVisualReviewSummaryMd(input: {
   const headingSuffix = input.title?.trim() ? ` · ${input.title.trim()}` : "";
   const lines: string[] = [
     `### 视觉批注汇总（${input.pins.length} 条）${headingSuffix}`,
-    `- **目标来源**（${input.targetKind === "url" ? "Web URL" : "本地静态目录"}）：\`${targetLabel}\``,
   ];
+
+  const projectName = clampSingleLine(input.projectName, 120);
+  if (projectName) {
+    lines.push(`- **关联项目**：${projectName}`);
+  }
+  const taskCardCode = clampSingleLine(input.taskCardCode, 40);
+  const taskCardTitle = clampSingleLine(input.taskCardTitle, 160);
+  if (taskCardCode) {
+    lines.push(`- **关联任务卡**：\`${taskCardCode}\`${taskCardTitle ? ` · ${taskCardTitle}` : ""}`);
+  } else if (taskCardTitle) {
+    lines.push(`- **关联任务卡**：${taskCardTitle}`);
+  }
+
+  lines.push(`- **目标来源**（${input.targetKind === "url" ? "Web URL" : "本地静态目录"}）：\`${targetLabel}\``);
 
   const pageUrl = input.pageUrl?.trim();
   if (pageUrl) {

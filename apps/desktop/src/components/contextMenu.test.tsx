@@ -324,3 +324,108 @@ test("C-064: Menus have zero vertical top/bottom gap so first & last items sit f
   }
   await app.keyboard.press("escape");
 });
+
+test("C-205 chk_117: clampContextMenuPosition button-anchored upward placement & LeftSidebar bottom remote node '...' menu never drifts to top", async () => {
+  const peerEntries: ContextMenuEntry[] = [
+    { label: "仅看主对话", icon: "chat", onSelect: () => {} },
+    { label: "合并进简报", icon: "briefing", onSelect: () => {} },
+    { type: "separator", id: "sep-1" },
+    { label: "在右侧栏打开", icon: "check", onSelect: () => {} },
+    { label: "在中间主舞台打开", icon: "circle-outline", onSelect: () => {} },
+    { type: "separator", id: "sep-2" },
+    { label: "重连 / Ping", icon: "refresh", onSelect: () => {} },
+  ];
+
+  // 1. Pure helper: bottom-left '...' button opens upward directly above the button and clamps left edge
+  const btnRect = { x: 232, y: 830, width: 18, height: 18 };
+  const pos = clampContextMenuPosition(
+    { x: btnRect.x + 9, y: btnRect.y + 9 },
+    peerEntries,
+    { width: 1440, height: 900 },
+    13,
+    8,
+    { anchorRect: btnRect, placement: "top", align: "end" },
+  );
+  // Estimated height = 2 + 5 * 32 + 2 * 9 = 180 -> menu bottom sits 4px above btnRect.y
+  expect(pos.top).toBe(btnRect.y - 180 - 4);
+  expect(pos.left + pos.width).toBe(btnRect.x + btnRect.width);
+  expect(pos.left).toBeGreaterThanOrEqual(8);
+
+  // Narrow sidebar where anchorRight - menuWidth < margin -> clamps cleanly to left margin (8)
+  const narrowBtn = { x: 160, y: 830, width: 18, height: 18 };
+  const narrowPos = clampContextMenuPosition(
+    { x: 169, y: 839 },
+    peerEntries,
+    { width: 1440, height: 900 },
+    13,
+    8,
+    { anchorRect: narrowBtn, placement: "top", align: "end" },
+  );
+  expect(narrowPos.left).toBe(8);
+  expect(narrowPos.top).toBe(narrowBtn.y - 180 - 4);
+
+  // Near top edge with preferred placement="top" -> flips below button instead of clipping off top
+  const topBtn = { x: 232, y: 40, width: 18, height: 18 };
+  const topPos = clampContextMenuPosition(
+    { x: 241, y: 49 },
+    peerEntries,
+    { width: 1440, height: 900 },
+    13,
+    8,
+    { anchorRect: topBtn, placement: "top", align: "end" },
+  );
+  expect(topPos.top).toBe(topBtn.y + topBtn.height + 4);
+
+  // 2. Full headless UI test: click bottom remote node '...' button in LeftSidebar
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 980,
+    platform: "windows",
+    ...RPC_HOST,
+  });
+
+  await emitDemoEvent(app, "remote.peersUpdated", {
+    peers: [
+      {
+        id: "peer_mac_c205",
+        hostId: "host_mac_c205",
+        hostName: "MAC",
+        customName: "MAC",
+        connectionMode: "lan",
+        lanUrl: "http://192.168.1.90:48219",
+        relayUrl: null,
+        status: "online",
+        activeTransport: "lan",
+        lastSeenAt: Date.now(),
+        lastError: null,
+        createdAt: Date.now() - 60_000,
+        projectCount: 1,
+        activeWorkerCount: 0,
+        activeWorkersCount: 0,
+        latencyMs: 6,
+        remoteVersion: "0.16.0",
+      },
+    ],
+  });
+
+  await app.waitUntil(() => app.layout("id:sidebar-remote-peer-prefs-btn-peer_mac_c205") !== null);
+  const btnLayout = app.layout("id:sidebar-remote-peer-prefs-btn-peer_mac_c205")!;
+  // Confirm the button actually sits near the bottom of the 980px sidebar
+  expect(btnLayout.y).toBeGreaterThan(700);
+
+  await app.press("id:sidebar-remote-peer-prefs-btn-peer_mac_c205");
+  await app.waitUntil(() => app.layout("id:anna-context-menu") !== null);
+  const menuLayout = app.layout("id:anna-context-menu")!;
+
+  // Menu MUST open upward tightly anchored right above the '...' button (NEVER drifted to top!)
+  expect(menuLayout.y).toBeGreaterThanOrEqual(8);
+  expect(menuLayout.y + menuLayout.height).toBeLessThanOrEqual(btnLayout.y + 1);
+  expect(btnLayout.y - (menuLayout.y + menuLayout.height)).toBeLessThanOrEqual(12);
+  // Horizontally inside viewport and aligned near the '...' button
+  expect(menuLayout.x).toBeGreaterThanOrEqual(8);
+  expect(menuLayout.x + menuLayout.width).toBeLessThanOrEqual(1440 - 8);
+  expect(Math.abs((menuLayout.x + menuLayout.width) - (btnLayout.x + btnLayout.width))).toBeLessThanOrEqual(24);
+
+  await app.keyboard.press("escape");
+  expect(app.layout("id:anna-context-menu")).toBeNull();
+});

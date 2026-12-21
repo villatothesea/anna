@@ -29,7 +29,7 @@ async function cleanupDir(dir: string): Promise<void> {
   }
 }
 
-describe("T37: Paseo-style Daemon Restart/Crash/Network Recovery, Sub-Agent Status Guard, Custom Code & subagent.rename", () => {
+describe("T37: Daemon Restart/Crash/Network Recovery, Sub-Agent Status Guard, Custom Code & subagent.rename", () => {
   // ==========================================================================
   // 1. Daemon restart auto-resumes running sub-agent + preserves worktree/sid + closes zombie turns
   // ==========================================================================
@@ -115,7 +115,7 @@ describe("T37: Paseo-style Daemon Restart/Crash/Network Recovery, Sub-Agent Stat
       rmSync(saMissing.worktreePath, { recursive: true, force: true });
       expect(existsSync(saMissing.worktreePath)).toBe(false);
 
-      // Boot #2: Paseo-style auto-recovery kicks in on start()
+      // Boot #2: startup auto-recovery kicks in on start()
       const resumedCalls: Array<{ cwd: string; externalSid: string | null | undefined; prompt: string }> = [];
       daemon2 = new AnnaDaemon({
         annaHome,

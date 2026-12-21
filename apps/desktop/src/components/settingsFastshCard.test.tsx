@@ -27,12 +27,18 @@ test("Settings -> FastSH card supports one-click install, enable toggle, Doctor,
   expect(app.layout("id:settings-tab-fastsh")).not.toBeNull();
   expect(app.texts()).toContain("工具");
 
-  // Switch to dedicated FastSH tab
+  // Switch to dedicated FastSH tab (cards are collapsed by default like Settings -> Plugins)
   await app.press("id:settings-tab-fastsh");
   expect(app.layout("id:settings-fastsh-card")).not.toBeNull();
+  expect(app.layout("id:fastsh-card-body")).toBeNull();
+  expect(app.layout("id:fastsh-install-btn")).toBeNull();
+  expect(app.texts()).toContain("未安装");
+
+  // Expand FastSH card via header/chevron
+  await app.press("id:fastsh-card-header");
+  expect(app.layout("id:fastsh-card-body")).not.toBeNull();
   expect(app.layout("id:fastsh-install-btn")).not.toBeNull();
   expect(app.layout("id:fastsh-windows-only-banner")).toBeNull();
-  expect(app.texts()).toContain("未安装");
 
   // 1. One-click install (autoEnable: true)
   await app.press("id:fastsh-install-btn");
@@ -127,6 +133,7 @@ test("Settings -> FastSH card hides uninstall for external PATH installs", async
 
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
+  await app.press("id:fastsh-card-expand");
 
   await app.host.send("anna.fastshStatus", {
     supported: true,
@@ -152,6 +159,7 @@ test("Settings -> FastSH card switches presets, edits advanced options to custom
 
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
+  await app.press("id:fastsh-card-header");
 
   // Initially standard preset, no custom badge
   expect(app.layout("id:fastsh-preset-standard")).not.toBeNull();
@@ -201,6 +209,7 @@ test("Settings -> FastSH card displays pending running workers notice and reload
 
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
+  await app.press("id:fastsh-card-header");
 
   // Simulate 2 running Workers pending seamless switch
   await app.host.send("anna.fastshStatus", {
@@ -238,6 +247,7 @@ test("Settings -> FastSH card shows Windows-only notice and disables controls on
 
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
+  await app.press("id:fastsh-card-header");
 
   // Ensure unsupported status is shown (either detected via platform or daemon status)
   await app.host.send("anna.fastshStatus", { supported: false });
@@ -303,6 +313,7 @@ test("Settings -> FastSH live status banner shows install progress, fallback mes
 
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
+  await app.press("id:fastsh-card-header");
 
   // 1. Installing without installProgress (older backend fallback)
   await app.host.send("anna.fastshStatus", {
@@ -370,6 +381,11 @@ test("Settings -> FastSH live status banner shows install progress, fallback mes
 
   expect(app.layout("id:fastsh-installing-banner")).toBeNull();
   expect(app.layout("id:fastsh-active-status-banner")).not.toBeNull();
+  // Active status banner uses neutral fine border matching metadata strip below (no green fill/border)
+  const fastshBannerStyle = app.viewStyle("id:fastsh-active-status-banner");
+  const fastshMetaStyle = app.viewStyle("id:fastsh-meta-strip");
+  expect(fastshBannerStyle?.backgroundColor).toBe(fastshMetaStyle?.backgroundColor);
+  expect(fastshBannerStyle?.borderColors?.[0]).toBe(fastshMetaStyle?.borderColors?.[0]);
   expect(app.texts()).toContain("已启用 · 新建/空闲 Worker 将自动挂载");
   expect(app.texts()).toContain("当前配置已生效");
 
@@ -395,6 +411,7 @@ test("Settings -> FastSH card displays C-059 official update banner, triggers fa
 
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
+  await app.press("id:fastsh-card-header");
 
   // Inject C-059 status with an official update available (v1.0.0 -> v1.5.0)
   await app.host.send("anna.fastshStatus", {
@@ -469,10 +486,14 @@ test("C-145: Tools toolbox renders FastSH + huacnlee/cargo cards, global Setting
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
 
-  // 1. Both FastSH and huacnlee/cargo cards render cleanly inside Tools toolbox with GitHub links
+  // 1. Both FastSH and huacnlee/cargo cards render collapsed by default, expanding reveals GitHub links & controls
   expect(app.layout("id:settings-tools-tab")).not.toBeNull();
   expect(app.layout("id:settings-fastsh-card")).not.toBeNull();
   expect(app.layout("id:settings-cargo-tool-card")).not.toBeNull();
+  expect(app.layout("id:fastsh-card-body")).toBeNull();
+  expect(app.layout("id:cargo-tool-card-body")).toBeNull();
+  await app.press("id:fastsh-card-header");
+  await app.press("id:cargo-tool-card-header");
   expect(app.layout("id:fastsh-repo-link-btn")).not.toBeNull();
   expect(app.layout("id:cargo-tool-repo-link-btn")).not.toBeNull();
 
@@ -489,6 +510,11 @@ test("C-145: Tools toolbox renders FastSH + huacnlee/cargo cards, global Setting
   await app.press("id:cargo-tool-enable-toggle-on");
   expect(app.accessibility("id:cargo-tool-enable-toggle-on")?.selected).toBe(true);
   expect(app.layout("id:cargo-tool-active-banner")).not.toBeNull();
+  // Active status banner uses neutral fine border matching metadata strip below (no green fill/border)
+  const cargoBannerStyle = app.viewStyle("id:cargo-tool-active-banner");
+  const cargoMetaStyle = app.viewStyle("id:cargo-tool-meta-strip");
+  expect(cargoBannerStyle?.backgroundColor).toBe(cargoMetaStyle?.backgroundColor);
+  expect(cargoBannerStyle?.borderColors?.[0]).toBe(cargoMetaStyle?.borderColors?.[0]);
 
   // 2b. Optional custom CARGO_HOME directory: pre-fills effective dir, manual input + save + inline browser + reset back to default
   expect(app.layout("id:cargo-tool-home-section")).not.toBeNull();
@@ -614,19 +640,19 @@ test("C-145: Tools toolbox renders FastSH + huacnlee/cargo cards, global Setting
 test("C-163: FastSH preset uses structural primary fill in light & accent fill in dark; Cargo input shows resolved/effective dir directly without sub-caption", async () => {
   const autoStatus = {
     cargoHomeDir: null,
-    effectiveTargetsDir: "C:\\Users\\demo\\.cargo\\targets",
-    resolvedTargetsDir: "C:\\Workspace\\SharedCargo\\huacnlee-targets",
+    effectiveTargetsDir: "C:\\Users\\dev\\.cargo\\targets",
+    resolvedTargetsDir: "C:\\workspace\\SharedCargo\\huacnlee-targets",
   };
   expect(resolveCargoHomeDefaultDisplay(autoStatus)).toBe(
-    "C:\\Workspace\\SharedCargo\\huacnlee-targets",
+    "C:\\workspace\\SharedCargo\\huacnlee-targets",
   );
   expect(
     resolveCargoHomeDefaultDisplay({
       cargoHomeDir: null,
-      effectiveTargetsDir: "C:\\Users\\demo\\.cargo\\targets",
+      effectiveTargetsDir: "C:\\Users\\dev\\.cargo\\targets",
       resolvedTargetsDir: null,
     }),
-  ).toBe("C:\\Users\\demo\\.cargo\\targets");
+  ).toBe("C:\\Users\\dev\\.cargo\\targets");
   expect(
     resolveCargoHomeDefaultDisplay({
       cargoHomeDir: "E:\\CargoCache",
@@ -637,9 +663,9 @@ test("C-163: FastSH preset uses structural primary fill in light & accent fill i
 
   // Save logic: unchanged/equal to auto-resolved default stays null; custom path persists
   expect(
-    resolveCargoHomeSaveValue("C:\\Workspace\\SharedCargo\\huacnlee-targets", autoStatus),
+    resolveCargoHomeSaveValue("C:\\workspace\\SharedCargo\\huacnlee-targets", autoStatus),
   ).toBeNull();
-  expect(resolveCargoHomeSaveValue("C:\\Users\\demo\\.cargo\\targets", autoStatus)).toBeNull();
+  expect(resolveCargoHomeSaveValue("C:\\Users\\dev\\.cargo\\targets", autoStatus)).toBeNull();
   expect(resolveCargoHomeSaveValue("D:\\MyCargo", autoStatus)).toBe("D:\\MyCargo");
   expect(resolveCargoHomeSaveValue("", { ...autoStatus, cargoHomeDir: "D:\\MyCargo" })).toBeNull();
 
@@ -674,6 +700,8 @@ test("C-163: FastSH preset uses structural primary fill in light & accent fill i
 
   await app.press("id:topbar-settings-btn");
   await app.press("id:settings-tab-fastsh");
+  await app.press("id:fastsh-card-header");
+  await app.press("id:cargo-tool-card-header");
 
   // Active preset layout & selected accessibility state
   expect(app.layout("id:fastsh-preset-standard")).not.toBeNull();
@@ -690,15 +718,15 @@ test("C-163: FastSH preset uses structural primary fill in light & accent fill i
     enabled: true,
     installed: true,
     cargoHomeDir: null,
-    effectiveTargetsDir: "C:\\Users\\demo\\.cargo\\targets",
-    resolvedTargetsDir: "C:\\Workspace\\SharedCargo\\huacnlee-targets",
+    effectiveTargetsDir: "C:\\Users\\dev\\.cargo\\targets",
+    resolvedTargetsDir: "C:\\workspace\\SharedCargo\\huacnlee-targets",
   });
   expect(app.value("id:cargo-tool-home-input")).toBe(
-    "C:\\Workspace\\SharedCargo\\huacnlee-targets",
+    "C:\\workspace\\SharedCargo\\huacnlee-targets",
   );
   // Picking another folder via inline browser updates input immediately
   await app.press("id:cargo-tool-home-pick-btn");
   expect(app.layout("id:cargo-tool-home-browser")).not.toBeNull();
   await app.press("id:cargo-tool-home-use-dir-btn");
-  expect(app.value("id:cargo-tool-home-input")).toBe("C:\\Workspace\\SharedCargo\\huacnlee-targets");
+  expect(app.value("id:cargo-tool-home-input")).toBe("C:\\workspace\\SharedCargo\\huacnlee-targets");
 });

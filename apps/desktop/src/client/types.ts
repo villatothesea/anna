@@ -692,13 +692,18 @@ export interface CalendarEvent {
   todos?: CalendarTodoItem[];
 }
 
+export type DiffReturnTarget =
+  | { kind: "release_timeline"; projectId: string; initialChannel?: string | null }
+  | { kind: "release_matrix"; projectId: string; initialChannel?: string | null }
+  | { kind: "overview" };
+
 export type RightPaneViewState =
   | { kind: "overview" }
   | { kind: "calendar" }
   | { kind: "audit" }
   | { kind: "files" }
   | { kind: "memory"; projectId?: string | null }
-  | { kind: "diff" }
+  | { kind: "diff"; returnTo?: DiffReturnTarget | null }
   | {
       kind: "code";
       path: string;
@@ -739,6 +744,8 @@ export type RightPaneViewState =
   | { kind: "remote_peer"; peerId: string }
   /** Project Version & Commit Timeline drilldown view pushed horizontally from Briefing V2 (C-192). */
   | { kind: "release_timeline"; projectId: string; initialChannel?: string | null }
+  /** Horizontal Version Watermark & Cross-Channel Release Matrix pushed horizontally from Briefing V2 (C-210). */
+  | { kind: "release_matrix"; projectId: string; initialChannel?: string | null }
   /** Right-panel plugin host: `pluginId: null` shows the plugin launcher. */
   | { kind: "plugin"; pluginId: string | null };
 
@@ -936,6 +943,9 @@ export interface LiveToolStep {
   label?: string;
   status: "running" | "ok" | "error";
   durationMs?: number;
+  detail?: string;
+  args?: string;
+  result?: string;
   ts: number;
 }
 
@@ -1177,6 +1187,8 @@ export interface Project {
   handle: string;
   name: string;
   path: string;
+  defaultBranch?: string;
+  integrationBranch?: string;
   archived?: boolean;
   pinned?: boolean;
   pinnedAt?: number | null;
@@ -1675,6 +1687,13 @@ export interface ReleasePreviewRecord {
   headCommit: string | null;
   lastReleaseCommit: string | null;
   lastReleaseCode: string | null;
+  profileId?: string | null;
+  profileName?: string | null;
+  profileMode?: ReleaseProfileDTO["mode"] | null;
+  currentVersion?: string | null;
+  nextVersion?: string | null;
+  versionSource?: string | null;
+  postPublishSteps?: string[];
   configuredChannels: string[];
   inferredChannels: string[];
   cards: TaskCardRecord[];
@@ -1694,3 +1713,13 @@ export type {
   ProjectTeamTemplateInput,
   TerminalHookStateDTO,
 } from "../../../../packages/shared/src/domain";
+
+export type {
+  VisualPinCommentDTO,
+  VisualPinCommentInput,
+  VisualReviewDiscoveredTargetDTO,
+  VisualReviewDiscoveredTargetKind,
+  VisualReviewSessionDTO,
+  VisualReviewSubmissionDTO,
+  VisualReviewTargetKind,
+} from "../../../../packages/shared/src/visual-review";

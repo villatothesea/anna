@@ -246,12 +246,12 @@ describe("T27.1 safe git init (unit)", () => {
       const customIdentRepo = createTempDir("anna-t27-nohead-customident-");
       await execGit(customIdentRepo, ["init", "-b", "main"]);
       await execGit(customIdentRepo, ["config", "user.name", "Demo Custom"]);
-      await execGit(customIdentRepo, ["config", "user.email", "demo@example.com"]);
+      await execGit(customIdentRepo, ["config", "user.email", "user@example.com"]);
       populate(customIdentRepo, { "index.ts": "export const ok = true;\n" });
       const res2 = await safeInitProjectGit(customIdentRepo);
       expect(res2.ok).toBe(true);
       expect((await execGit(customIdentRepo, ["config", "--local", "user.name"])).stdout.trim()).toBe("Demo Custom");
-      expect((await execGit(customIdentRepo, ["config", "--local", "user.email"])).stdout.trim()).toBe("demo@example.com");
+      expect((await execGit(customIdentRepo, ["config", "--local", "user.email"])).stdout.trim()).toBe("user@example.com");
     } finally {
       if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
       else process.env.GIT_CONFIG_GLOBAL = prevGlobal;

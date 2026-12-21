@@ -681,54 +681,54 @@ export async function detectLocalDrives(
 
 /** Fallback virtual directory tree used when running in headless tests or restricted fs sandboxes */
 const FALLBACK_TREE: Record<string, { name: string; isDir: boolean }[]> = {
-  "C:\\Workspace\\anna": [
+  "C:\\workspace\\project": [
     { name: "apps", isDir: true },
     { name: "assets", isDir: true },
     { name: "docs", isDir: true },
     { name: "packages", isDir: true },
     { name: "README.md", isDir: false },
   ],
-  "C:\\Workspace\\anna\\docs": [
+  "C:\\workspace\\project\\docs": [
     { name: "PROJECT_GOALS.md", isDir: false },
     { name: "BACKEND_BLUEPRINT.md", isDir: false },
     { name: "CODEBASE_REUSE_SURVEY.md", isDir: false },
   ],
-  "C:\\Workspace\\anna\\assets": [
+  "C:\\workspace\\project\\assets": [
     { name: "anna-wordmark-dark.svg", isDir: false },
     { name: "anna-wordmark-light.svg", isDir: false },
     { name: "anna-logo-dark.svg", isDir: false },
     { name: "anna-logo-light.svg", isDir: false },
     { name: "anna-icon.png", isDir: false },
   ],
-  "C:\\Workspace\\anna\\apps": [
+  "C:\\workspace\\project\\apps": [
     { name: "desktop", isDir: true },
   ],
-  "C:\\Workspace\\anna\\apps\\desktop": [
+  "C:\\workspace\\project\\apps\\desktop": [
     { name: "App.tsx", isDir: false },
     { name: "nsh.json", isDir: false },
     { name: "src", isDir: true },
   ],
-  "C:\\Workspace\\anna\\apps\\desktop\\src": [
+  "C:\\workspace\\project\\apps\\desktop\\src": [
     { name: "theme", isDir: true },
     { name: "client", isDir: true },
     { name: "components", isDir: true },
   ],
-  "C:\\Workspace\\anna\\apps\\desktop\\src\\theme": [
+  "C:\\workspace\\project\\apps\\desktop\\src\\theme": [
     { name: "nord.ts", isDir: false },
   ],
-  "C:\\Workspace\\anna\\packages": [
+  "C:\\workspace\\project\\packages": [
     { name: "daemon", isDir: true },
   ],
-  "C:\\Workspace\\anna\\packages\\daemon": [
+  "C:\\workspace\\project\\packages\\daemon": [
     { name: "decision-gate.ts", isDir: false },
     { name: "env-isolator.ts", isDir: false },
   ],
   "C:\\": [
-    { name: "Workspace", isDir: true },
+    { name: "workspace", isDir: true },
   ],
-  "C:\\Workspace": [
-    { name: "ANNA", isDir: true },
-    { name: "Nexus-API", isDir: true },
+  "C:\\workspace": [
+    { name: "project", isDir: true },
+    { name: "api-service", isDir: true },
   ],
 };
 
@@ -760,7 +760,7 @@ export async function listLocalDirectory(
     if (!allowMockFallback) {
       return { live: false, entries: [] };
     }
-    const fallback = FALLBACK_TREE[cleanDir] ?? FALLBACK_TREE["C:\\Workspace\\anna"];
+    const fallback = FALLBACK_TREE[cleanDir] ?? FALLBACK_TREE["C:\\workspace\\project"];
     return {
       live: false,
       entries: fallback.map((item) => ({

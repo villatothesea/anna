@@ -285,7 +285,7 @@ describe("t127: Remote Peer DisplayPrefs Persistence, Main Chat Proxy & Briefing
       seqId: 1,
       channel: "anna",
       senderKind: "human",
-      senderName: "ALEX",
+      senderName: "Alex",
       contentMd: "Earlier remote question #1",
     });
     const msg2 = hostB.daemon.repos.messages.create({

@@ -304,7 +304,7 @@ describe("T09-T12: Windows ConPTY Takeover, 4-Step Merge + JobObject, Arena Fan-
     }
   }, 20_000);
 
-  test("T11: Orca Multi-CLI Arena Fan-out (fanout -> compare -> pickWinner merge + auto-discard runner-up)", async () => {
+  test("T11: Multi-CLI Arena Fan-out (fanout -> compare -> pickWinner merge + auto-discard runner-up)", async () => {
     const env = await createTestDaemon();
     try {
       const repoDir = await createTestGitRepo(env.tempRoot, "ArenaRepo");
@@ -414,7 +414,7 @@ describe("T09-T12: Windows ConPTY Takeover, 4-Step Merge + JobObject, Arena Fan-
     }
   }, 20_000);
 
-  test("T12: Orca Sub-Agent Lifecycle Primitives (subagent.fork with dirty state, subagent.retry, subagent.discard)", async () => {
+  test("T12: Sub-Agent Lifecycle Primitives (subagent.fork with dirty state, subagent.retry, subagent.discard)", async () => {
     const env = await createTestDaemon();
     try {
       const repoDir = await createTestGitRepo(env.tempRoot, "LifecycleRepo", {

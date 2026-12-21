@@ -18,11 +18,17 @@ import {
 } from "../client/types";
 import { t, type Locale } from "../i18n";
 import { glideScroll } from "../theme/glideScroll";
-import { HOVER_TRANSITION } from "../theme/motion";
+import { HOVER_TRANSITION, isAppMotionReduced } from "../theme/motion";
 import { FONT_MONO, FONT_SANS, fs, type NordPalette } from "../theme/nord";
-import { resolveCardChrome } from "./BriefingBoard";
 import { SolarIcon } from "./Icons";
 import { openExternalWebUrl } from "./MarkdownMessage";
+import { LazyCollapsible } from "./MeasuredReveal";
+import {
+  SettingsExpandChevron,
+  settingsCollapsibleBodyStyle,
+  settingsCollapsibleCardStyle,
+  settingsCollapsibleIconBoxStyle,
+} from "./SettingsCollapsibleCard";
 import { SegmentedControl } from "./SlidingTabs";
 
 export interface SettingsCargoToolCardProps {
@@ -116,6 +122,8 @@ export function SettingsCargoToolCard(props: SettingsCargoToolCardProps) {
     return formatCargoToolUpdateLabel(status().version, status().latestVersion) ?? "";
   };
 
+  const expanded = signal(false);
+  const toggleExpanded = () => expanded.update((v) => !v);
   const uninstalling = signal(false);
   const savingCargoHome = signal(false);
   const cargoHomeDraft = signal<string | null>(null);
@@ -238,18 +246,7 @@ export function SettingsCargoToolCard(props: SettingsCargoToolCardProps) {
     if (noticeTimer !== null) clearTimeout(noticeTimer);
   });
 
-  const chrome = () => resolveCardChrome(props.palette());
-
-  const cardStyle = () => ({
-    backgroundColor: chrome().cardBg,
-    borderWidth: 1,
-    borderColor: chrome().borderColor,
-    borderRadius: chrome().radius,
-    boxShadow: chrome().cardShadow,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    gap: 10,
-  });
+  const cardStyle = () => settingsCollapsibleCardStyle(props.palette());
 
   const subtleBtnStyle = (disabled = false) => ({
     ...HOVER_TRANSITION,
@@ -424,100 +421,77 @@ export function SettingsCargoToolCard(props: SettingsCargoToolCardProps) {
 
   return (
     <View testID="settings-cargo-tool-card" style={cardStyle()}>
-      {/* Header Row */}
+      {/* Compact Plugin-style single-row collapsible header */}
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 8,
           flexWrap: "wrap",
+          rowGap: 6,
+          columnGap: 8,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 180 }}>
-          <View
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: props.palette().radius.sm,
-              backgroundColor: props.palette().bgHeader,
-              borderWidth: 1,
-              borderColor: props.palette().lineSubtle,
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            <SolarIcon name="box" size={14} color={props.palette().textPrimary} />
+        <View
+          role="button"
+          testID="cargo-tool-card-header"
+          accessibilityState={{ expanded: expanded() }}
+          onPress={toggleExpanded}
+          hoverStyle={{ opacity: 0.88 }}
+          style={{
+            ...HOVER_TRANSITION,
+            flexGrow: 1,
+            flexShrink: 1,
+            minWidth: 140,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            cursor: "pointer",
+          }}
+        >
+          <View style={settingsCollapsibleIconBoxStyle(props.palette())}>
+            <SolarIcon name="box" size={15} color={props.palette().textPrimary} />
           </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <Text
-                testID="cargo-tool-card-title"
-                style={{
-                  fontFamily: FONT_SANS,
-                  fontSize: fs(12.5),
-                  fontWeight: "700",
-                  color: props.palette().textPrimary,
-                }}
-              >
-                {t(loc(), "settings.cargoTitle")}
-              </Text>
-              <View
-                testID="cargo-tool-status-badge"
-                style={statusBadgeBoxStyle(props.palette(), statusBadge().tone, { compact: true })}
-              >
-                <Text style={statusBadgeTextStyle(props.palette(), statusBadge().tone, { compact: true })}>
-                  {statusBadge().label}
-                </Text>
-              </View>
-            </View>
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <Text
+              testID="cargo-tool-card-title"
               style={{
                 fontFamily: FONT_SANS,
-                fontSize: fs(11),
-                color: props.palette().textMuted,
-                marginTop: 1,
+                fontSize: fs(12.5),
+                fontWeight: "700",
+                color: props.palette().textPrimary,
+                numberOfLines: 1,
               }}
             >
-              {t(loc(), "settings.cargoSub")}
+              {t(loc(), "settings.cargoTitle")}
             </Text>
+            <If when={isInstalled() && Boolean(status().version)}>
+              <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textFaint, flexShrink: 0 }}>
+                {formatVersion(status().version)}
+              </Text>
+            </If>
+            <View
+              testID="cargo-tool-status-badge"
+              style={statusBadgeBoxStyle(props.palette(), statusBadge().tone, { compact: true })}
+            >
+              <Text style={statusBadgeTextStyle(props.palette(), statusBadge().tone, { compact: true })}>
+                {statusBadge().label}
+              </Text>
+            </View>
+            <If when={!isTransferBusy() && hasUpdate()}>
+              <View
+                testID="cargo-tool-header-update-badge"
+                style={statusBadgeBoxStyle(props.palette(), "accent", { compact: true })}
+              >
+                <Text style={statusBadgeTextStyle(props.palette(), "accent", { compact: true })}>
+                  {updateLabelText() || t(loc(), "settings.cargoUpdateBannerTitle")}
+                </Text>
+              </View>
+            </If>
           </View>
         </View>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          <View
-            role="button"
-            testID="cargo-tool-repo-link-btn"
-            accessibilityLabel={HUACNLEE_CARGO_REPO_URL}
-            onPress={() => void openExternalWebUrl(status().repoUrl || HUACNLEE_CARGO_REPO_URL)}
-            hoverStyle={{ backgroundColor: props.palette().bgHover }}
-            style={{
-              ...HOVER_TRANSITION,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 7,
-              paddingVertical: 4,
-              borderRadius: props.palette().radius.sm,
-              borderWidth: 1,
-              borderColor: props.palette().lineSubtle,
-              backgroundColor: props.palette().bgHeader,
-              cursor: "pointer",
-            }}
-          >
-            <SolarIcon name="external-link" size={11} color={props.palette().textSecondary} />
-            <Text
-              style={{
-                fontFamily: FONT_MONO,
-                fontSize: fs(10.5),
-                color: props.palette().textSecondary,
-              }}
-            >
-              {t(loc(), "settings.toolsRepoLink")}
-            </Text>
-          </View>
-
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0, flexWrap: "wrap" }}>
           <View
             style={{
               opacity: !isSupported() || !isInstalled() || actionBusy() ? 0.45 : 1,
@@ -537,8 +511,76 @@ export function SettingsCargoToolCard(props: SettingsCargoToolCardProps) {
               ]}
             />
           </View>
+
+          <SettingsExpandChevron
+            testID="cargo-tool-card-expand"
+            expanded={expanded}
+            onPress={toggleExpanded}
+            palette={props.palette}
+          />
         </View>
       </View>
+
+      {/* Smoothly revealed configuration body */}
+      <LazyCollapsible
+        open={expanded}
+        reveal={() => !isAppMotionReduced()}
+        testID="cargo-tool-card-reveal"
+        content={() => (
+          <View testID="cargo-tool-card-body" style={settingsCollapsibleBodyStyle(props.palette())}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <Text
+                style={{
+                  fontFamily: FONT_SANS,
+                  fontSize: fs(11),
+                  color: props.palette().textSecondary,
+                  flex: 1,
+                  minWidth: 160,
+                }}
+              >
+                {t(loc(), "settings.cargoSub")}
+              </Text>
+              <View
+                role="button"
+                testID="cargo-tool-repo-link-btn"
+                accessibilityLabel={HUACNLEE_CARGO_REPO_URL}
+                onPress={() => void openExternalWebUrl(status().repoUrl || HUACNLEE_CARGO_REPO_URL)}
+                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 7,
+                  paddingVertical: 4,
+                  borderRadius: props.palette().radius.sm,
+                  borderWidth: 1,
+                  borderColor: props.palette().lineSubtle,
+                  backgroundColor: props.palette().bgHeader,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <SolarIcon name="external-link" size={11} color={props.palette().textSecondary} />
+                <Text
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(10.5),
+                    color: props.palette().textSecondary,
+                  }}
+                >
+                  {t(loc(), "settings.toolsRepoLink")}
+                </Text>
+              </View>
+            </View>
 
       {/* Unsupported Platform Banner */}
       <If when={!isSupported()}>
@@ -584,7 +626,7 @@ export function SettingsCargoToolCard(props: SettingsCargoToolCardProps) {
       {/* Supported Operational Body */}
       <If when={isSupported()}>
         <View style={{ gap: 9 }}>
-          {/* Active Banner */}
+          {/* Active Banner (neutral fine border matching metadata strip below) */}
           <If when={!isTransferBusy() && isInstalled() && status().enabled}>
             <View
               testID="cargo-tool-active-banner"
@@ -592,9 +634,9 @@ export function SettingsCargoToolCard(props: SettingsCargoToolCardProps) {
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 6,
-                backgroundColor: props.palette().greenTint,
+                backgroundColor: props.palette().bgInput,
                 borderWidth: 1,
-                borderColor: "transparent",
+                borderColor: props.palette().lineSubtle,
                 borderRadius: props.palette().radius.sm,
                 paddingHorizontal: 10,
                 paddingVertical: 7,
@@ -1148,6 +1190,9 @@ export function SettingsCargoToolCard(props: SettingsCargoToolCardProps) {
           </If>
         </View>
       </If>
+          </View>
+        )}
+      />
     </View>
   );
 }

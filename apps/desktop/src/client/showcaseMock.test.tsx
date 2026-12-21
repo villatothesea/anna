@@ -281,7 +281,7 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
 
   // 1. ModelPicker exposes all 4 CLIs immediately and allows switching to Claude Code & OpenCode models
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitFor("id:paseo-model-picker");
+  await screen.waitFor("id:anna-model-picker");
   expect(screen.layout("id:picker-provider-antigravity")).not.toBeNull();
   expect(screen.layout("id:picker-provider-claude")).not.toBeNull();
   expect(screen.layout("id:picker-provider-codex")).not.toBeNull();
@@ -300,7 +300,7 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
 
   // Close ModelPicker
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitUntil(() => screen.layout("id:paseo-model-picker") === null);
+  await screen.waitUntil(() => screen.layout("id:anna-model-picker") === null);
 
   // 2. Quota popover renders Antigravity, Claude Code, and Codex quota bars simultaneously
   await screen.press("id:sidebar-quota-bar");
@@ -331,13 +331,13 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
   await screen.press("id:topbar-settings-btn");
   await screen.waitFor("id:composer-model-picker-btn");
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitFor("id:paseo-model-picker");
+  await screen.waitFor("id:anna-model-picker");
   expect(screen.layout("id:picker-provider-antigravity")).not.toBeNull();
   expect(screen.layout("id:picker-provider-claude")).toBeNull();
   expect(screen.layout("id:picker-provider-codex")).not.toBeNull();
   expect(screen.layout("id:picker-provider-opencode")).not.toBeNull();
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitUntil(() => screen.layout("id:paseo-model-picker") === null);
+  await screen.waitUntil(() => screen.layout("id:anna-model-picker") === null);
 
   // 4. Re-enabling Claude Code in Settings -> Providers restores it live in both Quota Popover & ModelPicker
   await screen.press("id:topbar-settings-btn");
@@ -355,10 +355,10 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
   await screen.press("id:topbar-settings-btn");
   await screen.waitFor("id:composer-model-picker-btn");
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitFor("id:paseo-model-picker");
+  await screen.waitFor("id:anna-model-picker");
   expect(screen.layout("id:picker-provider-claude")).not.toBeNull();
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitUntil(() => screen.layout("id:paseo-model-picker") === null);
+  await screen.waitUntil(() => screen.layout("id:anna-model-picker") === null);
 
   // 5. Opening Diff Review on GPU-OPT renders file tabs and non-blank DiffView with structured hunks & real code lines
   await screen.press(`id:subagent-${SHOWCASE_AGENT_IDS.nebulaGpu}`);

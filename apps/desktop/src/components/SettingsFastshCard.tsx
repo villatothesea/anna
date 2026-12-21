@@ -14,9 +14,14 @@ import {
 import { t, type Locale, type NoParamTranslationKey } from "../i18n";
 import { HOVER_TRANSITION, isAppMotionReduced } from "../theme/motion";
 import { FONT_MONO, FONT_SANS, fs, hexToRgba, type NordPalette } from "../theme/nord";
-import { resolveCardChrome } from "./BriefingBoard";
 import { SolarIcon } from "./Icons";
 import { openExternalWebUrl } from "./MarkdownMessage";
+import {
+  SettingsExpandChevron,
+  settingsCollapsibleBodyStyle,
+  settingsCollapsibleCardStyle,
+  settingsCollapsibleIconBoxStyle,
+} from "./SettingsCollapsibleCard";
 import { SegmentedControl } from "./SlidingTabs";
 
 const FASTSH_REPO_URL = "https://github.com/QwinkleTee/fastsh";
@@ -119,7 +124,9 @@ export function SettingsFastshCard(props: SettingsFastshCardProps) {
     return formatFastshUpdateLabel(status().version, status().latestVersion) ?? "";
   };
 
-  // Local UI state
+  // Local UI state (collapsed by default, matching Settings -> Plugins single-row standard)
+  const expanded = signal(false);
+  const toggleExpanded = () => expanded.update((v) => !v);
   const advancedOpen = signal(false);
   const doctorExpanded = signal(true);
   const uninstalling = signal(false);
@@ -182,18 +189,7 @@ export function SettingsFastshCard(props: SettingsFastshCardProps) {
     if (savedTimer !== null) clearTimeout(savedTimer);
   });
 
-  const chrome = () => resolveCardChrome(props.palette());
-
-  const cardStyle = () => ({
-    backgroundColor: chrome().cardBg,
-    borderWidth: 1,
-    borderColor: chrome().borderColor,
-    borderRadius: chrome().radius,
-    boxShadow: chrome().cardShadow,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    gap: 10,
-  });
+  const cardStyle = () => settingsCollapsibleCardStyle(props.palette());
 
   const subtleBtnStyle = (disabled = false) => ({
     ...HOVER_TRANSITION,
@@ -506,132 +502,178 @@ export function SettingsFastshCard(props: SettingsFastshCardProps) {
 
   return (
     <View testID="settings-fastsh-card" style={cardStyle()}>
-      {/* Header Row: Title, Status Pill, Refresh, Enable Toggle */}
+      {/* Compact Plugin-style single-row collapsible header */}
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 8,
           flexWrap: "wrap",
+          rowGap: 6,
+          columnGap: 8,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 180 }}>
-          <View
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: props.palette().radius.sm,
-              backgroundColor: props.palette().bgHeader,
-              borderWidth: 1,
-              borderColor: props.palette().lineSubtle,
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            <SolarIcon name="bolt" size={14} color={props.palette().textPrimary} />
+        <View
+          role="button"
+          testID="fastsh-card-header"
+          accessibilityState={{ expanded: expanded() }}
+          onPress={toggleExpanded}
+          hoverStyle={{ opacity: 0.88 }}
+          style={{
+            ...HOVER_TRANSITION,
+            flexGrow: 1,
+            flexShrink: 1,
+            minWidth: 140,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            cursor: "pointer",
+          }}
+        >
+          <View style={settingsCollapsibleIconBoxStyle(props.palette())}>
+            <SolarIcon name="bolt" size={15} color={props.palette().textPrimary} />
           </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <Text
-                testID="fastsh-card-title"
-                style={{
-                  fontFamily: FONT_SANS,
-                  fontSize: fs(12.5),
-                  fontWeight: "700",
-                  color: props.palette().textPrimary,
-                }}
-              >
-                {t(loc(), "settings.fastshTitle")}
-              </Text>
-              <View
-                testID="fastsh-status-badge"
-                style={statusBadgeBoxStyle(props.palette(), statusBadge().tone, { compact: true })}
-              >
-                <Text style={statusBadgeTextStyle(props.palette(), statusBadge().tone, { compact: true })}>
-                  {statusBadge().label}
-                </Text>
-              </View>
-            </View>
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <Text
+              testID="fastsh-card-title"
               style={{
                 fontFamily: FONT_SANS,
-                fontSize: fs(11),
-                color: props.palette().textMuted,
-                marginTop: 1,
+                fontSize: fs(12.5),
+                fontWeight: "700",
+                color: props.palette().textPrimary,
+                numberOfLines: 1,
               }}
             >
-              {t(loc(), "settings.fastshSub")}
+              {t(loc(), "settings.fastshTitle")}
             </Text>
+            <If when={isInstalled() && Boolean(status().version)}>
+              <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: props.palette().textFaint, flexShrink: 0 }}>
+                {formatVersion(status().version)}
+              </Text>
+            </If>
+            <View
+              testID="fastsh-status-badge"
+              style={statusBadgeBoxStyle(props.palette(), statusBadge().tone, { compact: true })}
+            >
+              <Text style={statusBadgeTextStyle(props.palette(), statusBadge().tone, { compact: true })}>
+                {statusBadge().label}
+              </Text>
+            </View>
+            <If when={!isTransferBusy() && hasUpdate()}>
+              <View
+                testID="fastsh-header-update-badge"
+                style={statusBadgeBoxStyle(props.palette(), "accent", { compact: true })}
+              >
+                <Text style={statusBadgeTextStyle(props.palette(), "accent", { compact: true })}>
+                  {updateLabelText() || t(loc(), "settings.fastshUpdateBannerTitle")}
+                </Text>
+              </View>
+            </If>
           </View>
         </View>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          <View
-            role="button"
-            testID="fastsh-repo-link-btn"
-            accessibilityLabel={FASTSH_REPO_URL}
-            onPress={() => void openExternalWebUrl(FASTSH_REPO_URL)}
-            hoverStyle={{ backgroundColor: props.palette().bgHover }}
-            style={{
-              ...HOVER_TRANSITION,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 7,
-              paddingVertical: 4,
-              borderRadius: props.palette().radius.sm,
-              borderWidth: 1,
-              borderColor: props.palette().lineSubtle,
-              backgroundColor: props.palette().bgHeader,
-              cursor: "pointer",
-            }}
-          >
-            <SolarIcon name="external-link" size={11} color={props.palette().textSecondary} />
-            <Text
-              style={{
-                fontFamily: FONT_MONO,
-                fontSize: fs(10.5),
-                color: props.palette().textSecondary,
-              }}
-            >
-              {t(loc(), "settings.toolsRepoLink")}
-            </Text>
-          </View>
-          <View
-            role="button"
-            testID="fastsh-refresh-btn"
-            accessibilityLabel={t(loc(), "settings.fastshRefresh")}
-            accessibilityState={{ disabled: !isSupported() || actionBusy() || isCheckingUpdate() }}
-            onPress={() => void handleCheckUpdate()}
-            hoverStyle={
-              isSupported() && !actionBusy() && !isCheckingUpdate()
-                ? { backgroundColor: props.palette().bgHover }
-                : undefined
-            }
-            style={{
-              ...HOVER_TRANSITION,
-              padding: 5,
-              borderRadius: props.palette().radius.sm,
-              borderWidth: 1,
-              borderColor: props.palette().lineSubtle,
-              backgroundColor: props.palette().bgHeader,
-              opacity: !isSupported() || actionBusy() || isCheckingUpdate() ? 0.45 : 1,
-              cursor: !isSupported() || actionBusy() || isCheckingUpdate() ? "default" : "pointer",
-            }}
-          >
-            <SolarIcon name="refresh" size={12} color={props.palette().textSecondary} />
-          </View>
-
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0, flexWrap: "wrap" }}>
           {onOffSegment({
             testID: "fastsh-enable-toggle",
             value: () => status().enabled,
             onSet: (next) => void handleSetEnabled(next),
             disabled: () => !isSupported() || !isInstalled() || actionBusy(),
           })}
+
+          <SettingsExpandChevron
+            testID="fastsh-card-expand"
+            expanded={expanded}
+            onPress={toggleExpanded}
+            palette={props.palette}
+          />
         </View>
       </View>
+
+      {/* Smoothly revealed configuration body */}
+      <LazyCollapsible
+        open={expanded}
+        reveal={() => !isAppMotionReduced()}
+        testID="fastsh-card-reveal"
+        content={() => (
+          <View testID="fastsh-card-body" style={settingsCollapsibleBodyStyle(props.palette())}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <Text
+                style={{
+                  fontFamily: FONT_SANS,
+                  fontSize: fs(11),
+                  color: props.palette().textSecondary,
+                  flex: 1,
+                  minWidth: 160,
+                }}
+              >
+                {t(loc(), "settings.fastshSub")}
+              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <View
+                  role="button"
+                  testID="fastsh-repo-link-btn"
+                  accessibilityLabel={FASTSH_REPO_URL}
+                  onPress={() => void openExternalWebUrl(FASTSH_REPO_URL)}
+                  hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                  style={{
+                    ...HOVER_TRANSITION,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingHorizontal: 7,
+                    paddingVertical: 4,
+                    borderRadius: props.palette().radius.sm,
+                    borderWidth: 1,
+                    borderColor: props.palette().lineSubtle,
+                    backgroundColor: props.palette().bgHeader,
+                    cursor: "pointer",
+                  }}
+                >
+                  <SolarIcon name="external-link" size={11} color={props.palette().textSecondary} />
+                  <Text
+                    style={{
+                      fontFamily: FONT_MONO,
+                      fontSize: fs(10.5),
+                      color: props.palette().textSecondary,
+                    }}
+                  >
+                    {t(loc(), "settings.toolsRepoLink")}
+                  </Text>
+                </View>
+                <View
+                  role="button"
+                  testID="fastsh-refresh-btn"
+                  accessibilityLabel={t(loc(), "settings.fastshRefresh")}
+                  accessibilityState={{ disabled: !isSupported() || actionBusy() || isCheckingUpdate() }}
+                  onPress={() => void handleCheckUpdate()}
+                  hoverStyle={
+                    isSupported() && !actionBusy() && !isCheckingUpdate()
+                      ? { backgroundColor: props.palette().bgHover }
+                      : undefined
+                  }
+                  style={{
+                    ...HOVER_TRANSITION,
+                    padding: 5,
+                    borderRadius: props.palette().radius.sm,
+                    borderWidth: 1,
+                    borderColor: props.palette().lineSubtle,
+                    backgroundColor: props.palette().bgHeader,
+                    opacity: !isSupported() || actionBusy() || isCheckingUpdate() ? 0.45 : 1,
+                    cursor: !isSupported() || actionBusy() || isCheckingUpdate() ? "default" : "pointer",
+                  }}
+                >
+                  <SolarIcon name="refresh" size={12} color={props.palette().textSecondary} />
+                </View>
+              </View>
+            </View>
 
       {/* Non-Windows Graceful Notice */}
       <If when={!isSupported()}>
@@ -771,12 +813,9 @@ export function SettingsFastshCard(props: SettingsFastshCardProps) {
                 justifyContent: "space-between",
                 flexWrap: "wrap",
                 gap: 6,
-                backgroundColor: props.palette().bgHeader,
+                backgroundColor: props.palette().bgInput,
                 borderWidth: 1,
-                borderColor:
-                  status().pendingRunningWorkers > 0
-                    ? props.palette().amberText
-                    : props.palette().greenText,
+                borderColor: props.palette().lineSubtle,
                 borderRadius: props.palette().radius.sm,
                 paddingHorizontal: 10,
                 paddingVertical: 7,
@@ -1639,6 +1678,9 @@ export function SettingsFastshCard(props: SettingsFastshCardProps) {
           </View>
         </View>
       </If>
+          </View>
+        )}
+      />
     </View>
   );
 }

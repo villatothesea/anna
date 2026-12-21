@@ -183,14 +183,44 @@ export function MergeModal(props: {
       </View>
 
       <View style={{ padding: 16, gap: 10 }}>
-        <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), color: props.palette().textSecondary }}>
-          {t(props.store.locale(), "modal.mergeSummary", {
-            add: agent().stats.add,
-            del: agent().stats.del,
-            files: agent().files.length,
-            paths: agent().allowedPaths.join(", "),
-          })}
-        </Text>
+        <View
+          testID="merge-modal-summary"
+          style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}
+        >
+          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), color: props.palette().textSecondary }}>
+            {t(props.store.locale(), "modal.mergeSummaryPrefix")}
+          </Text>
+          <Text
+            testID="merge-modal-stat-add"
+            style={{
+              fontFamily: FONT_MONO,
+              fontSize: fs(12),
+              fontWeight: "600",
+              color: props.palette().greenText,
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {`+${agent().stats.add}`}
+          </Text>
+          <Text
+            testID="merge-modal-stat-del"
+            style={{
+              fontFamily: FONT_MONO,
+              fontSize: fs(12),
+              fontWeight: "600",
+              color: props.palette().redText,
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {`-${agent().stats.del}`}
+          </Text>
+          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), color: props.palette().textSecondary }}>
+            {t(props.store.locale(), "modal.mergeSummarySuffix", {
+              files: agent().files.length,
+              paths: agent().allowedPaths.join(", "),
+            })}
+          </Text>
+        </View>
 
         <View style={{ gap: 6 }}>
           <Each of={steps()} key="index">

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [string]$InstallDir = "C:\Program Files\ANNA",
+  [string]$InstallDir = "C:\Programs\ANNA",
   [switch]$NoLaunch
 )
 

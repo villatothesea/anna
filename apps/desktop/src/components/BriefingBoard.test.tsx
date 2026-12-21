@@ -19,7 +19,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     handle: "testproject",
     botKind: "dev",
     groupId: "grp-dev",
-    path: "C:\\Workspace\\anna",
+    path: "C:\\workspace\\project",
     accentIndex: 0,
     avatarId: "bot-01",
     captainCli: "Claude Code",
