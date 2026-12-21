@@ -12,9 +12,11 @@
 <p align="center">
   <a href="./README.md">English</a> ·
   <a href="#架构总览">架构总览</a> ·
+  <a href="#多主题实机预览">多主题预览</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#体积与内存实测口径">体积与内存</a> ·
   <a href="#本地开发与构建">本地开发</a> ·
+  <a href="#开源致谢">开源致谢</a> ·
   <a href="./LICENSE">MIT 协议</a>
 </p>
 
@@ -28,38 +30,11 @@ ANNA 是一个本地优先的 AI 编程代理编排工作台，让你在一个�
 
 ## 架构总览
 
-```mermaid
-flowchart TB
-  subgraph Client["原生桌面客户端"]
-    Desktop["桌面端 (nsh / Rust Direct2D & AppKit)<br/>< 20 MB 单二进制，零 Electron/WebView"]
-  end
-
-  subgraph Core["本地控制面 · annad (Bun + SQLite + WS JSON-RPC)"]
-    Orch["ANNA 全局总控<br/>任务卡 · 审批门禁 · 全局记忆"]
-    MCP["受限 MCP 网关 & 视觉批注预览代理"]
-    WT["Worktree 隔离与受控合并流水线<br/>Win32 Job Object · 端口偏移隔离"]
-    Plugins["原生插件宿主运行时<br/>.annaplugin 协议"]
-  end
-
-  subgraph Workers["隔离项目 Worker (Git Worktrees)"]
-    W1["Worker A · wt-feature-a<br/>Claude / Codex / OpenCode / Antigravity"]
-    W2["Worker B · wt-bugfix-b<br/>并行 Arena 选胜 / Fork / Retry"]
-  end
-
-  subgraph Remote["可选远程传输层"]
-    Relay["E2EE 中继 (Cloudflare Workers + Durable Objects)"]
-    Peer["对等 ANNA 远程节点"]
-  end
-
-  Desktop <-->|"本地 WS JSON-RPC"| Orch
-  Relay <--> Orch
-  Peer <-->|"节点互传与汇总"| Orch
-  Orch --> WT
-  Orch --> MCP
-  Orch --> Plugins
-  WT --> W1
-  WT --> W2
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg" />
+  <img alt="ANNA Architecture" src="assets/architecture-light.svg" width="100%" />
+</picture>
 
 ### 核心设计原则
 
@@ -67,7 +42,21 @@ flowchart TB
 - **默认 Worktree 隔离**：每个 Worker 在独立 Git Worktree 内施工，配合 Win32 Job Object 进程树回收与端口偏移隔离，经受控合并流水线合入主干。
 - **前后端双层解耦 (`annad`)**：桌面端重启、主题切换或远程断连不会中断正在运行的任务、SQLite 状态或 MCP 工具。
 - **跨端单一真相源 (`@anna/shared`)**：DTO、Zod Schema、RPC 契约、状态分类、日历/配额/交付物算法统一收口，杜绝逻辑漂移。
-- **纯净首装默认值**：开箱零预置演示项目、零预置角色/分组、零个人配置（Stone Light 浅色主题、深色左栏、12px 圆角、英文界面，并按 A–Z 字母序展示开源致谢清单）。
+- **纯净首装默认值**：开箱零预置演示项目、零预置角色/分组、零个人配置（Stone Light 浅色主题、深色左栏、12px 圆角、英文界面，并按 A–Z 字母序展示 15 项真实开源致谢清单）。
+
+---
+
+## 多主题实机预览
+
+四套精细调校的哑光主题配色，覆盖简报看板、跨端发版矩阵、审批决策卡与交互式层级视图：
+
+| **磐石浅色（Stone Light）** | **磐石深色（Stone Dark）** |
+| :---: | :---: |
+| <img src="assets/screenshots/demo-stone-light.png" alt="ANNA 磐石浅色主题 — 简报看板与活跃轮次卡" width="100%" /> | <img src="assets/screenshots/demo-stone-dark.png" alt="ANNA 磐石深色主题 — #2B2F34 左栏与跨端发版矩阵" width="100%" /> |
+| 浅色主工作区搭配深色左栏、简报看板、交付物与活跃轮次卡 | `#2B2F34` 深色结构左栏与跨端发版矩阵面板 |
+| **林境（Forest）** | **冰川（Glacier）** |
+| <img src="assets/screenshots/demo-forest.png" alt="ANNA 林境主题 — 苔绿左栏与审批决策卡" width="100%" /> | <img src="assets/screenshots/demo-glacier.png" alt="ANNA 冰川主题 — 冷调深色与等轴层级解剖视图" width="100%" /> |
+| 温润林境色调左栏与结构化审批决策卡片 | 冷调冰川深色配色与交互式等轴层级解剖视图 |
 
 ---
 
@@ -75,7 +64,7 @@ flowchart TB
 
 - **多 CLI 统一驱动**：基于 ACP/JSONL 流协议适配 **Claude Code**、**Codex**、**OpenCode** 与 **Antigravity**，支持并行 Arena（Best-of-N）对比选胜、Fork、Retry 与停滞检测。
 - **< 20 MB 原生桌面端 (`nsh`)**：由 Rust `nsh` 图形引擎直接绘制（Windows Direct2D / DirectWrite、macOS AppKit），配合 QuickJS + TSX，零 Electron、零 WebView。
-- **Stone Light & Stone Dark 主题**：克制中性哑光质感与抗摩尔纹微纹理，统一可折叠设置卡片、中性工具状态条与 Diff 返回栈。
+- **四套克制哑光主题**：内置 **磐石浅色（Stone Light）**、**磐石深色（Stone Dark）**、**林境（Forest）** 与 **冰川（Glacier）** 配色，抗摩尔纹微纹理、统一可折叠设置卡片、中性工具状态条与 Diff 返回栈。
 - **`/side` 临时旁白抽屉**：锚定在输入框上方的轻量临时对话，用于随手追问或核对上下文，不污染主任务对话流。
 - **可视化钉点批注 (`visualReview.*`)**：内置本地预览代理与 Shadow DOM 钉点批注覆盖层，直接在页面上标记问题并结构化回传当前 Worker。
 - **E2EE 中继与远程节点**：可选自托管 Cloudflare Workers + SQLite Durable Objects 中继（`packages/relay`），支持多台 ANNA 主机间对等互传、偏好持久化与简报聚合。
@@ -105,15 +94,18 @@ flowchart TB
 ```text
 anna/
 ├── apps/
-│   └── desktop/        # 原生桌面客户端 (nsh Rust D2D/DWrite + QuickJS + TSX)
+│   └── desktop/            # 原生桌面客户端 (nsh Rust D2D/DWrite + QuickJS + TSX)
 ├── packages/
-│   ├── daemon/         # 核心守护进程 annad (Bun + SQLite + WS JSON-RPC + MCP)
-│   ├── shared/         # 跨端共享领域类型、Zod Schema 与 RPC/事件契约
-│   └── relay/          # 可选 Cloudflare Workers + Durable Objects E2EE 中继
-├── scripts/            # Daemon 打包、便携版构建、nsh 补丁与量化守卫脚本
-├── assets/             # LOGO、深浅字标与多平台图标
-├── LICENSE             # MIT 开源协议
-└── THIRD_PARTY_NOTICES.md
+│   ├── daemon/             # 核心守护进程 annad (Bun + SQLite + WS JSON-RPC + MCP)
+│   ├── shared/             # 跨端共享领域类型、Zod Schema 与 RPC/事件契约
+│   └── relay/              # 可选 Cloudflare Workers + Durable Objects E2EE 中继
+├── scripts/                # Daemon 打包、便携版构建、nsh 补丁与量化守卫脚本
+├── assets/
+│   ├── architecture-*.svg  # 深浅双版矢量架构图（自动适配 GitHub 主题）
+│   ├── screenshots/        # 4 套多配色实机截图（磐石浅/深、林境、冰川）
+│   └── anna-*.{svg,png,ico,icns}
+├── LICENSE                 # MIT 开源协议
+└── THIRD_PARTY_NOTICES.md  # 按 A–Z 排列的 15 项真实开源依赖/资产/工具声明
 ```
 
 ---
@@ -173,13 +165,27 @@ bunx wrangler secret put RELAY_SECRET
 
 ---
 
-## 致谢
+## 开源致谢
 
-ANNA 的部分工程机制与架构设计受以下 MIT 开源项目启发（完整的 18 项 A–Z 开源声明见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)）：
+ANNA 的桌面端、本地守护进程、移动端伴侣、内嵌字体/图标及内置托管工具包含或集成了以下 **15 项真实开源项目**，完整按 A–Z 排序的许可声明见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)：
 
-- [`0xfe-project/eta`](https://github.com/0xfe-project/eta) — Wire 协议信封、ACP stdio 运行时、冷 JSONL 存储、作用域 MCP
-- [`huacnlee/noop`](https://github.com/huacnlee/noop) — 决策审批门禁、停滞检测、Worktree 合并流水线、JSONL 流解析器
-- [`stablyai/orca`](https://github.com/stablyai/orca) — 多 CLI Arena（Best-of-N）、Fork/Retry/Discard 原语、Worktree 钩子
+| 项目 | 协议 | 用途 |
+| --- | --- | --- |
+| Agent Client Protocol SDK (`@agentclientprotocol/sdk`) | Apache-2.0 | 统一 CLI 代理会话协议实现（`packages/daemon`） |
+| Bun | MIT | 本地守护进程 `annad` 运行时 |
+| Capacitor | MIT | 移动端伴侣跨平台原生桥接运行时（`@capacitor/core`、`@capacitor/android`） |
+| croner | MIT | 零依赖定时任务表达式引擎（`packages/daemon`） |
+| FastSH (`QwinkleTee/fastsh`) | MIT | Windows Worker 极速命令执行与检索 MCP 运行时 |
+| Helix Mono | SIL OFL 1.1 | 内嵌开源等宽字体（`Medium` / `Bold`） |
+| `huacnlee/cargo` | MIT OR Apache-2.0 | 面向多 Git Worktree 共享编译缓存的托管 Cargo 工具 |
+| jsQR | Apache-2.0 | 移动端局域网/中继配对二维码本地解码库 |
+| Model Context Protocol SDK (`@modelcontextprotocol/sdk`) | MIT | MCP 工具网关与双向传输协议栈（`packages/daemon`） |
+| nsh | Apache-2.0 | Rust 原生桌面渲染与跨平台 UI 框架（`apps/desktop`） |
+| parse-diff | MIT | Unified Diff 补丁结构化解析库（`packages/daemon`） |
+| React | MIT | 移动端伴侣遥控器界面框架（`react`、`react-dom`） |
+| Solar Icons | CC BY 4.0 | Solar Linear 24×24 矢量单色图标库（480 Design） |
+| SQLite | Public Domain | 基于 `bun:sqlite` WAL 模式的嵌入式事务数据库 |
+| Zod | MIT | 跨端 RPC、配置与插件清单运行时校验库（`packages/shared`、`packages/daemon`） |
 
 ---
 

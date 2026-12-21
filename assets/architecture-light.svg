@@ -1,0 +1,303 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="520" viewBox="0 0 1120 520" fill="none" role="img" aria-label="ANNA System Architecture (Light)">
+  <title>ANNA System Architecture</title>
+  <desc>Four-layer local-first architecture: Client &amp; Remote Transport, Control Plane (annad &amp; Single Global Orchestrator ANNA), Execution &amp; Extensibility (Worktree Manager, Scoped MCP Gateway, Plugin Host Runtime), and Isolated Git Worktree Workers.</desc>
+
+  <defs>
+    <!-- Subtle architectural blueprint dot grid -->
+    <pattern id="grid-light" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.85" fill="#E6ECF2" />
+    </pattern>
+
+    <!-- Crisp minimal arrowheads -->
+    <marker id="arrow-muted-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1.5 1.8 L 8.2 5 L 1.5 8.2" fill="none" stroke="#8595A8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrow-accent-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1.5 1.8 L 8.2 5 L 1.5 8.2" fill="none" stroke="#3D6B8C" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrow-dashed-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1.5 1.8 L 8.2 5 L 1.5 8.2" fill="none" stroke="#8A99AB" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrow-sage-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1.5 1.8 L 8.2 5 L 1.5 8.2" fill="none" stroke="#5A8555" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; }
+    .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace; }
+    .hdr-title { font-size: 11px; font-weight: 600; letter-spacing: 0.14em; fill: #2E3440; }
+    .hdr-meta  { font-size: 10px; font-weight: 500; letter-spacing: 0.08em; fill: #738294; }
+    .rail-num  { font-size: 10px; font-weight: 600; letter-spacing: 0.10em; fill: #3D6B8C; }
+    .rail-lbl  { font-size: 10.5px; font-weight: 600; letter-spacing: 0.07em; fill: #435060; }
+    .rail-sub  { font-size: 9.5px; font-weight: 400; fill: #7C8B9C; }
+    .card-ttl  { font-size: 13px; font-weight: 600; fill: #1F2630; }
+    .card-sub  { font-size: 11px; font-weight: 400; fill: #556374; }
+    .card-meta { font-size: 10px; font-weight: 500; fill: #69788A; }
+    .badge-txt { font-size: 9.5px; font-weight: 600; letter-spacing: 0.04em; }
+    .flow-lbl  { font-size: 9.5px; font-weight: 500; fill: #627285; }
+    .cli-ttl   { font-size: 12px; font-weight: 600; fill: #232B35; }
+    .cli-sub   { font-size: 10px; font-weight: 400; fill: #667587; }
+  </style>
+
+  <!-- Canvas Background (GitHub Light #FFFFFF) -->
+  <rect x="0.5" y="0.5" width="1119" height="519" rx="12" fill="#FFFFFF" stroke="#DFE5EC" stroke-width="1" />
+  <rect x="1" y="45" width="1118" height="473" rx="11" fill="url(#grid-light)" />
+
+  <!-- Top Architectural Header Strip -->
+  <g>
+    <line x1="24" y1="44.5" x2="1096" y2="44.5" stroke="#E8EDF3" stroke-width="1" />
+    <!-- Mini ANNA monogram mark (16x16) -->
+    <g transform="translate(26, 15) scale(0.125)">
+      <rect x="0" y="0" width="128" height="128" rx="22" fill="#2E3440" />
+      <g fill="#ECEFF4">
+        <path d="M 14 58 L 29.8 14 H 42.2 L 58 58 H 44.8 L 36 33.5 L 27.2 58 Z" />
+        <path d="M 70 14 H 82.8 L 101.6 40.5 V 14 H 114 V 58 H 101.2 L 82.4 31.5 V 58 H 70 Z" />
+        <path d="M 58 70 H 45.2 L 26.4 96.5 V 70 H 14 V 114 H 26.8 L 45.6 87.5 V 114 H 58 Z" />
+        <path d="M 70 114 L 85.8 70 H 98.2 L 114 114 H 100.8 L 92 89.5 L 83.2 114 Z" />
+      </g>
+    </g>
+    <text x="50" y="27" class="sans hdr-title">ANNA SYSTEM ARCHITECTURE</text>
+    <text x="1094" y="27" text-anchor="end" class="mono hdr-meta">LOCAL-FIRST  ·  TWO-TIER CONTROL PLANE  ·  ISOLATED GIT WORKTREES</text>
+  </g>
+
+  <!-- Subtle Horizontal Layer Guides (Left Rail Divider) -->
+  <line x1="148.5" y1="58" x2="148.5" y2="496" stroke="#E7ECF2" stroke-width="1" />
+
+  <!-- ====================================================================== -->
+  <!-- LAYER 01 : TOP LAYER (Client & Optional Remote Transport)              -->
+  <!-- ====================================================================== -->
+  <g id="layer-01">
+    <!-- Left Rail Label -->
+    <text x="26" y="79" class="mono rail-num">01</text>
+    <text x="26" y="96" class="sans rail-lbl">TOP LAYER</text>
+    <text x="26" y="111" class="sans rail-sub">Client &amp; Transport</text>
+
+    <!-- Card 1A: Native Desktop Client -->
+    <rect x="166" y="60" width="494" height="68" rx="8" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <!-- Subtle top accent bar -->
+    <rect x="182" y="60" width="36" height="2" rx="1" fill="#3D6B8C" />
+    <!-- Desktop Window Minimal Linear Icon -->
+    <g transform="translate(184, 79)" stroke="#3D6B8C" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <rect x="1" y="2" width="18" height="14" rx="2.5" />
+      <line x1="1" y1="6.5" x2="19" y2="6.5" />
+      <line x1="7" y1="6.5" x2="7" y2="16" />
+    </g>
+    <text x="214" y="88" class="sans card-ttl">Native Desktop Client</text>
+    <!-- Pill Badge: < 20 MB -->
+    <rect x="572" y="74" width="72" height="20" rx="10" fill="#EDF4F9" stroke="#C1D6E6" stroke-width="1" />
+    <text x="608" y="87.5" text-anchor="middle" class="mono badge-txt" fill="#2E5B7A">&lt; 20 MB</text>
+    <text x="214" y="110" class="mono card-sub">nsh · Rust Direct2D / AppKit · Native 60fps UI</text>
+
+    <!-- Dashed Bidirectional Link between Desktop & Remote Transport -->
+    <line x1="664" y1="94" x2="710" y2="94" stroke="#98A6B8" stroke-width="1.15" stroke-dasharray="3 3" marker-start="url(#arrow-dashed-l)" marker-end="url(#arrow-dashed-l)" />
+    <text x="687" y="86" text-anchor="middle" class="mono flow-lbl">P2P</text>
+
+    <!-- Card 1B: Optional Remote Transport -->
+    <rect x="714" y="60" width="380" height="68" rx="8" fill="#FAFBFD" stroke="#C5D0DD" stroke-width="1" stroke-dasharray="4 3" />
+    <!-- Relay / Globe Minimal Linear Icon -->
+    <g transform="translate(732, 79)" stroke="#527294" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <circle cx="10" cy="10" r="8" />
+      <ellipse cx="10" cy="10" rx="3.8" ry="8" />
+      <line x1="2.3" y1="10" x2="17.7" y2="10" />
+    </g>
+    <text x="762" y="88" class="sans card-ttl">Optional Remote Transport</text>
+    <!-- Pill Badge: OPTIONAL -->
+    <rect x="1008" y="74" width="70" height="20" rx="10" fill="#F1F4F8" stroke="#D3DCE6" stroke-width="1" />
+    <text x="1043" y="87.5" text-anchor="middle" class="mono badge-txt" fill="#5D6B7D">OPTIONAL</text>
+    <text x="762" y="110" class="mono card-sub">E2EE Relay · Peer Nodes · Remote Access</text>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- LAYER 02 : CONTROL PLANE (annad + Single Global Orchestrator ANNA)     -->
+  <!-- ====================================================================== -->
+  <g id="layer-02">
+    <!-- Left Rail Label -->
+    <text x="26" y="185" class="mono rail-num">02</text>
+    <text x="26" y="202" class="sans rail-lbl">CONTROL</text>
+    <text x="26" y="216" class="sans rail-lbl">PLANE</text>
+    <text x="26" y="231" class="sans rail-sub">Single Orchestrator</text>
+
+    <!-- Control Plane Outer Architectural Frame -->
+    <rect x="166" y="164" width="928" height="86" rx="10" fill="#F4F7FB" stroke="#CAD6E4" stroke-width="1" />
+
+    <!-- Card 2A: Local Daemon · annad -->
+    <rect x="180" y="176" width="388" height="62" rx="7" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <!-- Server / Process Linear Icon -->
+    <g transform="translate(196, 196)" stroke="#4C6D91" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <rect x="2" y="2" width="16" height="6.5" rx="1.8" />
+      <rect x="2" y="11.5" width="16" height="6.5" rx="1.8" />
+      <circle cx="5.5" cy="5.2" r="0.8" fill="#4C6D91" stroke="none" />
+      <circle cx="5.5" cy="14.7" r="0.8" fill="#4C6D91" stroke="none" />
+    </g>
+    <text x="226" y="202" class="sans card-ttl">Local Daemon · annad</text>
+    <rect x="498" y="188" width="56" height="19" rx="9.5" fill="#F0F5FA" stroke="#CCD9E8" stroke-width="1" />
+    <text x="526" y="200.5" text-anchor="middle" class="mono badge-txt" fill="#45678B">DAEMON</text>
+    <text x="226" y="222" class="mono card-sub">Bun + SQLite + WS JSON-RPC · Process Guard</text>
+
+    <!-- Internal Arrow: Local Daemon -> Global Orchestrator -->
+    <line x1="568" y1="207" x2="616" y2="207" stroke="#3D6B8C" stroke-width="1.35" marker-end="url(#arrow-accent-l)" />
+    <text x="592" y="199" text-anchor="middle" class="mono flow-lbl" fill="#2E5B7A">RPC</text>
+
+    <!-- Card 2B: Single Global Orchestrator (ANNA) -->
+    <rect x="620" y="176" width="460" height="62" rx="7" fill="#FFFFFF" stroke="#5E85A6" stroke-width="1.15" />
+    <!-- Left accent strip -->
+    <rect x="620" y="187" width="3" height="40" rx="1.5" fill="#3D6B8C" />
+    <!-- Orchestrator Hub Linear Icon -->
+    <g transform="translate(638, 196)" stroke="#3D6B8C" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <circle cx="10" cy="10" r="3" />
+      <circle cx="10" cy="10" r="8" stroke-dasharray="2.5 2.5" />
+      <line x1="10" y1="2" x2="10" y2="5" />
+      <line x1="10" y1="15" x2="10" y2="18" />
+      <line x1="2" y1="10" x2="5" y2="10" />
+      <line x1="15" y1="10" x2="18" y2="10" />
+    </g>
+    <text x="668" y="202" class="sans card-ttl">Single Global Orchestrator · ANNA</text>
+    <rect x="980" y="188" width="86" height="19" rx="9.5" fill="#EAF2F8" stroke="#B6CFE2" stroke-width="1" />
+    <text x="1023" y="200.5" text-anchor="middle" class="mono badge-txt" fill="#2B5675">TIER 1 HUB</text>
+    <text x="668" y="222" class="mono card-sub">Task Cards · Decision Gates · Global Memory</text>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- CONNECTORS: LAYER 01 -> LAYER 02 (Rendered above frame for crisp tips) -->
+  <!-- ====================================================================== -->
+  <g id="conn-1-2">
+    <!-- Primary Local WS JSON-RPC channel: Desktop Client -> Local Daemon -->
+    <path d="M 382 128 L 382 174" stroke="#3D6B8C" stroke-width="1.25" marker-end="url(#arrow-accent-l)" />
+    <rect x="390" y="138" width="96" height="17" rx="4" fill="#FFFFFF" stroke="#D5DFE9" stroke-width="1" />
+    <text x="438" y="149.5" text-anchor="middle" class="mono flow-lbl" fill="#2E5B7A">WS JSON-RPC</text>
+
+    <!-- Optional E2EE Tunnel: Remote Transport -> Local Daemon -->
+    <path d="M 904 128 L 904 142 Q 904 147 899 147 L 535 147 Q 530 147 530 152 L 530 174" stroke="#8A99AB" stroke-width="1.15" stroke-dasharray="4 3" marker-end="url(#arrow-dashed-l)" />
+    <rect x="752" y="138" width="84" height="17" rx="4" fill="#FFFFFF" stroke="#DCE3EC" stroke-width="1" />
+    <text x="794" y="149.5" text-anchor="middle" class="mono flow-lbl">E2EE Tunnel</text>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- CONNECTORS: LAYER 02 -> LAYER 03 (Clean Orthogonal Bus)                -->
+  <!-- ====================================================================== -->
+  <g id="conn-2-3">
+    <!-- Trunk down from Control Plane center -->
+    <line x1="630" y1="250" x2="630" y2="268" stroke="#6B839C" stroke-width="1.2" />
+    <!-- Horizontal distribution bus -->
+    <path d="M 314 282 L 314 273 Q 314 268 319 268 L 941 268 Q 946 268 946 273 L 946 282" stroke="#8595A8" stroke-width="1.2" marker-start="url(#arrow-muted-l)" marker-end="url(#arrow-muted-l)" />
+    <!-- Center drop to Card 3B -->
+    <line x1="630" y1="268" x2="630" y2="282" stroke="#8595A8" stroke-width="1.2" marker-end="url(#arrow-muted-l)" />
+    <!-- Junction node dot -->
+    <circle cx="630" cy="268" r="2.5" fill="#3D6B8C" />
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- LAYER 03 : EXECUTION & EXTENSIBILITY (3 Pillars)                       -->
+  <!-- ====================================================================== -->
+  <g id="layer-03">
+    <!-- Left Rail Label -->
+    <text x="26" y="307" class="mono rail-num">03</text>
+    <text x="26" y="324" class="sans rail-lbl">EXECUTION &amp;</text>
+    <text x="26" y="338" class="sans rail-lbl">EXTENSIBILITY</text>
+    <text x="26" y="353" class="sans rail-sub">Runtime Services</text>
+
+    <!-- Card 3A: Worktree Manager & Merge Pipeline (x=166..462, w=296, cx=314) -->
+    <rect x="166" y="286" width="296" height="84" rx="8" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <g transform="translate(182, 302)" stroke="#4F7B4A" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <circle cx="5" cy="4.5" r="2.3" />
+      <circle cx="15" cy="4.5" r="2.3" />
+      <circle cx="5" cy="15.5" r="2.3" />
+      <line x1="5" y1="6.8" x2="5" y2="13.2" />
+      <path d="M 15 6.8 C 15 11.5, 5 10, 5 13.2" />
+    </g>
+    <text x="210" y="311" class="sans card-ttl">Worktree Manager &amp;</text>
+    <text x="210" y="328" class="sans card-ttl">Merge Pipeline</text>
+    <line x1="182" y1="341" x2="446" y2="341" stroke="#E9EFF5" stroke-width="1" />
+    <text x="182" y="357" class="mono card-meta">Branch Isolation · Port Offset · Merge Gate</text>
+
+    <!-- Card 3B: Scoped MCP Gateway & Visual Review Proxy (x=482..778, w=296, cx=630) -->
+    <rect x="482" y="286" width="296" height="84" rx="8" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <g transform="translate(498, 302)" stroke="#3D6B8C" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M 10 2 L 17 5.5 V 10.5 C 17 14.2 14 17 10 18.2 C 6 17 3 14.2 3 10.5 V 5.5 Z" />
+      <path d="M 7.2 10.2 L 9.2 12.2 L 13.2 8.2" />
+    </g>
+    <text x="526" y="311" class="sans card-ttl">Scoped MCP Gateway &amp;</text>
+    <text x="526" y="328" class="sans card-ttl">Visual Review Proxy</text>
+    <line x1="498" y1="341" x2="762" y2="341" stroke="#E9EFF5" stroke-width="1" />
+    <text x="498" y="357" class="mono card-meta">Path-Scoped Tools · Offscreen Audit Proxy</text>
+
+    <!-- Card 3C: Plugin Host Runtime (.annaplugin) (x=798..1094, w=296, cx=946) -->
+    <rect x="798" y="286" width="296" height="84" rx="8" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <g transform="translate(814, 302)" stroke="#9A6D2A" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.4" />
+      <rect x="11" y="2.5" width="6.5" height="6.5" rx="1.4" />
+      <rect x="2.5" y="11" width="6.5" height="6.5" rx="1.4" />
+      <path d="M 14.25 11.5 V 17 M 11.5 14.25 H 17" />
+    </g>
+    <text x="842" y="311" class="sans card-ttl">Plugin Host Runtime</text>
+    <rect x="842" y="316" width="88" height="17" rx="4" fill="#FCF6EA" stroke="#E5D1A8" stroke-width="1" />
+    <text x="886" y="327.5" text-anchor="middle" class="mono badge-txt" fill="#8B6121">.annaplugin</text>
+    <line x1="814" y1="341" x2="1078" y2="341" stroke="#E9EFF5" stroke-width="1" />
+    <text x="814" y="357" class="mono card-meta">Hot-Pluggable Panels · SDK Capabilities</text>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- CONNECTORS: LAYER 03 -> LAYER 04                                       -->
+  <!-- ====================================================================== -->
+  <g id="conn-3-4">
+    <!-- Worktree Manager -> Workers (Spawn & Isolate) -->
+    <line x1="314" y1="370" x2="314" y2="405" stroke="#5A8555" stroke-width="1.2" marker-end="url(#arrow-sage-l)" />
+    <rect x="323" y="378" width="108" height="17" rx="4" fill="#FFFFFF" stroke="#DAE2EB" stroke-width="1" />
+    <text x="377" y="389.5" text-anchor="middle" class="mono flow-lbl">Spawn &amp; Isolate</text>
+
+    <!-- MCP Gateway -> Workers (Scoped Tools) -->
+    <line x1="630" y1="370" x2="630" y2="404" stroke="#3D6B8C" stroke-width="1.2" marker-start="url(#arrow-accent-l)" marker-end="url(#arrow-accent-l)" />
+    <rect x="639" y="378" width="114" height="17" rx="4" fill="#FFFFFF" stroke="#D5DFE9" stroke-width="1" />
+    <text x="696" y="389.5" text-anchor="middle" class="mono flow-lbl" fill="#2E5B7A">Scoped MCP I/O</text>
+
+    <!-- Plugin Runtime -> Workers (Optional Extensions) -->
+    <line x1="946" y1="370" x2="946" y2="404" stroke="#94A3B6" stroke-width="1.1" stroke-dasharray="3 3" marker-end="url(#arrow-dashed-l)" />
+    <rect x="955" y="378" width="84" height="17" rx="4" fill="#FFFFFF" stroke="#DCE3EC" stroke-width="1" />
+    <text x="997" y="389.5" text-anchor="middle" class="mono flow-lbl">Plugin Hooks</text>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- LAYER 04 : ISOLATED WORKERS (Git Worktree Workers)                     -->
+  <!-- ====================================================================== -->
+  <g id="layer-04">
+    <!-- Left Rail Label -->
+    <text x="26" y="431" class="mono rail-num">04</text>
+    <text x="26" y="448" class="sans rail-lbl">ISOLATED</text>
+    <text x="26" y="462" class="sans rail-lbl">WORKERS</text>
+    <text x="26" y="477" class="sans rail-sub">Tier 2 Execution</text>
+
+    <!-- Isolated Workers Bay -->
+    <rect x="166" y="408" width="928" height="88" rx="10" fill="#F7F9FC" stroke="#C5D1DF" stroke-width="1" stroke-dasharray="5 3" />
+
+    <!-- Bay Header -->
+    <circle cx="184" cy="425" r="3.2" fill="#4F7B4A" />
+    <text x="195" y="429" class="sans card-ttl" style="font-size: 12px;">Git Worktree Workers</text>
+    <text x="1078" y="429" text-anchor="end" class="mono card-meta">ISOLATED BRANCH PER WORKER · ZERO DIRECT MAIN-BRANCH EDITS · JOB OBJECT SANDBOX</text>
+
+    <!-- 4 Equal Worker Cells (x=180..1080 = 900px, 4 cells x 216px + 3 gaps x 12px = 900px) -->
+    <!-- Worker 1: Claude Code -->
+    <rect x="180" y="441" width="216" height="43" rx="6" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <circle cx="195" cy="456" r="2.5" fill="#3D6B8C" />
+    <text x="204" y="460" class="sans cli-ttl">Claude Code</text>
+    <text x="195" y="475" class="mono cli-sub">Anthropic CLI Adapter</text>
+
+    <!-- Worker 2: Codex -->
+    <rect x="408" y="441" width="216" height="43" rx="6" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <circle cx="423" cy="456" r="2.5" fill="#527294" />
+    <text x="432" y="460" class="sans cli-ttl">Codex</text>
+    <text x="423" y="475" class="mono cli-sub">OpenAI CLI Adapter</text>
+
+    <!-- Worker 3: Gemini -->
+    <rect x="636" y="441" width="216" height="43" rx="6" fill="#FFFFFF" stroke="#CFD9E5" stroke-width="1" />
+    <circle cx="651" cy="456" r="2.5" fill="#4F7B4A" />
+    <text x="660" y="460" class="sans cli-ttl">Gemini</text>
+    <text x="651" y="475" class="mono cli-sub">Gemini / Antigravity CLI</text>
+
+    <!-- Worker 4: Custom CLI -->
+    <rect x="864" y="441" width="216" height="43" rx="6" fill="#FFFFFF" stroke="#C5D0DD" stroke-width="1" stroke-dasharray="3 2" />
+    <circle cx="879" cy="456" r="2.5" fill="#9A6D2A" />
+    <text x="888" y="460" class="sans cli-ttl">Custom CLI</text>
+    <text x="879" y="475" class="mono cli-sub">OpenCode / Any Stdio Agent</text>
+  </g>
+</svg>

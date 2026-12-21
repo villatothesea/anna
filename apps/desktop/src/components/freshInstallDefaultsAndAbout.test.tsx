@@ -194,9 +194,9 @@ test("C-219: Existing persisted user preferences are never overwritten by new fr
   }
 });
 
-test("C-219: About tab constants enforce version 0.1.00, complete 18-item A-Z notices including huacnlee/cargo, and bilingual sort note", () => {
+test("C-219: About tab constants enforce version 0.1.00, 15-item real-dependency A-Z notices excluding inspiration-only projects, and bilingual sort note", () => {
   expect(ANNA_DESKTOP_VERSION).toBe("0.1.00");
-  expect(OPEN_SOURCE_NOTICES.length).toBe(18);
+  expect(OPEN_SOURCE_NOTICES.length).toBe(15);
 
   // Verify required entries & strict case-insensitive A-Z ordering
   const requiredNames = [
@@ -206,15 +206,15 @@ test("C-219: About tab constants enforce version 0.1.00, complete 18-item A-Z no
     "Zod",
     "Helix Mono",
     "Solar Icons",
-    "eta (0xfe-project/eta)",
-    "huacnlee/noop",
-    "stablyai/orca",
     "FastSH (QwinkleTee/fastsh)",
     "huacnlee/cargo",
   ];
   const actualNames = OPEN_SOURCE_NOTICES.map((x) => x.name);
   for (const req of requiredNames) {
     expect(actualNames).toContain(req);
+  }
+  for (const excluded of ["eta (0xfe-project/eta)", "huacnlee/noop", "stablyai/orca"]) {
+    expect(actualNames).not.toContain(excluded);
   }
   for (let i = 1; i < actualNames.length; i += 1) {
     expect(actualNames[i - 1]!.toLowerCase() < actualNames[i]!.toLowerCase()).toBe(true);

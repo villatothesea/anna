@@ -112,12 +112,12 @@ test("formatPlatformLabel accurately distinguishes Windows 11/10 by build number
   ).toBe("Linux 6.8.0 (x64)");
 });
 
-test("OPEN_SOURCE_NOTICES lists complete dependencies, assets, tools, and credits sorted strictly A-Z with standard licenses", () => {
+test("OPEN_SOURCE_NOTICES lists real dependencies, assets, and tools sorted strictly A-Z with standard licenses", () => {
   expect(ANNA_DESKTOP_VERSION).toBe("0.1.00");
   const byId = new Map(OPEN_SOURCE_NOTICES.map((item) => [item.id, item]));
-  expect(OPEN_SOURCE_NOTICES.length).toBe(18);
+  expect(OPEN_SOURCE_NOTICES.length).toBe(15);
 
-  // Core runtime, bundled assets, managed tools, and architectural references
+  // Core runtime, bundled assets, and managed tools (no inspiration-only projects)
   expect(byId.get("acp-sdk")).toMatchObject({
     name: "Agent Client Protocol SDK (@agentclientprotocol/sdk)",
     license: "Apache-2.0",
@@ -125,14 +125,12 @@ test("OPEN_SOURCE_NOTICES lists complete dependencies, assets, tools, and credit
   expect(byId.get("bun")).toMatchObject({ name: "Bun", license: "MIT" });
   expect(byId.get("capacitor")).toMatchObject({ name: "Capacitor", license: "MIT" });
   expect(byId.get("croner")).toMatchObject({ name: "croner", license: "MIT" });
-  expect(byId.get("eta")).toMatchObject({ name: "eta (0xfe-project/eta)", license: "MIT" });
   expect(byId.get("fastsh")).toMatchObject({ name: "FastSH (QwinkleTee/fastsh)", license: "MIT" });
   expect(byId.get("helix-mono")).toMatchObject({ name: "Helix Mono", license: "SIL OFL 1.1" });
   expect(byId.get("huacnlee-cargo")).toMatchObject({
     name: "huacnlee/cargo",
     license: "MIT OR Apache-2.0",
   });
-  expect(byId.get("noop")).toMatchObject({ name: "huacnlee/noop", license: "MIT" });
   expect(byId.get("jsqr")).toMatchObject({ name: "jsQR", license: "Apache-2.0" });
   expect(byId.get("mcp-sdk")).toMatchObject({
     name: "Model Context Protocol SDK (@modelcontextprotocol/sdk)",
@@ -143,8 +141,10 @@ test("OPEN_SOURCE_NOTICES lists complete dependencies, assets, tools, and credit
   expect(byId.get("react")).toMatchObject({ name: "React", license: "MIT" });
   expect(byId.get("solar-icons")).toMatchObject({ name: "Solar Icons", license: "CC BY 4.0" });
   expect(byId.get("sqlite")).toMatchObject({ name: "SQLite", license: "Public Domain" });
-  expect(byId.get("orca")).toMatchObject({ name: "stablyai/orca", license: "MIT" });
   expect(byId.get("zod")).toMatchObject({ name: "Zod", license: "MIT" });
+  expect(byId.has("eta")).toBe(false);
+  expect(byId.has("noop")).toBe(false);
+  expect(byId.has("orca")).toBe(false);
 
   // Strictly sorted A-Z (case-insensitive)
   for (let i = 1; i < OPEN_SOURCE_NOTICES.length; i += 1) {
@@ -386,7 +386,7 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   // Never mislabel Windows as "Windows 10.0"
   expect(zhJoined).not.toContain("Windows 10.0");
 
-  // Notices drawer: expanded by default, title flush with hero left edge, lists all 18 items strictly A-Z
+  // Notices drawer: expanded by default, title flush with hero left edge, lists all 15 items strictly A-Z
   const noticesTitle = app.layout("id:settings-about-notices-title");
   expect(noticesTitle).not.toBeNull();
   expect(app.layout("id:settings-about-notices-sort-note")).not.toBeNull();
@@ -407,9 +407,9 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   expect(noticesTexts).toContain("huacnlee/cargo");
   expect(noticesTexts).toContain("Solar Icons");
   expect(noticesTexts).toContain("SQLite");
-  expect(noticesTexts).toContain("0xfe-project/eta");
-  expect(noticesTexts).toContain("huacnlee/noop");
-  expect(noticesTexts).toContain("stablyai/orca");
+  expect(noticesTexts).not.toContain("0xfe-project/eta");
+  expect(noticesTexts).not.toContain("huacnlee/noop");
+  expect(noticesTexts).not.toContain("stablyai/orca");
   expect(noticesTexts).not.toContain("JetBrains Mono");
   const expandedCard = app.layout("id:settings-about-notices-card");
   expect(expandedCard).not.toBeNull();

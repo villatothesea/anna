@@ -52,12 +52,6 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
     summaryKey: "settings.aboutNoticeCroner",
   },
   {
-    id: "eta",
-    name: "eta (0xfe-project/eta)",
-    license: "MIT",
-    summaryKey: "settings.aboutNoticeEta",
-  },
-  {
     id: "fastsh",
     name: "FastSH (QwinkleTee/fastsh)",
     license: "MIT",
@@ -74,12 +68,6 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
     name: "huacnlee/cargo",
     license: "MIT OR Apache-2.0",
     summaryKey: "settings.aboutNoticeCargo",
-  },
-  {
-    id: "noop",
-    name: "huacnlee/noop",
-    license: "MIT",
-    summaryKey: "settings.aboutNoticeNoop",
   },
   {
     id: "jsqr",
@@ -122,12 +110,6 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
     name: "SQLite",
     license: "Public Domain",
     summaryKey: "settings.aboutNoticeSqlite",
-  },
-  {
-    id: "orca",
-    name: "stablyai/orca",
-    license: "MIT",
-    summaryKey: "settings.aboutNoticeOrca",
   },
   {
     id: "zod",

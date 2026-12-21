@@ -12,9 +12,11 @@
 <p align="center">
   <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="#architecture">Architecture</a> ·
+  <a href="#theme-showcase">Theme Showcase</a> ·
   <a href="#features">Features</a> ·
   <a href="#getting-started">Getting Started</a> ·
   <a href="#footprint--benchmarks">Footprint</a> ·
+  <a href="#acknowledgments">Acknowledgments</a> ·
   <a href="./LICENSE">MIT License</a>
 </p>
 
@@ -28,38 +30,11 @@ Unlike browser-based shells or nested multi-layer agent hierarchies, ANNA keeps 
 
 ## Architecture
 
-```mermaid
-flowchart TB
-  subgraph Client["Native Desktop Client"]
-    Desktop["Desktop App (nsh / Rust Direct2D & AppKit)<br/>< 20 MB standalone binary"]
-  end
-
-  subgraph Core["Local Control Plane · annad (Bun + SQLite + WS JSON-RPC)"]
-    Orch["Single Global Orchestrator (ANNA)<br/>Task Cards · Decision Gates · Global Memory"]
-    MCP["Scoped MCP Gateway & Visual Review Proxy"]
-    WT["Worktree Manager & Merge Pipeline<br/>Win32 Job Objects · Port Offsets"]
-    Plugins["Plugin Host Runtime<br/>.annaplugin protocol"]
-  end
-
-  subgraph Workers["Isolated Project Workers (Git Worktrees)"]
-    W1["Worker A · wt-feature-a<br/>Claude / Codex / OpenCode / Antigravity"]
-    W2["Worker B · wt-bugfix-b<br/>Parallel Arena / Fork / Retry"]
-  end
-
-  subgraph Remote["Optional Remote Transport"]
-    Relay["E2EE Relay (Cloudflare Workers + Durable Objects)"]
-    Peer["Peer ANNA Nodes"]
-  end
-
-  Desktop <-->|"Local WS JSON-RPC"| Orch
-  Relay <--> Orch
-  Peer <-->|"Peer Federation"| Orch
-  Orch --> WT
-  Orch --> MCP
-  Orch --> Plugins
-  WT --> W1
-  WT --> W2
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg" />
+  <img alt="ANNA Architecture" src="assets/architecture-light.svg" width="100%" />
+</picture>
 
 ### Design Principles
 
@@ -71,11 +46,25 @@ flowchart TB
 
 ---
 
+## Theme Showcase
+
+Four calibrated matte palettes rendered natively across ANNA's briefing board, release matrix, decision gates, and interactive views:
+
+| **Stone Light** | **Stone Dark** |
+| :---: | :---: |
+| <img src="assets/screenshots/demo-stone-light.png" alt="ANNA Stone Light theme — Briefing board and active task cards" width="100%" /> | <img src="assets/screenshots/demo-stone-dark.png" alt="ANNA Stone Dark theme — #2B2F34 left rail and cross-channel release matrix" width="100%" /> |
+| Calm light canvas with dark rail, briefing board, deliverables, and live task cards | `#2B2F34` structural left rail with cross-channel Release Matrix view |
+| **Forest** | **Glacier** |
+| <img src="assets/screenshots/demo-forest.png" alt="ANNA Forest theme — Sage rail and structured decision gates" width="100%" /> | <img src="assets/screenshots/demo-glacier.png" alt="ANNA Glacier theme — Cool dark palette and interactive Anatomy layers" width="100%" /> |
+| Sage-tinted left rail paired with structured Decision Gate cards | Cool dark palette showcasing interactive isometric layer inspection |
+
+---
+
 ## Features
 
 - **Multi-CLI Agent Drivers**: Unified adapter layer over ACP/JSONL streams for **Claude Code**, **Codex**, **OpenCode**, and **Antigravity**, with parallel Arena (Best-of-N) comparison, Fork, Retry, and stall detection.
 - **Sub-20 MB Native Desktop (`nsh`)**: Compiled directly on the Rust `nsh` engine (Direct2D / DirectWrite on Windows, AppKit on macOS) with QuickJS + TSX—no bundled Chromium, no WebView tax.
-- **Stone Light & Stone Dark Themes**: Calm neutral matte surfaces with subtle grain texture, collapsible settings cards, neutral tool status bars, and unified diff return stack.
+- **Multi-Theme Matte Aesthetic**: **Stone Light**, **Stone Dark**, **Forest**, and **Glacier** palettes with anti-Moiré matte grain texture, collapsible settings cards, neutral tool status bars, and unified diff return stack.
 - **Ephemeral `/side` Drawer**: Composer-anchored side thread for quick follow-up questions and context checks without polluting the main task conversation.
 - **Visual Pin Review**: Local preview proxy with Shadow DOM pin annotations (`visualReview.*`) to point directly at UI issues and submit structured review loops back to the active worker.
 - **E2EE Relay & Peer Federation**: Optional self-hosted Cloudflare Workers + SQLite Durable Objects relay (`packages/relay`) for remote pairing and peer ANNA workstation sync.
@@ -105,15 +94,18 @@ We separate **binary size** from **runtime committed private memory (`PrivateUsa
 ```text
 anna/
 ├── apps/
-│   └── desktop/        # Native desktop client (nsh Rust D2D/DWrite + QuickJS + TSX)
+│   └── desktop/            # Native desktop client (nsh Rust D2D/DWrite + QuickJS + TSX)
 ├── packages/
-│   ├── daemon/         # Core daemon annad (Bun + SQLite + WS JSON-RPC + MCP)
-│   ├── shared/         # Shared domain types, Zod schemas, RPC & event contracts
-│   └── relay/          # Optional Cloudflare Workers + Durable Objects E2EE relay
-├── scripts/            # Daemon bundler, portable build, nsh patches & guardrails
-├── assets/             # Logos, wordmarks & platform icons
-├── LICENSE             # MIT License
-└── THIRD_PARTY_NOTICES.md
+│   ├── daemon/             # Core daemon annad (Bun + SQLite + WS JSON-RPC + MCP)
+│   ├── shared/             # Shared domain types, Zod schemas, RPC & event contracts
+│   └── relay/              # Optional Cloudflare Workers + Durable Objects E2EE relay
+├── scripts/                # Daemon bundler, portable build, nsh patches & guardrails
+├── assets/
+│   ├── architecture-*.svg  # Dual-theme vector architecture diagrams (light & dark)
+│   ├── screenshots/        # 4-theme showcase captures (Stone Light/Dark, Forest, Glacier)
+│   └── anna-*.{svg,png,ico,icns}
+├── LICENSE                 # MIT License
+└── THIRD_PARTY_NOTICES.md  # Alphabetical A–Z notices (15 dependencies, assets & tools)
 ```
 
 ---
@@ -175,11 +167,25 @@ bunx wrangler secret put RELAY_SECRET
 
 ## Acknowledgments
 
-ANNA incorporates architectural patterns and engineering mechanisms inspired by these MIT-licensed open-source projects (see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for the complete alphabetical list of 18 notices):
+ANNA includes or integrates **15 open-source dependencies, bundled assets, and managed tools**. See [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for the complete alphabetical (A–Z) list and license details:
 
-- [`0xfe-project/eta`](https://github.com/0xfe-project/eta) — Wire protocol envelopes, ACP stdio runtime, cold JSONL storage, scoped MCP
-- [`huacnlee/noop`](https://github.com/huacnlee/noop) — Decision gate lifecycle, stall detector, worktree merge pipeline, JSONL parsers
-- [`stablyai/orca`](https://github.com/stablyai/orca) — Multi-CLI Arena (Best-of-N), Fork/Retry/Discard primitives, worktree hooks
+| Project | License | Role |
+| --- | --- | --- |
+| Agent Client Protocol SDK (`@agentclientprotocol/sdk`) | Apache-2.0 | Unified ACP CLI agent session protocol (`packages/daemon`) |
+| Bun | MIT | JavaScript / TypeScript runtime powering `annad` |
+| Capacitor | MIT | Mobile companion native bridge runtime (`@capacitor/core`, `@capacitor/android`) |
+| croner | MIT | Zero-dependency cron expression engine (`packages/daemon`) |
+| FastSH (`QwinkleTee/fastsh`) | MIT | High-speed Windows Worker MCP shell runtime |
+| Helix Mono | SIL OFL 1.1 | Bundled monospace typeface (`Medium` / `Bold`) |
+| `huacnlee/cargo` | MIT OR Apache-2.0 | Managed Rust Cargo fork for shared worktree build caches |
+| jsQR | Apache-2.0 | Local QR code decoder for mobile LAN/relay pairing |
+| Model Context Protocol SDK (`@modelcontextprotocol/sdk`) | MIT | MCP tool gateway and bidirectional transport (`packages/daemon`) |
+| nsh | Apache-2.0 | Rust native desktop rendering & UI framework (`apps/desktop`) |
+| parse-diff | MIT | Structured Unified Diff patch parser (`packages/daemon`) |
+| React | MIT | Mobile companion UI framework (`react`, `react-dom`) |
+| Solar Icons | CC BY 4.0 | Solar Linear 24×24 SVG icon set by 480 Design |
+| SQLite | Public Domain | Embedded transactional SQL engine via `bun:sqlite` WAL |
+| Zod | MIT | Runtime schema validation (`packages/shared`, `packages/daemon`) |
 
 ---
 

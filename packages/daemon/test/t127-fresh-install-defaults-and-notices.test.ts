@@ -99,7 +99,7 @@ describe("T127: C-219 fresh-install defaults, existing-user preservation, 0.1.00
     while ((m = itemRegex.exec(noticesBlockMatch![1]!)) !== null) {
       aboutItems.push({ name: m[1]!, license: m[2]! });
     }
-    expect(aboutItems.length).toBe(18);
+    expect(aboutItems.length).toBe(15);
 
     const noticesMd = readFileSync(join(REPO_ROOT, "THIRD_PARTY_NOTICES.md"), "utf8");
     expect(noticesMd).toContain("Listed alphabetically by project name (A–Z)");
@@ -113,22 +113,30 @@ describe("T127: C-219 fresh-install defaults, existing-user preservation, 0.1.00
 
     expect(mdItems).toEqual(aboutItems);
 
-    // Must contain huacnlee/cargo and all required notices in strict A-Z order
+    // Must contain all real dependencies/assets/tools and exclude inspiration-only projects
     const names = mdItems.map((i) => i.name);
     for (const req of [
-      "nsh",
+      "Agent Client Protocol SDK (@agentclientprotocol/sdk)",
       "Bun",
+      "Capacitor",
+      "croner",
+      "FastSH (QwinkleTee/fastsh)",
+      "Helix Mono",
+      "huacnlee/cargo",
+      "jsQR",
+      "Model Context Protocol SDK (@modelcontextprotocol/sdk)",
+      "nsh",
+      "parse-diff",
+      "React",
+      "Solar Icons",
       "SQLite",
       "Zod",
-      "Helix Mono",
-      "Solar Icons",
-      "eta (0xfe-project/eta)",
-      "huacnlee/noop",
-      "stablyai/orca",
-      "FastSH (QwinkleTee/fastsh)",
-      "huacnlee/cargo",
     ]) {
       expect(names).toContain(req);
+    }
+    for (const excluded of ["eta (0xfe-project/eta)", "huacnlee/noop", "stablyai/orca"]) {
+      expect(names).not.toContain(excluded);
+      expect(noticesMd).not.toContain(excluded);
     }
     for (let i = 1; i < names.length; i += 1) {
       expect(names[i - 1]!.toLowerCase() < names[i]!.toLowerCase()).toBe(true);
