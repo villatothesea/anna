@@ -772,11 +772,8 @@ export function getElevationTokens(
     };
   }
   return {
-    shadowCard: "0 1px 3px rgba(0, 0, 0, 0.22)",
-    shadowFloatingPane: [
-      "0 1px 2px rgba(0, 0, 0, 0.20)",
-      "0 4px 14px -2px rgba(0, 0, 0, 0.30)",
-    ].join(", "),
+    shadowCard: "none",
+    shadowFloatingPane: "none",
     shadowPopover: [
       "inset 0 1px 0 rgba(255, 255, 255, 0.05)",
       "0 0 0 1px rgba(0, 0, 0, 0.32)",
@@ -913,10 +910,10 @@ export function resolveTriRolePaletteTokens(
     diffDelWord: isDark ? "rgba(223, 109, 117, 0.26)" : "rgba(194, 74, 84, 0.22)",
     diffHunkBg: bgHeader,
     shadowCard: isDark
-      ? "0 2px 10px rgba(0, 0, 0, 0.26)"
+      ? "none"
       : "0 1px 2px rgba(15, 23, 42, 0.045), 0 4px 14px rgba(15, 23, 42, 0.055)",
     shadowFloatingPane: isDark
-      ? "0 2px 6px rgba(0, 0, 0, 0.24), 0 10px 28px rgba(0, 0, 0, 0.34)"
+      ? "none"
       : "0 2px 6px rgba(15, 23, 42, 0.06), 0 0 2px rgba(15, 23, 42, 0.04)",
   };
 

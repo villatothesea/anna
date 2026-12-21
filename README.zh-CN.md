@@ -42,21 +42,20 @@ ANNA 是一个本地优先的 AI 编程代理编排工作台，让你在一个�
 - **默认 Worktree 隔离**：每个 Worker 在独立 Git Worktree 内施工，配合 Win32 Job Object 进程树回收与端口偏移隔离，经受控合并流水线合入主干。
 - **前后端双层解耦 (`annad`)**：桌面端重启、主题切换或远程断连不会中断正在运行的任务、SQLite 状态或 MCP 工具。
 - **跨端单一真相源 (`@anna/shared`)**：DTO、Zod Schema、RPC 契约、状态分类、日历/配额/交付物算法统一收口，杜绝逻辑漂移。
-- **纯净首装默认值**：开箱零预置演示项目、零预置角色/分组、零个人配置（Stone Light 浅色主题、深色左栏、12px 圆角、英文界面，并按 A–Z 字母序展示 15 项真实开源致谢清单）。
 
 ---
 
 ## 多主题实机预览
 
-四套精细调校的哑光主题配色，覆盖简报看板、跨端发版矩阵、审批决策卡与交互式层级视图：
+基于原生 `nsh` 真组件渲染的 6 张 × 5 套哑光主题实机示例图，覆盖三栏主工作台、Worker 轮次卡清单、跨端发版矩阵、工作区外观设置、日历日程与真实审计统计：
 
-| **磐石浅色（Stone Light）** | **磐石深色（Stone Dark）** |
-| :---: | :---: |
-| <img src="assets/screenshots/demo-stone-light.png" alt="ANNA 磐石浅色主题 — 简报看板与活跃轮次卡" width="100%" /> | <img src="assets/screenshots/demo-stone-dark.png" alt="ANNA 磐石深色主题 — #2B2F34 左栏与跨端发版矩阵" width="100%" /> |
-| 浅色主工作区搭配深色左栏、简报看板、交付物与活跃轮次卡 | `#2B2F34` 深色结构左栏与跨端发版矩阵面板 |
-| **林境（Forest）** | **冰川（Glacier）** |
-| <img src="assets/screenshots/demo-forest.png" alt="ANNA 林境主题 — 苔绿左栏与审批决策卡" width="100%" /> | <img src="assets/screenshots/demo-glacier.png" alt="ANNA 冰川主题 — 冷调深色与等轴层级解剖视图" width="100%" /> |
-| 温润林境色调左栏与结构化审批决策卡片 | 冷调冰川深色配色与交互式等轴层级解剖视图 |
+| **磐石浅色 · 三栏主界面** | **磐石深色 · Worker 与清单** | **林境 · 跨端发版矩阵** |
+| :---: | :---: | :---: |
+| <img src="assets/screenshots/demo-01-main-stone-light.png" alt="ANNA 磐石浅色主题 — 三栏主工作台全景" width="100%" /> | <img src="assets/screenshots/demo-02-agent-stone-dark.png" alt="ANNA 磐石深色主题 — Worker 会话与展开轮次卡清单" width="100%" /> | <img src="assets/screenshots/demo-03-release-forest.png" alt="ANNA 林境主题 — 跨端发版矩阵与通道水位" width="100%" /> |
+| ANNA 主控三栏全景，含交付物、活跃轮次与待发版队列 | `#2B2F34 + #1A1D1F` 深色质感，切入 Worker 并展开任务卡 Checklist | 苔绿左栏搭配通道水位与跨端发版矩阵视图 |
+| **深海 · 工作区设置** | **赤峡 · 日历与日程** | **冰川 · 审计和统计** |
+| <img src="assets/screenshots/demo-04-settings-ocean.png" alt="ANNA 深海主题 — 工作区设置与折叠卡片" width="100%" /> | <img src="assets/screenshots/demo-05-calendar-canyon.png" alt="ANNA 赤峡主题 — 日历月视图与日程" width="100%" /> | <img src="assets/screenshots/demo-06-audit-glacier.png" alt="ANNA 冰川主题 — 真实 Token 审计与统计面板" width="100%" /> |
+| 实时主题色板预览、强调色条与可折叠布局参数卡 | 暖调赤峡左栏搭配月视图日程、农历与 AI 定时待办 | 冷调深色配色，展示真实 Token 统计、筛选与吞吐分布 |
 
 ---
 
@@ -64,7 +63,7 @@ ANNA 是一个本地优先的 AI 编程代理编排工作台，让你在一个�
 
 - **多 CLI 统一驱动**：基于 ACP/JSONL 流协议适配 **Claude Code**、**Codex**、**OpenCode** 与 **Antigravity**，支持并行 Arena（Best-of-N）对比选胜、Fork、Retry 与停滞检测。
 - **< 20 MB 原生桌面端 (`nsh`)**：由 Rust `nsh` 图形引擎直接绘制（Windows Direct2D / DirectWrite、macOS AppKit），配合 QuickJS + TSX，零 Electron、零 WebView。
-- **四套克制哑光主题**：内置 **磐石浅色（Stone Light）**、**磐石深色（Stone Dark）**、**林境（Forest）** 与 **冰川（Glacier）** 配色，抗摩尔纹微纹理、统一可折叠设置卡片、中性工具状态条与 Diff 返回栈。
+- **多套克制哑光主题**：内置 **磐石浅色（Stone Light）**、**磐石深色（Stone Dark）**、**林境（Forest）**、**深海（Ocean）**、**赤峡（Canyon）** 与 **冰川（Glacier）**（共 8 套内置哑光主题），抗摩尔纹微纹理、统一可折叠设置卡片、中性工具状态条与 Diff 返回栈。
 - **`/side` 临时旁白抽屉**：锚定在输入框上方的轻量临时对话，用于随手追问或核对上下文，不污染主任务对话流。
 - **可视化钉点批注 (`visualReview.*`)**：内置本地预览代理与 Shadow DOM 钉点批注覆盖层，直接在页面上标记问题并结构化回传当前 Worker。
 - **E2EE 中继与远程节点**：可选自托管 Cloudflare Workers + SQLite Durable Objects 中继（`packages/relay`），支持多台 ANNA 主机间对等互传、偏好持久化与简报聚合。
@@ -102,7 +101,7 @@ anna/
 ├── scripts/                # Daemon 打包、便携版构建、nsh 补丁与量化守卫脚本
 ├── assets/
 │   ├── architecture-*.svg  # 深浅双版矢量架构图（自动适配 GitHub 主题）
-│   ├── screenshots/        # 4 套多配色实机截图（磐石浅/深、林境、冰川）
+│   ├── screenshots/        # 6 张 × 5 套主题真组件示例截图（磐石浅/深、林境、深海、赤峡、冰川）
 │   └── anna-*.{svg,png,ico,icns}
 ├── LICENSE                 # MIT 开源协议
 └── THIRD_PARTY_NOTICES.md  # 按 A–Z 排列的 15 项真实开源依赖/资产/工具声明

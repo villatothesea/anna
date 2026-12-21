@@ -246,6 +246,7 @@ export default function SidechatWiringFixture() {
   };
 
   const store = createAnnaStore({ demoMode: false, client: fakeClient });
+  store.setLocale("zh");
   void store.connectDaemon();
 
   const emitLiveAssistantMessage = (id: string, content: string) => {
@@ -301,6 +302,9 @@ export default function SidechatWiringFixture() {
         </View>
         <View role="button" testID="fix-open-readonly" onPress={() => store.openPluginView(READONLY_PLUGIN_ID)}>
           <Text style={{ fontSize: 10, color: "#ECEFF4" }}>ReadOnly</Text>
+        </View>
+        <View role="button" testID="fix-right-overview" onPress={() => store.rightView.set({ kind: "overview" })}>
+          <Text style={{ fontSize: 10, color: "#ECEFF4" }}>Overview</Text>
         </View>
         <View role="button" testID="fix-close-right" onPress={() => store.rightPaneOpen.set(false)}>
           <Text style={{ fontSize: 10, color: "#ECEFF4" }}>CloseRight</Text>

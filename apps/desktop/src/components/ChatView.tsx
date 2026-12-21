@@ -7052,7 +7052,7 @@ export function ChatView(props: ChatViewProps) {
             )}
           </If>
 
-          {/* Active RightPane SideChat Plugin Context Capsule (click to toggle attach/detach) */}
+          {/* Active RightPane SideChat Plugin Context Capsule (click body to toggle attach/detach, × to dismiss) */}
           <If when={props.sidechat?.activeAnchor() ?? null}>
             {(anchorAcc) => {
               const isAttached = () => props.sidechat?.attached() ?? false;
@@ -7069,6 +7069,8 @@ export function ChatView(props: ChatViewProps) {
                   isAttached() ? "sidechat.capsuleToggleOnA11y" : "sidechat.capsuleToggleOffA11y",
                   { name: anchorAcc().name },
                 );
+              const clearA11yLabel = () =>
+                t(store.locale(), "sidechat.capsuleClearA11y", { name: anchorAcc().name });
               const subtitle = () => {
                 const title = anchorAcc().title.trim();
                 return title && title !== anchorAcc().name ? title : "";
@@ -7085,22 +7087,12 @@ export function ChatView(props: ChatViewProps) {
                   }}
                 >
                   <View
-                    role="button"
-                    testID="composer-sidechat-capsule"
-                    accessibilityLabel={a11yLabel()}
-                    onPress={() => props.sidechat?.toggleAttached()}
-                    hoverStyle={{
-                      backgroundColor: props.palette().bgHover,
-                      borderColor: props.palette().lineStrong,
-                    }}
                     style={{
-                      ...HOVER_TRANSITION,
                       flexDirection: "row",
                       alignItems: "center",
-                      gap: 6,
+                      flexShrink: 1,
+                      minWidth: 0,
                       maxWidth: "100%",
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
                       backgroundColor: isAttached()
                         ? props.palette().accentTint
                         : props.palette().bgSurface,
@@ -7109,76 +7101,122 @@ export function ChatView(props: ChatViewProps) {
                         ? props.palette().accentBar
                         : props.palette().lineDefault,
                       borderRadius: props.palette().radius.sm,
-                      cursor: "pointer",
                     }}
                   >
                     <View
-                      style={{
-                        width: 5,
-                        height: 5,
-                        borderRadius: props.palette().radius.pill,
-                        backgroundColor: isAttached()
-                          ? props.palette().accentBar
-                          : props.palette().textFaint,
-                        flexShrink: 0,
+                      role="button"
+                      testID="composer-sidechat-capsule"
+                      accessibilityLabel={a11yLabel()}
+                      onPress={() => props.sidechat?.toggleAttached()}
+                      hoverStyle={{
+                        backgroundColor: props.palette().bgHover,
                       }}
-                    />
-                    <If
-                      when={anchorAcc().icon}
-                      else={
-                        <SolarIcon
-                          name="widget"
-                          size={12}
-                          color={
-                            isAttached()
-                              ? props.palette().accentText
-                              : props.palette().textFaint
-                          }
-                        />
-                      }
-                    >
-                      {(iconAcc) => (
-                        <PluginIcon
-                          icon={iconAcc()}
-                          size={12}
-                          color={
-                            isAttached()
-                              ? props.palette().accentText
-                              : props.palette().textFaint
-                          }
-                          themeMode={props.themeMode()}
-                          directory={anchorAcc().directory}
-                        />
-                      )}
-                    </If>
-                    <Text
-                      testID="composer-sidechat-capsule-label"
                       style={{
-                        fontFamily: FONT_SANS,
-                        fontSize: fs(11),
-                        fontWeight: isAttached() ? "600" : "400",
-                        color: isAttached()
-                          ? props.palette().textPrimary
-                          : props.palette().textMuted,
-                        numberOfLines: 1,
+                        ...HOVER_TRANSITION,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 6,
                         flexShrink: 1,
+                        minWidth: 0,
+                        paddingLeft: 8,
+                        paddingRight: 6,
+                        paddingVertical: 4,
+                        borderRadius: props.palette().radius.sm,
+                        cursor: "pointer",
                       }}
                     >
-                      {subtitle() ? `${labelText()} · ${subtitle()}` : labelText()}
-                    </Text>
-                    <Text
-                      testID="composer-sidechat-capsule-state"
+                      <View
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: props.palette().radius.pill,
+                          backgroundColor: isAttached()
+                            ? props.palette().accentBar
+                            : props.palette().textFaint,
+                          flexShrink: 0,
+                        }}
+                      />
+                      <If
+                        when={anchorAcc().icon}
+                        else={
+                          <SolarIcon
+                            name="widget"
+                            size={12}
+                            color={
+                              isAttached()
+                                ? props.palette().accentText
+                                : props.palette().textFaint
+                            }
+                          />
+                        }
+                      >
+                        {(iconAcc) => (
+                          <PluginIcon
+                            icon={iconAcc()}
+                            size={12}
+                            color={
+                              isAttached()
+                                ? props.palette().accentText
+                                : props.palette().textFaint
+                            }
+                            themeMode={props.themeMode()}
+                            directory={anchorAcc().directory}
+                          />
+                        )}
+                      </If>
+                      <Text
+                        testID="composer-sidechat-capsule-label"
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(11),
+                          fontWeight: isAttached() ? "600" : "400",
+                          color: isAttached()
+                            ? props.palette().textPrimary
+                            : props.palette().textMuted,
+                          numberOfLines: 1,
+                          flexShrink: 1,
+                        }}
+                      >
+                        {subtitle() ? `${labelText()} · ${subtitle()}` : labelText()}
+                      </Text>
+                      <Text
+                        testID="composer-sidechat-capsule-state"
+                        style={{
+                          fontFamily: FONT_MONO,
+                          fontSize: fs(11),
+                          color: isAttached()
+                            ? props.palette().accentText
+                            : props.palette().textFaint,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {statusText()}
+                      </Text>
+                    </View>
+                    <View
+                      role="button"
+                      testID="composer-sidechat-capsule-clear"
+                      accessibilityLabel={clearA11yLabel()}
+                      onPress={(e) => {
+                        (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+                        props.sidechat?.dismiss();
+                      }}
+                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
                       style={{
-                        fontFamily: FONT_MONO,
-                        fontSize: fs(11),
-                        color: isAttached()
-                          ? props.palette().accentText
-                          : props.palette().textFaint,
+                        ...HOVER_TRANSITION,
+                        paddingHorizontal: 5,
+                        paddingVertical: 4,
+                        borderRadius: props.palette().radius.sm,
+                        cursor: "pointer",
                         flexShrink: 0,
                       }}
                     >
-                      {statusText()}
-                    </Text>
+                      <SolarIcon
+                        name="close"
+                        size={10}
+                        color={isAttached() ? props.palette().accentText : props.palette().textSecondary}
+                      />
+                    </View>
                   </View>
                 </View>
               );

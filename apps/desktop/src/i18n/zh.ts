@@ -69,6 +69,7 @@ export const zh = {
   "sidechat.capsuleDetached": "暂不附带",
   "sidechat.capsuleToggleOnA11y": "已附带 {name} 插件上下文，点击暂不附带",
   "sidechat.capsuleToggleOffA11y": "暂不附带 {name} 插件上下文，点击重新附带",
+  "sidechat.capsuleClearA11y": "关闭 {name} 插件上下文胶囊，不再附带上下文",
   "sidechat.writebackRunning": "正在回写插件 · {plugins}…",
   "sidechat.writebackApplied": "已回写插件 · {plugins}（{count} 项）",
   "sidechat.writebackPartial": "已部分回写插件 · {plugins}（成功 {ok}/{total} 项）",

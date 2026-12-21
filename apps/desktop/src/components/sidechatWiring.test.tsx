@@ -120,20 +120,48 @@ test("SideChat E2E UI: Composer capsule visibility, toggle persistence, sendChat
   expect(fourthCtx?.pluginId).toBe("anna.sketchfield");
   expect(String(fourthCtx?.summary)).toContain("architecture diagram");
 
-  // 7. Closing RightPane hides capsule completely
-  await app.press("id:fix-close-right");
+  // 7. Clicking × (composer-sidechat-capsule-clear) dismisses capsule immediately & detaches context
+  expect(app.layout("id:composer-sidechat-capsule-clear")).not.toBeNull();
+  await app.press("id:composer-sidechat-capsule-clear");
+  await waitFor(() => app.layout("id:composer-sidechat-capsule") === null);
+  expect(app.layout("id:composer-sidechat-capsule")).toBeNull();
+  expect(app.layout("id:composer-sidechat-capsule-clear")).toBeNull();
+
+  await app.type("id:chat-composer-input", "关闭胶囊后发消息不注入上下文");
+  await app.press("id:chat-send-btn");
+  await waitFor(() => getChatSends(app).length === 5);
+  expect(getChatSends(app)[4]!.sidechatContext).toBeUndefined();
+
+  // 8. Switching to another plugin (MathField) clears dismissed and restores capsule in Attached state
+  await app.press("id:fix-open-math");
+  await waitFor(() => app.layout("id:composer-sidechat-capsule") !== null);
+  expect(app.texts().join("\n")).toContain("插件上下文 · MathField");
+  expect(app.texts().join("\n")).toContain("已附带");
+
+  // 9. Switching RightPane away from plugin view (to Overview while pane stays open) hides capsule automatically
+  await app.press("id:fix-right-overview");
   await waitFor(() => app.layout("id:composer-sidechat-capsule") === null);
   expect(app.layout("id:composer-sidechat-capsule")).toBeNull();
 
-  // 8. Context capture failure degrades gracefully without blocking message send
+  // Re-opening MathField after leaving plugin view restores capsule normally; dismissing then closing & reopening also restores
   await app.press("id:fix-open-math");
   await waitFor(() => app.layout("id:composer-sidechat-capsule") !== null);
+  await app.press("id:composer-sidechat-capsule-clear");
+  await waitFor(() => app.layout("id:composer-sidechat-capsule") === null);
+
+  // 10. Closing RightPane & re-opening MathField clears dismissed and restores capsule
+  await app.press("id:fix-close-right");
+  await app.press("id:fix-open-math");
+  await waitFor(() => app.layout("id:composer-sidechat-capsule") !== null);
+  expect(app.texts().join("\n")).toContain("已附带");
+
+  // 11. Context capture failure degrades gracefully without blocking message send
   await app.press("id:fix-fail-next-ctx");
   await app.type("id:chat-composer-input", "上下文报错也要照常发送");
   await app.press("id:chat-send-btn");
-  await waitFor(() => getChatSends(app).length === 5);
-  expect(getChatSends(app)[4]!.text).toBe("上下文报错也要照常发送");
-  expect(getChatSends(app)[4]!.sidechatContext).toBeUndefined();
+  await waitFor(() => getChatSends(app).length === 6);
+  expect(getChatSends(app)[5]!.text).toBe("上下文报错也要照常发送");
+  expect(getChatSends(app)[5]!.sidechatContext).toBeUndefined();
 });
 
 test("SideChat E2E UI: live assistant writeback idempotency, bubble fence stripping, graceful errors & bilingual i18n", async () => {
@@ -347,12 +375,106 @@ test("SideChat runtime & controller unit checks: bare pluginId resolution, chat.
   // Bilingual i18n spot checks
   expect(t("zh", "sidechat.capsuleLabel", { name: "MathField" })).toBe("插件上下文 · MathField");
   expect(t("en", "sidechat.capsuleLabel", { name: "MathField" })).toBe("SideChat · MathField");
+  expect(t("zh", "sidechat.capsuleClearA11y", { name: "MathField" })).toContain("MathField");
+  expect(t("en", "sidechat.capsuleClearA11y", { name: "MathField" })).toContain("MathField");
   expect(t("zh", "sidechat.writebackApplied", { plugins: "MathField", count: 2 })).toBe(
     "已回写插件 · MathField（2 项）",
   );
   expect(t("en", "sidechat.writebackApplied", { plugins: "MathField", count: 2 })).toBe(
     "Applied to MathField (2)",
   );
+
+  // Unit checks for rightPaneMode gating, dismiss(), and auto-reset on leave/reopen or plugin switch
+  const secondPlugin = definePlugin({
+    manifest: {
+      hostApp: "anna",
+      id: "acme.notes",
+      name: "NotesBoard",
+      version: "1.0.0",
+      protocol: 1,
+      icon: { kind: "builtin", name: "widget" },
+      description: "Notes board",
+      capabilities: ["sidechat"],
+      entry: { kind: "builtin" },
+    },
+    mount() {
+      return {
+        Panel: () => null as never,
+        getSidechatContext: () => ({
+          title: "NotesBoard",
+          summary: "Draft notes",
+          selection: [],
+        }),
+      };
+    },
+  });
+  registry.registerBuiltin(secondPlugin);
+
+  const activePluginId = signal<string | null>("acme.calc");
+  const rightPaneMode = signal<string>("plugin");
+  const mockStoreWithMode = {
+    activePluginId,
+    activeProjectId: signal<string>("ws-1"),
+    talkLevel: signal<"global" | "agent">("global"),
+    activeAgent: () => ({ id: "anna" }) as ReturnType<typeof store.activeAgent>,
+    rightPaneMode,
+    subscribeLiveAssistantMessages: () => () => {},
+  };
+  const modeCtrl = createSidechatController({ store: mockStoreWithMode, runtime, locale: loc });
+
+  expect(modeCtrl.activeAnchor()?.pluginId).toBe("acme.calc");
+  expect(modeCtrl.attached()).toBe(true);
+  expect(modeCtrl.dismissed()).toBe(false);
+
+  // Leaving plugin mode immediately clears activeAnchor even if activePluginId still lingers
+  rightPaneMode.set("overview");
+  expect(modeCtrl.activeAnchor()).toBeNull();
+  expect(modeCtrl.attached()).toBe(false);
+
+  // Returning to plugin mode restores anchor
+  rightPaneMode.set("plugin");
+  expect(modeCtrl.activeAnchor()?.pluginId).toBe("acme.calc");
+  expect(modeCtrl.attached()).toBe(true);
+
+  // Dismissing hides activeAnchor, sets attached=false, and skips context capture
+  modeCtrl.dismiss();
+  expect(modeCtrl.dismissed()).toBe(true);
+  expect(modeCtrl.activeAnchor()).toBeNull();
+  expect(modeCtrl.attached()).toBe(false);
+  expect(await modeCtrl.captureActiveContext()).toBeUndefined();
+
+  // Leaving plugin mode and reopening the same plugin clears dismissed and restores Attached
+  rightPaneMode.set("overview");
+  expect(modeCtrl.activeAnchor()).toBeNull();
+  rightPaneMode.set("plugin");
+  expect(modeCtrl.dismissed()).toBe(false);
+  expect(modeCtrl.activeAnchor()?.pluginId).toBe("acme.calc");
+  expect(modeCtrl.attached()).toBe(true);
+
+  // Dismissing then switching directly to another plugin clears dismissed and restores Attached
+  modeCtrl.dismiss();
+  expect(modeCtrl.dismissed()).toBe(true);
+  await runtime.open("acme.notes", "ws-1");
+  activePluginId.set("acme.notes");
+  expect(modeCtrl.dismissed()).toBe(false);
+  expect(modeCtrl.activeAnchor()?.pluginId).toBe("acme.notes");
+  expect(modeCtrl.attached()).toBe(true);
+  modeCtrl.dispose();
+
+  // Minimal mock without rightPaneMode continues to work via activePluginId alone
+  const minimalCtrl = createSidechatController({
+    store: {
+      activePluginId,
+      activeProjectId: signal<string>("ws-1"),
+      talkLevel: signal<"global" | "agent">("global"),
+      activeAgent: () => ({ id: "anna" }) as ReturnType<typeof store.activeAgent>,
+      subscribeLiveAssistantMessages: () => () => {},
+    },
+    runtime,
+    locale: loc,
+  });
+  expect(minimalCtrl.activeAnchor()?.pluginId).toBe("acme.notes");
+  minimalCtrl.dispose();
 
   await runtime.closeAll();
 });

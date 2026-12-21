@@ -198,6 +198,8 @@ const STONE_DARK_PLAN_B_SURFACE: SurfaceTokens & Required<SurfaceElevationOverri
     lineDefault: "#2A2F33",
     lineStrong: "#383E45",
     lineFloat: "#32373D",
+    shadowCard: "none",
+    shadowFloatingPane: "none",
     textPrimary: "#E9ECEF",
     textBody: "#DCE1E6",
     textSecondary: "#C2C9D0",
@@ -428,14 +430,21 @@ export function shouldSuppressScrollCardShadow(): boolean {
   return isAppMotionReduced();
 }
 
+function resolveBoxShadow(shadow: string | undefined): string | undefined {
+  if (!shadow) return undefined;
+  const trimmed = shadow.trim();
+  return !trimmed || trimmed.toLowerCase() === "none" ? undefined : trimmed;
+}
+
 export function elevatedCardStyle(palette: NordPalette) {
   const suppressShadow = shouldSuppressScrollCardShadow();
+  const boxShadow = suppressShadow ? undefined : resolveBoxShadow(palette.shadowCard);
   return {
     backgroundColor: palette.bgElevated,
     borderWidth: 1,
     borderColor: suppressShadow ? palette.lineDefault : palette.lineSubtle,
     borderRadius: palette.radius.lg,
-    boxShadow: suppressShadow ? undefined : palette.shadowCard,
+    boxShadow,
     overflow: "hidden" as const,
   };
 }
@@ -443,15 +452,16 @@ export function elevatedCardStyle(palette: NordPalette) {
 /**
  * Light-floating rounded container surface for the RightPane briefing/inspector block.
  * Uses uniform 4-corner `radius.lg` to keep 9-Slice outer shadow cache warm during resize/slide.
+ * In dark mode, relies on a crisp 1px `lineFloat` hairline + tiered surface fills without dark halo shadows.
  */
 export function floatingPaneStyle(palette: NordPalette) {
   const isLight = palette.mode === "light";
   return {
     backgroundColor: palette.bgFloatingPane,
     borderWidth: isLight ? 0 : 1,
-    borderColor: isLight ? "transparent" : palette.lineSubtle,
+    borderColor: isLight ? "transparent" : palette.lineFloat,
     borderRadius: palette.radius.lg,
-    boxShadow: palette.shadowFloatingPane,
+    boxShadow: resolveBoxShadow(palette.shadowFloatingPane),
     overflow: "hidden" as const,
   };
 }
@@ -466,7 +476,7 @@ export function floatingSurfaceStyle(palette: NordPalette, tier: FloatingTier = 
     backgroundColor: palette.bgModal,
     borderWidth: 1,
     borderColor: palette.lineFloat,
-    boxShadow: tier === "modal" ? palette.shadowModal : palette.shadowPopover,
+    boxShadow: resolveBoxShadow(tier === "modal" ? palette.shadowModal : palette.shadowPopover),
   };
 }
 

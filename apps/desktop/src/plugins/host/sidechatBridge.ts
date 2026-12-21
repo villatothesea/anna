@@ -10,7 +10,7 @@
  *    deduplicates by `messageId`, executes `anna-sidechat-action` directives idempotently against
  *    `PluginRuntime`, and exposes lightweight per-message status records for bubble feedback.
  */
-import { cleanup, computed, effect, signal, untracked, type Accessor } from "nsh";
+import { cleanup, computed, effect, linkedSignal, signal, untracked, type Accessor } from "nsh";
 import {
   extractSidechatActions,
   type AnnaPluginIcon,
@@ -65,7 +65,11 @@ export interface SidechatControllerOptions {
     | "talkLevel"
     | "activeAgent"
     | "subscribeLiveAssistantMessages"
-  >;
+  > &
+    Partial<Pick<AnnaStore, "rightPaneOpen" | "rightView">> & {
+      /** Optional pane mode accessor for lightweight/mocked stores (`"plugin"` required when present). */
+      rightPaneMode?: Accessor<string>;
+    };
   runtime: PluginRuntime;
   locale: Accessor<Locale>;
   /** Max wait (ms) for `runtime.getSidechatContext()` before degrading gracefully (default 2500ms). */
@@ -73,14 +77,18 @@ export interface SidechatControllerOptions {
 }
 
 export interface SidechatController {
-  /** Currently visible RightPane plugin anchor (null when pane closed, non-plugin view, or non-sidechat plugin). */
+  /** Currently visible RightPane plugin anchor (null when pane closed, non-plugin view, dismissed, or non-sidechat plugin). */
   readonly activeAnchor: Accessor<ActiveSidechatAnchor | null>;
   /** Whether the active SideChat anchor is currently toggled on to be attached to the next message. */
   readonly attached: Accessor<boolean>;
+  /** Whether the current RightPane plugin capsule has been explicitly dismissed in the active conversation. */
+  readonly dismissed: Accessor<boolean>;
   /** Reactive map of writeback execution results keyed by settled assistant `messageId`. */
   readonly writebackByMessageId: Accessor<Record<string, SidechatWritebackRecord>>;
   toggleAttached(): void;
   setAttached(next: boolean): void;
+  /** Dismisses the current plugin context capsule in the active conversation and disables context attachment. */
+  dismiss(): void;
   /**
    * Captures the latest `PluginSidechatContext` for the active anchor (or an explicit anchor).
    * Never throws: returns `undefined` on error/timeout so message sending is never blocked.
@@ -152,11 +160,12 @@ export function createSidechatController(opts: SidechatControllerOptions): Sidec
       ? `agent:${store.activeProjectId() || "default"}:${store.activeAgent().id}`
       : "anna";
 
-  /** Per-conversation toggle intent: remembers opt-out for the same plugin, resets to `true` on plugin switch. */
-  const intentByConv = signal<Record<string, { pluginId: string; enabled: boolean }>>({});
+  /** Visible RightPane SideChat anchor before per-conversation `dismissed` filtering. */
+  const rawActiveAnchor = computed<ActiveSidechatAnchor | null>(() => {
+    if (store.rightPaneOpen && !store.rightPaneOpen()) return null;
+    if (store.rightView && store.rightView().kind !== "plugin") return null;
+    if (store.rightPaneMode && store.rightPaneMode() !== "plugin") return null;
 
-  /** Active RightPane SideChat anchor (null whenever closed, showing non-plugin view, or plugin lacks sidechat). */
-  const activeAnchor = computed<ActiveSidechatAnchor | null>(() => {
     const pluginId = store.activePluginId();
     if (!pluginId) return null;
 
@@ -188,28 +197,54 @@ export function createSidechatController(opts: SidechatControllerOptions): Sidec
     };
   });
 
-  // When switching to a different SideChat-capable plugin in the current conversation, default back to attached (`true`).
+  /** Stable identity of the currently visible plugin instance (unaffected by title/revision updates). */
+  const rawInstanceKey = computed<string | null>(() => rawActiveAnchor()?.instanceKey ?? null);
+
+  /**
+   * Per-conversation toggle intent (`convKey -> enabled`) for the current visible plugin instance.
+   * Automatically resets when switching plugins, leaving plugin view, or closing the right pane.
+   */
+  const intentByConv = linkedSignal<Record<string, boolean>>(() => {
+    void rawInstanceKey();
+    return {};
+  });
+
+  /**
+   * Per-conversation dismissed flags (`convKey -> true`) for the current visible plugin instance.
+   * Automatically clears when switching to another plugin, leaving plugin view, or closing/reopening.
+   */
+  const dismissedByConv = linkedSignal<Record<string, boolean>>(() => {
+    void rawInstanceKey();
+    return {};
+  });
+
+  // Ensure `linkedSignal` observes transitions through `null` (e.g. close/reopen or leave/return)
+  // even when no UI subscriber reads `activeAnchor` during the intermediate state.
   effect(() => {
-    const anchor = activeAnchor();
-    if (!anchor) return;
-    const conv = conversationKey();
-    untracked(() => {
-      const prev = intentByConv()[conv];
-      if (prev && prev.pluginId !== anchor.pluginId) {
-        intentByConv.update((map) => ({
-          ...map,
-          [conv]: { pluginId: anchor.pluginId, enabled: true },
-        }));
-      }
-    });
+    void rawInstanceKey();
+    void dismissedByConv();
+    void intentByConv();
+  });
+
+  const dismissed = computed<boolean>(() => {
+    const raw = rawActiveAnchor();
+    const isDismissed = Boolean(dismissedByConv()[conversationKey()]);
+    return Boolean(raw && isDismissed);
+  });
+
+  /** Active RightPane SideChat anchor (null whenever closed, non-plugin view, dismissed, or non-sidechat). */
+  const activeAnchor = computed<ActiveSidechatAnchor | null>(() => {
+    const raw = rawActiveAnchor();
+    const isDismissed = Boolean(dismissedByConv()[conversationKey()]);
+    if (!raw || isDismissed) return null;
+    return raw;
   });
 
   const attached = computed<boolean>(() => {
     const anchor = activeAnchor();
+    const enabled = intentByConv()[conversationKey()];
     if (!anchor) return false;
-    const intent = intentByConv()[conversationKey()];
-    if (!intent || intent.pluginId !== anchor.pluginId) return true;
-    return intent.enabled;
+    return enabled === undefined ? true : enabled;
   });
 
   const setAttached = (next: boolean) => {
@@ -218,12 +253,26 @@ export function createSidechatController(opts: SidechatControllerOptions): Sidec
     const conv = untracked(conversationKey);
     intentByConv.update((map) => ({
       ...map,
-      [conv]: { pluginId: anchor.pluginId, enabled: next },
+      [conv]: next,
     }));
   };
 
   const toggleAttached = () => {
     setAttached(!untracked(attached));
+  };
+
+  const dismiss = () => {
+    const raw = untracked(rawActiveAnchor);
+    if (!raw) return;
+    const conv = untracked(conversationKey);
+    dismissedByConv.update((map) => ({
+      ...map,
+      [conv]: true,
+    }));
+    intentByConv.update((map) => ({
+      ...map,
+      [conv]: false,
+    }));
   };
 
   const captureActiveContext = async (
@@ -390,9 +439,11 @@ export function createSidechatController(opts: SidechatControllerOptions): Sidec
   return {
     activeAnchor,
     attached,
+    dismissed,
     writebackByMessageId,
     toggleAttached,
     setAttached,
+    dismiss,
     captureActiveContext,
     getWritebackRecord: (messageId: string) => writebackByMessageId()[messageId] ?? null,
     formatWritebackStatus,

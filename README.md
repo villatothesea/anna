@@ -42,21 +42,20 @@ Unlike browser-based shells or nested multi-layer agent hierarchies, ANNA keeps 
 - **Worktree isolation by default**: Every worker edits inside its own Git worktree with Win32 Job Object process-tree tracking and port offset isolation, then lands via a controlled merge pipeline.
 - **Decoupled daemon (`annad`)**: Desktop restarts, theme switches, or remote disconnects do not interrupt running agents, SQLite state, or MCP tools.
 - **Single source of truth (`@anna/shared`)**: DTOs, Zod schemas, RPC contracts, state classifiers, and calendar/quota/deliverable logic live in one shared package across desktop and daemon.
-- **Clean fresh-install defaults**: Starts with zero preloaded demo projects, roles, or personal settings (Stone Light theme, dark left rail, 12px radius, English locale, alphabetical A–Z open-source notices).
 
 ---
 
 ## Theme Showcase
 
-Four calibrated matte palettes rendered natively across ANNA's briefing board, release matrix, decision gates, and interactive views:
+Six captures across five calibrated matte palettes rendered with genuine native `nsh` components — covering the main workbench, worker task checklists, cross-channel release matrix, workspace theming, calendar & agenda, and live token audit:
 
-| **Stone Light** | **Stone Dark** |
-| :---: | :---: |
-| <img src="assets/screenshots/demo-stone-light.png" alt="ANNA Stone Light theme — Briefing board and active task cards" width="100%" /> | <img src="assets/screenshots/demo-stone-dark.png" alt="ANNA Stone Dark theme — #2B2F34 left rail and cross-channel release matrix" width="100%" /> |
-| Calm light canvas with dark rail, briefing board, deliverables, and live task cards | `#2B2F34` structural left rail with cross-channel Release Matrix view |
-| **Forest** | **Glacier** |
-| <img src="assets/screenshots/demo-forest.png" alt="ANNA Forest theme — Sage rail and structured decision gates" width="100%" /> | <img src="assets/screenshots/demo-glacier.png" alt="ANNA Glacier theme — Cool dark palette and interactive Anatomy layers" width="100%" /> |
-| Sage-tinted left rail paired with structured Decision Gate cards | Cool dark palette showcasing interactive isometric layer inspection |
+| **Stone Light · Workbench** | **Stone Dark · Worker & Checklist** | **Forest · Release Matrix** |
+| :---: | :---: | :---: |
+| <img src="assets/screenshots/demo-01-main-stone-light.png" alt="ANNA Stone Light theme — 3-pane global orchestrator workbench" width="100%" /> | <img src="assets/screenshots/demo-02-agent-stone-dark.png" alt="ANNA Stone Dark theme — Worker session with expanded task checklist" width="100%" /> | <img src="assets/screenshots/demo-03-release-forest.png" alt="ANNA Forest theme — Cross-channel release matrix and watermarks" width="100%" /> |
+| 3-pane global hub with deliverables, active rounds & pending releases | `#2B2F34 + #1A1D1F` dark surface inside a worker session with expanded checklist | Sage rail with channel watermarks and cross-channel release matrix |
+| **Ocean · Workspace Settings** | **Canyon · Calendar & Agenda** | **Glacier · Audit & Stats** |
+| <img src="assets/screenshots/demo-04-settings-ocean.png" alt="ANNA Ocean theme — Workspace settings with live theme & layout cards" width="100%" /> | <img src="assets/screenshots/demo-05-calendar-canyon.png" alt="ANNA Canyon theme — Calendar month view and scheduled AI tasks" width="100%" /> | <img src="assets/screenshots/demo-06-audit-glacier.png" alt="ANNA Glacier theme — Token audit, cache hit rate & model stats" width="100%" /> |
+| Live theme token preview, accent swatches & collapsible layout cards | Terracotta rail with month grid, lunar dates & checkable AI Auto notes | Cool dark palette showing real token telemetry, filters & throughput |
 
 ---
 
@@ -64,7 +63,7 @@ Four calibrated matte palettes rendered natively across ANNA's briefing board, r
 
 - **Multi-CLI Agent Drivers**: Unified adapter layer over ACP/JSONL streams for **Claude Code**, **Codex**, **OpenCode**, and **Antigravity**, with parallel Arena (Best-of-N) comparison, Fork, Retry, and stall detection.
 - **Sub-20 MB Native Desktop (`nsh`)**: Compiled directly on the Rust `nsh` engine (Direct2D / DirectWrite on Windows, AppKit on macOS) with QuickJS + TSX—no bundled Chromium, no WebView tax.
-- **Multi-Theme Matte Aesthetic**: **Stone Light**, **Stone Dark**, **Forest**, and **Glacier** palettes with anti-Moiré matte grain texture, collapsible settings cards, neutral tool status bars, and unified diff return stack.
+- **Multi-Theme Matte Aesthetic**: **Stone Light**, **Stone Dark**, **Forest**, **Ocean**, **Canyon**, and **Glacier** (8 built-in matte palettes total) with anti-Moiré matte grain texture, collapsible settings cards, neutral tool status bars, and unified diff return stack.
 - **Ephemeral `/side` Drawer**: Composer-anchored side thread for quick follow-up questions and context checks without polluting the main task conversation.
 - **Visual Pin Review**: Local preview proxy with Shadow DOM pin annotations (`visualReview.*`) to point directly at UI issues and submit structured review loops back to the active worker.
 - **E2EE Relay & Peer Federation**: Optional self-hosted Cloudflare Workers + SQLite Durable Objects relay (`packages/relay`) for remote pairing and peer ANNA workstation sync.
@@ -102,7 +101,7 @@ anna/
 ├── scripts/                # Daemon bundler, portable build, nsh patches & guardrails
 ├── assets/
 │   ├── architecture-*.svg  # Dual-theme vector architecture diagrams (light & dark)
-│   ├── screenshots/        # 4-theme showcase captures (Stone Light/Dark, Forest, Glacier)
+│   ├── screenshots/        # 6 real-component captures across 5 themes (Stone, Forest, Ocean, Canyon, Glacier)
 │   └── anna-*.{svg,png,ico,icns}
 ├── LICENSE                 # MIT License
 └── THIRD_PARTY_NOTICES.md  # Alphabetical A–Z notices (15 dependencies, assets & tools)

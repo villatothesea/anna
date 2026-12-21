@@ -63,28 +63,38 @@ test("Elevation — floatingSurfaceStyle shares one spec and picks the tier", ()
   expect(floatingSurfaceStyle(p, "modal").boxShadow).toBe(p.shadowModal);
 });
 
-test("Elevation — elevatedCardStyle and floatingPaneStyle provide uniform 4-corner radius and subtle shadows", () => {
-  for (const mode of MODES) {
-    const rounded = getThemePalette(mode, "forest", "morning-gold", "rounded");
-    const sharp = getThemePalette(mode, "forest", "morning-gold", "sharp");
+test("Elevation — elevatedCardStyle and floatingPaneStyle drop dark halo shadows across all 8 dark themes and preserve light shadows", () => {
+  for (const surface of SURFACE_THEMES) {
+    for (const mode of MODES) {
+      const rounded = getThemePalette(mode, surface.id, ACCENT_THEMES[0].id, "rounded");
+      const sharp = getThemePalette(mode, surface.id, ACCENT_THEMES[0].id, "sharp");
 
-    const card = elevatedCardStyle(rounded);
-    const pane = floatingPaneStyle(rounded);
-    expect(card.borderRadius).toBe(rounded.radius.lg);
-    expect(pane.borderRadius).toBe(rounded.radius.lg);
-    expect(card.boxShadow).toBe(rounded.shadowCard);
-    expect(pane.boxShadow).toBe(rounded.shadowFloatingPane);
-    expect(pane.borderWidth).toBe(mode === "light" ? 0 : 1);
-    if (mode === "light") {
-      expect(layers(pane.boxShadow)).toHaveLength(2);
-      expect(pane.boxShadow).toContain("0 2px 6px ");
-      expect(pane.boxShadow).toContain("0 0 2px ");
+      const card = elevatedCardStyle(rounded);
+      const pane = floatingPaneStyle(rounded);
+      expect(card.borderRadius).toBe(rounded.radius.lg);
+      expect(pane.borderRadius).toBe(rounded.radius.lg);
+      expect(pane.borderWidth).toBe(mode === "light" ? 0 : 1);
+      expect(pane.borderColor).toBe(mode === "light" ? "transparent" : rounded.lineFloat);
+      if (mode === "light") {
+        expect(rounded.shadowCard).not.toBe("none");
+        expect(rounded.shadowFloatingPane).not.toBe("none");
+        expect(card.boxShadow).toBe(rounded.shadowCard);
+        expect(pane.boxShadow).toBe(rounded.shadowFloatingPane);
+        expect(layers(pane.boxShadow!)).toHaveLength(2);
+        expect(pane.boxShadow).toContain("0 2px 6px ");
+        expect(pane.boxShadow).toContain("0 0 2px ");
+      } else {
+        expect(rounded.shadowCard).toBe("none");
+        expect(rounded.shadowFloatingPane).toBe("none");
+        expect(card.boxShadow).toBeUndefined();
+        expect(pane.boxShadow).toBeUndefined();
+      }
+      expect(card.overflow).toBe("hidden");
+      expect(pane.overflow).toBe("hidden");
+
+      expect(elevatedCardStyle(sharp).borderRadius).toBe(0);
+      expect(floatingPaneStyle(sharp).borderRadius).toBe(0);
     }
-    expect(card.overflow).toBe("hidden");
-    expect(pane.overflow).toBe("hidden");
-
-    expect(elevatedCardStyle(sharp).borderRadius).toBe(0);
-    expect(floatingPaneStyle(sharp).borderRadius).toBe(0);
   }
 });
 

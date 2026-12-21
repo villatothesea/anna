@@ -68,6 +68,7 @@ export const en: TranslationDictionary = {
   "sidechat.capsuleDetached": "Off",
   "sidechat.capsuleToggleOnA11y": "Sending {name} plugin context — click to pause",
   "sidechat.capsuleToggleOffA11y": "{name} plugin context paused — click to attach",
+  "sidechat.capsuleClearA11y": "Dismiss {name} plugin context capsule",
   "sidechat.writebackRunning": "Applying to {plugins}…",
   "sidechat.writebackApplied": "Applied to {plugins} ({count})",
   "sidechat.writebackPartial": "Partially applied to {plugins} ({ok}/{total})",
