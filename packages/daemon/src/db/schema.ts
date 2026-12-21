@@ -523,6 +523,7 @@ CREATE TABLE IF NOT EXISTS recovery_tasks (
     status            TEXT NOT NULL DEFAULT 'active'
                       CHECK (status IN ('active', 'waiting_network', 'resuming', 'completed', 'cancelled', 'exhausted', 'failed')),
     error_reason      TEXT,
+    was_replying      INTEGER NOT NULL DEFAULT 0,
     attempts          INTEGER NOT NULL DEFAULT 0,
     max_retries       INTEGER NOT NULL DEFAULT 3,
     created_at        INTEGER NOT NULL,
@@ -1092,6 +1093,8 @@ export function runMigrationsAndSeed(db: Database): void {
   // Additive (C-028): consecutive daemon-restart auto-resume safety valve (streak per round key).
   ensureColumn(db, "sub_agents", "restart_resume_streak", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "sub_agents", "restart_resume_round_key", "TEXT");
+  // Additive (C-237): persists whether an interrupted turn had already entered `replying` state.
+  ensureColumn(db, "recovery_tasks", "was_replying", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "task_cards", "live_phase", "TEXT");
   ensureColumn(db, "task_cards", "live_summary", "TEXT");
   ensureColumn(db, "task_cards", "cli_driver", "TEXT");

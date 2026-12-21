@@ -48,6 +48,7 @@ import {
   BOOT_WAVE_DURATION_MS,
   buildBootLogoGlyphSpecs,
   formatBootDetail,
+  isBootOfflineEligible,
   resolveBootSplashThemeColors,
 } from "./BootSplash";
 
@@ -461,7 +462,16 @@ test("BootSplash UI: 4 Λ N И Λ vector glyphs, live progress bar + zh/en copy,
   expect(normHex(app.viewStyle("id:boot-splash-root")?.backgroundColor)).toBe("#16212c");
   expect(normHex(app.viewStyle("id:boot-progress-fill")?.backgroundColor)).toBe("#e67d55");
 
-  // Wait again for offline card -> click Enter Workspace -> splash fades out & unmounts, workspace shows
+  // Transitioning from connecting to handshake/history/providers must suppress offline notice
+  expect(isBootOfflineEligible({ ready: false, stageKey: "boot.stage.connecting" })).toBe(true);
+  expect(isBootOfflineEligible({ ready: false, stageKey: "boot.stage.offline" })).toBe(true);
+  expect(isBootOfflineEligible({ ready: false, stageKey: "boot.stage.handshake" })).toBe(false);
+  expect(isBootOfflineEligible({ ready: false, stageKey: "boot.stage.history" })).toBe(false);
+  expect(isBootOfflineEligible({ ready: false, stageKey: "boot.stage.providers" })).toBe(false);
+  expect(isBootOfflineEligible({ ready: true, stageKey: "boot.stage.ready" })).toBe(false);
+  expect(isBootOfflineEligible({ ready: true, stageKey: "boot.stage.connecting" })).toBe(false);
+
+  // Clear wait for offline card -> click Enter Workspace -> splash fades out & unmounts, workspace shows
   await app.wait(220);
   expect(app.layout("id:boot-enter-now-btn")).not.toBeNull();
   await app.press("id:boot-enter-now-btn");
@@ -470,6 +480,82 @@ test("BootSplash UI: 4 Λ N И Λ vector glyphs, live progress bar + zh/en copy,
   expect(app.layout("id:boot-fixture-workspace")).not.toBeNull();
   expect(app.texts().join("\n")).toContain("WORKSPACE_READY");
   expect(app.texts().join("\n")).toContain("retry:1|enter:1|mounted:0");
+});
+
+test("BootSplash offline timer is suppressed during post-connect sync (handshake/history/providers) and re-arms if dropped back to offline", async () => {
+  const app = await open("./BootSplash.fixture.tsx", {
+    width: 1200,
+    height: 800,
+    platform: "windows",
+    host: { params: {} },
+  });
+
+  // Starts in connecting (offlineThresholdMs = 180ms). Move to handshake before threshold expires.
+  await app.wait(40);
+  await app.host.send("boot.setProgress", {
+    ready: false,
+    percent: 34,
+    stageKey: "boot.stage.handshake",
+    detail: "ws://127.0.0.1:48219/ws",
+    error: null,
+  });
+  await app.wait(240);
+  expect(app.layout("id:boot-offline-panel")).toBeNull();
+
+  // Remain in history and providers longer than the threshold -> still NO offline panel!
+  await app.host.send("boot.setProgress", {
+    ready: false,
+    percent: 62,
+    stageKey: "boot.stage.history",
+    detail: "3:5",
+    error: null,
+  });
+  await app.wait(240);
+  expect(app.layout("id:boot-offline-panel")).toBeNull();
+
+  await app.host.send("boot.setProgress", {
+    ready: false,
+    percent: 86,
+    stageKey: "boot.stage.providers",
+    detail: "2",
+    error: null,
+  });
+  await app.wait(240);
+  expect(app.layout("id:boot-offline-panel")).toBeNull();
+
+  // Handshake/sync drops back to offline -> timer freshly arms and shows panel after threshold
+  await app.host.send("boot.setProgress", {
+    ready: false,
+    percent: 14,
+    stageKey: "boot.stage.offline",
+    detail: "ws://127.0.0.1:48219/ws",
+    error: "Handshake timeout",
+  });
+  expect(app.layout("id:boot-offline-panel")).toBeNull();
+  await app.wait(240);
+  expect(app.layout("id:boot-offline-panel")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("Handshake timeout");
+
+  // Reconnecting into handshake immediately dismisses the offline panel and keeps it suppressed
+  await app.host.send("boot.setProgress", {
+    ready: false,
+    percent: 34,
+    stageKey: "boot.stage.handshake",
+    detail: "ws://127.0.0.1:48219/ws",
+    error: null,
+  });
+  await app.wait(240);
+  expect(app.layout("id:boot-offline-panel")).toBeNull();
+
+  // Completing boot unmounts cleanly
+  await app.host.send("boot.setProgress", {
+    ready: true,
+    percent: 100,
+    stageKey: "boot.stage.ready",
+    error: null,
+  });
+  await app.wait(200);
+  expect(app.layout("id:boot-splash-root")).toBeNull();
 });
 
 test("BootSplash theme palette resolver & zero-flash cold-start Storage pre-hydration", async () => {

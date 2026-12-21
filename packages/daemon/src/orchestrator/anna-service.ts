@@ -332,9 +332,30 @@ export class AnnaService {
     this.deps.registerAbortController(abortKey, abortCtrl);
     this.deps.repos.settings.setAnnaStatus("running");
 
+    const binding = this.deps.repos.settings.getAnnaSidBinding();
+    const pendingHandoff = isFreshSession
+      ? null
+      : this.deps.repos.settings.getAnnaPendingCliHandoff();
+    const sidRes = pendingHandoff
+      ? { externalSid: null, cliSwitched: true }
+      : resolveResumableSid(binding.sid, binding.cli, cli);
+    if (!isFreshSession) {
+      this.deps.repos.recovery.recordTurnStart({
+        conversationKey: "anna:global",
+        channel: "anna",
+        projectId: null,
+        subAgentId: null,
+        turnId: input.turnId,
+        originalPrompt: input.prompt,
+        externalSid: sidRes.externalSid,
+        worktreePath: null,
+        isRecoveryResume: input.isRecoveryResume,
+      });
+    }
+
     let mcpSessionToken: string | null = null;
     let trace: ReturnType<NonNullable<AnnaServiceDeps["traces"]>["startTurn"]> | undefined;
-    let sidExternalForCatch: string | null = null;
+    let sidExternalForCatch: string | null = sidRes.externalSid;
     try {
       const { driver, executablePath } = await this.deps.driverFactory.resolveDriver(
         state.annaCliDriver,
@@ -343,15 +364,6 @@ export class AnnaService {
       const mcpSession = this.deps.mcpGateway.issueSessionToken({ roleScope: "anna" });
       mcpSessionToken = mcpSession.token;
       const mcpUrl = `${this.deps.getHttpUrl()}/mcp?st=${encodeURIComponent(mcpSession.token)}`;
-
-      const binding = this.deps.repos.settings.getAnnaSidBinding();
-      const pendingHandoff = isFreshSession
-        ? null
-        : this.deps.repos.settings.getAnnaPendingCliHandoff();
-      const sidRes = pendingHandoff
-        ? { externalSid: null, cliSwitched: true }
-        : resolveResumableSid(binding.sid, binding.cli, cli);
-      sidExternalForCatch = sidRes.externalSid;
 
       const liveGlobalMemory = this.deps.repos.memory.listGlobalActive();
       const resolvedMemory = globalMemorySnapshotCache.resolveForTurn({
@@ -449,19 +461,6 @@ export class AnnaService {
         this.deps.repos.settings.setAnnaLastError(null, null);
       }
       const turnStartedAt = Date.now();
-      if (!isFreshSession) {
-        this.deps.repos.recovery.recordTurnStart({
-          conversationKey: "anna:global",
-          channel: "anna",
-          projectId: null,
-          subAgentId: null,
-          turnId: input.turnId,
-          originalPrompt: input.prompt,
-          externalSid: sidRes.externalSid,
-          worktreePath: null,
-          isRecoveryResume: input.isRecoveryResume,
-        });
-      }
       trace = this.deps.traces?.startTurn({
         turnId: input.turnId,
         scope: { kind: "anna", id: "anna", name: "ANNA", projectId: null },
@@ -475,6 +474,7 @@ export class AnnaService {
       const extraMcpServers = mergeExtraMcpServers([], matchedExternalMcps);
       const replySegments: string[] = [];
       let currentReplySegment = "";
+      let markedReplying = false;
       const flushReplySegment = () => {
         if (currentReplySegment.trim()) replySegments.push(currentReplySegment);
         currentReplySegment = "";
@@ -539,6 +539,12 @@ export class AnnaService {
             currentReplySegment += ev.text;
             if (ev.text.trim().length > 0) {
               this.deps.markTurnReplying?.(abortKey, abortCtrl);
+              if (!markedReplying) {
+                markedReplying = true;
+                if (!isFreshSession) {
+                  this.deps.repos.recovery.markReplying("anna:global", input.turnId);
+                }
+              }
             }
             if (!suppressBackgroundStream) {
               this.deps.coalescer.pushChatDelta({
@@ -651,6 +657,7 @@ export class AnnaService {
         structuredErr.cli = cli;
         throw structuredErr;
       }
+      let markRecoveryCompletedInTx = false;
       if (!isFreshSession) {
         if (wasUserStopped(abortCtrl.signal)) {
           this.deps.repos.recovery.markCancelled("anna:global", { turnId: input.turnId });
@@ -658,7 +665,7 @@ export class AnnaService {
           this.deps.repos.recovery.markCompleted("anna:global", input.turnId);
         } else if (!result.aborted && !abortCtrl.signal.aborted) {
           this.deps.networkRecovery?.markSessionHealthy("anna:global");
-          this.deps.repos.recovery.markCompleted("anna:global", input.turnId);
+          markRecoveryCompletedInTx = true;
         } else {
           this.deps.repos.recovery.markCancelled("anna:global", { turnId: input.turnId });
         }
@@ -816,6 +823,9 @@ export class AnnaService {
         this.deps.sqlite.db
           .query("UPDATE messages SET seq_id = ? WHERE id = ?")
           .run(ev.seqId, msg.id);
+        if (markRecoveryCompletedInTx) {
+          this.deps.repos.recovery.markCompleted("anna:global", input.turnId);
+        }
       });
 
       return replyText;

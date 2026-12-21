@@ -243,7 +243,11 @@ describe("T37: Daemon Restart/Crash/Network Recovery, Sub-Agent Status Guard, Cu
       // Start ANNA turn + queue a follow-up message behind it
       await c1.call("chat.send", { channel: "anna", text: "汇总所有项目状态" });
       await waitUntil(() => annaRunning, 5_000);
-      const queuedBehindAnna = await c1.call("chat.send", { channel: "anna", text: "然后再生成周报" });
+      const queuedBehindAnna = await c1.call("chat.send", {
+        channel: "anna",
+        text: "然后再生成周报",
+        deliveryMode: "queue",
+      });
       expect(queuedBehindAnna.queued).not.toBeNull();
 
       // Also spawn a Worker running during restart

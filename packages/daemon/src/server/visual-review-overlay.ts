@@ -64,7 +64,8 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
 
   const CFG = ${safeConfig};
   const HOST_ID = "__anna_visual_review_host__";
-  let mode = "pin"; // "browse" | "pin"
+  let mode = "browse"; // "browse" | "pin"
+  let collapsed = false;
   let pins = [];
   let activeDraft = null; // { existingId?, x, y, clientX, clientY, pageX, pageY, selector, tagName, textSnippet, computedStyleSummary, rect, viewport, pageUrl, comment }
   let hoveredEl = null;
@@ -148,6 +149,61 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
       .vr-btn.primary:disabled { opacity: 0.45; cursor: not-allowed; }
       .vr-btn.danger { color: #BF616A; }
       .vr-btn.danger:hover { background: rgba(191, 97, 106, 0.16); }
+      .vr-btn-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        flex: none;
+      }
+      .vr-divider {
+        width: 1px;
+        height: 16px;
+        background: rgba(216, 222, 233, 0.16);
+        flex: none;
+      }
+      .vr-toolbar.hidden { display: none; }
+      .vr-pins-layer.hidden { display: none; }
+      .vr-mini-pill {
+        position: fixed;
+        right: 16px;
+        bottom: 16px;
+        pointer-events: auto;
+        display: none;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 12px;
+        border-radius: 999px;
+        background: rgba(36, 41, 51, 0.88);
+        border: 1px solid rgba(136, 192, 208, 0.35);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+        color: #ECEFF4;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+        backdrop-filter: blur(10px);
+        cursor: pointer;
+        user-select: none;
+        opacity: 0.86;
+        transition: opacity 120ms ease, background 120ms ease, transform 120ms ease;
+        z-index: 4;
+      }
+      .vr-mini-pill:hover {
+        opacity: 1;
+        background: rgba(46, 52, 64, 0.96);
+        transform: translateY(-1px);
+      }
+      .vr-mini-pill.visible { display: inline-flex; }
+      .vr-count-mini {
+        display: none;
+        min-width: 18px;
+        height: 18px;
+        font-size: 11px;
+        padding: 0 5px;
+      }
+      .vr-count-mini.visible { display: inline-flex; }
       .vr-count {
         display: inline-flex;
         align-items: center;
@@ -308,14 +364,33 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
     toolbar.innerHTML = \`
       <span class="vr-brand" title="\${escapeHtml(CFG.targetLabel)}"><span class="vr-dot"></span><span>\${escapeHtml(CFG.title || "ANNA 批注")}</span></span>
       <span class="vr-seg">
-        <button type="button" class="vr-btn" data-act="mode-browse">浏览</button>
-        <button type="button" class="vr-btn active" data-act="mode-pin">落针批注</button>
+        <button type="button" class="vr-btn active" data-act="mode-browse">浏览</button>
+        <button type="button" class="vr-btn" data-act="mode-pin">落针批注</button>
       </span>
       <span class="vr-count" data-role="count">0</span>
       <button type="button" class="vr-btn primary" data-act="submit" disabled>汇总发给 Agent</button>
       <button type="button" class="vr-btn danger" data-act="clear">清空</button>
+      <span class="vr-divider" aria-hidden="true"></span>
+      <button type="button" class="vr-btn vr-btn-icon" data-act="collapse" title="收起批注条" aria-label="收起批注条">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </button>
     \`;
     shadow.appendChild(toolbar);
+
+    const miniPill = document.createElement("button");
+    miniPill.type = "button";
+    miniPill.className = "vr-mini-pill";
+    miniPill.setAttribute("data-act", "expand");
+    miniPill.title = "展开批注条";
+    miniPill.setAttribute("aria-label", "展开批注条");
+    miniPill.innerHTML = \`
+      <span class="vr-dot"></span>
+      <span>批注</span>
+      <span class="vr-count vr-count-mini" data-role="mini-count">0</span>
+    \`;
+    shadow.appendChild(miniPill);
 
     const popover = document.createElement("div");
     popover.className = "vr-popover";
@@ -345,7 +420,9 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
     const btnPin = toolbar.querySelector('[data-act="mode-pin"]');
     const btnSubmit = toolbar.querySelector('[data-act="submit"]');
     const btnClear = toolbar.querySelector('[data-act="clear"]');
+    const btnCollapse = toolbar.querySelector('[data-act="collapse"]');
     const countEl = toolbar.querySelector('[data-role="count"]');
+    const miniCountEl = miniPill.querySelector('[data-role="mini-count"]');
 
     const popTitle = popover.querySelector('[data-role="pop-title"]');
     const popSel = popover.querySelector('[data-role="pop-sel"]');
@@ -461,6 +538,18 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
       }
     }
 
+    function setCollapsed(nextCollapsed) {
+      collapsed = Boolean(nextCollapsed);
+      toolbar.classList.toggle("hidden", collapsed);
+      pinsLayer.classList.toggle("hidden", collapsed);
+      miniPill.classList.toggle("visible", collapsed);
+      if (collapsed) {
+        hoverBox.style.display = "none";
+        hoveredEl = null;
+        closePopover();
+      }
+    }
+
     function closePopover() {
       activeDraft = null;
       popover.style.display = "none";
@@ -487,6 +576,8 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
     function renumberAndRenderPins() {
       pins = pins.map((p, idx) => Object.assign({}, p, { index: idx + 1 }));
       countEl.textContent = String(pins.length);
+      miniCountEl.textContent = String(pins.length);
+      miniCountEl.classList.toggle("visible", pins.length > 0);
       btnSubmit.disabled = submitting || pins.length === 0;
       pinsLayer.innerHTML = "";
       const curPath = currentPageUrl();
@@ -592,6 +683,8 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
 
     btnBrowse.addEventListener("click", () => setMode("browse"));
     btnPin.addEventListener("click", () => setMode("pin"));
+    btnCollapse.addEventListener("click", () => setCollapsed(true));
+    miniPill.addEventListener("click", () => setCollapsed(false));
     btnSubmit.addEventListener("click", () => { void submitPins(); });
     btnClear.addEventListener("click", () => {
       pins = [];
@@ -652,7 +745,7 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
     });
 
     window.addEventListener("mousemove", (ev) => {
-      if (mode !== "pin" || activeDraft) {
+      if (collapsed || mode !== "pin" || activeDraft) {
         hoverBox.style.display = "none";
         return;
       }
@@ -673,7 +766,7 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
     }, true);
 
     window.addEventListener("click", (ev) => {
-      if (mode !== "pin") return;
+      if (collapsed || mode !== "pin") return;
       const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
       if (path.some(isOwnNode) || isOwnNode(ev.target)) return;
       ev.preventDefault();
@@ -708,7 +801,12 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
     window.addEventListener("keydown", (ev) => {
       if (ev.altKey && (ev.key === "p" || ev.key === "P")) {
         ev.preventDefault();
-        setMode(mode === "pin" ? "browse" : "pin");
+        if (collapsed) {
+          setCollapsed(false);
+          setMode("pin");
+        } else {
+          setMode(mode === "pin" ? "browse" : "pin");
+        }
       } else if (ev.key === "Escape" && activeDraft) {
         closePopover();
       }
@@ -718,6 +816,8 @@ export function buildVisualReviewOverlayScript(config: VisualReviewOverlayConfig
     window.addEventListener("popstate", () => renumberAndRenderPins());
     window.addEventListener("hashchange", () => renumberAndRenderPins());
 
+    setMode(mode);
+    setCollapsed(collapsed);
     void hydrateFromDaemon();
   };
 

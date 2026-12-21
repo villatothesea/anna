@@ -2782,14 +2782,22 @@ export class CommandBus {
     for (const conv of convs) this.scheduleDrain(conv);
   }
 
+  /** Drains a single conversation's persisted chat queue if it is currently idle and non-empty. */
+  public drainIdleQueue(conversationKey: string): boolean {
+    if (this.stopping || this.deps.breaker.isActive()) return false;
+    if (this.deps.repos.chatQueue.count(conversationKey) === 0) return false;
+    if (this.isConversationBusy(conversationKey)) return false;
+    this.scheduleDrain(conversationKey);
+    return true;
+  }
+
   /** Drains all non-empty persisted chat queues whose conversations are currently idle. */
   public drainAllIdleQueues(): number {
     if (this.stopping || this.deps.breaker.isActive()) return 0;
     const allQueues = this.deps.repos.chatQueue.listAll();
     let scheduled = 0;
     for (const convKey of Object.keys(allQueues)) {
-      if (!this.isConversationBusy(convKey)) {
-        this.scheduleDrain(convKey);
+      if (this.drainIdleQueue(convKey)) {
         scheduled += 1;
       }
     }

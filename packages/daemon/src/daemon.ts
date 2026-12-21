@@ -1493,6 +1493,27 @@ export class AnnaDaemon {
       promptSnapshot.set(w.id, prompt);
     }
     const annaWasRunning = this.commandBus.isAnnaActive();
+    const annaWasReplying = this.commandBus.isTurnReplying("anna:global");
+    const existingAnnaRecovery = this.repos.recovery.getByConversationKey("anna:global");
+    let annaPromptSnapshot: string | null = null;
+    if (annaWasRunning && existingAnnaRecovery?.status !== "cancelled") {
+      if (
+        existingAnnaRecovery &&
+        (existingAnnaRecovery.status === "active" || existingAnnaRecovery.status === "resuming") &&
+        existingAnnaRecovery.originalPrompt.trim().length > 0
+      ) {
+        annaPromptSnapshot = existingAnnaRecovery.originalPrompt;
+      } else {
+        const recentAnna = this.repos.messages.listHistory({ channel: "anna", limit: 12 }).messages;
+        const lastHuman = [...recentAnna]
+          .reverse()
+          .find((m) => m.senderKind === "human" && m.contentMd.trim().length > 0);
+        annaPromptSnapshot =
+          lastHuman?.contentMd ?? "继续完成热重启前未完成的全局总控请求";
+      }
+    }
+    const annaSidSnapshot =
+      existingAnnaRecovery?.externalSid ?? this.repos.settings.getAnnaSidBinding().sid;
 
     // 2. Gracefully abort active turns and release all child processes & file handles.
     this.decisionGate.cancelAllWaiters();
@@ -1509,7 +1530,36 @@ export class AnnaDaemon {
     const interruptedIds: string[] = [];
     this.sqlite.transaction(() => {
       if (annaWasRunning) {
-        this.repos.recovery.markCancelled("anna:global", { channel: "anna" });
+        if (existingAnnaRecovery?.status !== "cancelled" && annaPromptSnapshot) {
+          this.repos.recovery.markRestartPending({
+            conversationKey: "anna:global",
+            channel: "anna",
+            projectId: null,
+            subAgentId: null,
+            turnId: existingAnnaRecovery?.turnId ?? null,
+            originalPrompt: annaPromptSnapshot,
+            externalSid: annaSidSnapshot,
+            wasReplying: annaWasReplying || Boolean(existingAnnaRecovery?.wasReplying),
+          });
+          const placeholderSeq = this.journal.getLatestSeqId() + 1;
+          const annaMsg = this.repos.messages.create({
+            seqId: placeholderSeq,
+            channel: "anna",
+            senderKind: "system",
+            senderName: "SYSTEM",
+            subtag: "热重启中断",
+            tone: "amber",
+            contentMd:
+              "Daemon 热重启已优雅中止当前主控回复，原会话上下文已完整保留；重启就绪后将自动续跑未完成请求。",
+          });
+          const annaMsgEv = this.journal.append({
+            type: "chat.message",
+            payload: { message: annaMsg },
+          });
+          this.sqlite.db
+            .query("UPDATE messages SET seq_id = ? WHERE id = ?")
+            .run(annaMsgEv.seqId, annaMsg.id);
+        }
         this.repos.settings.setAnnaStatus("idle");
       }
       for (const w of runningWorkers) {

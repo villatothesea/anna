@@ -459,7 +459,17 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
         releasedChannels: [],
         exemptedChannels: [],
         mergedCommit: "147570e999999999",
-        changedFiles: ["apps/desktop/src/components/ReleaseMatrixPane.tsx"],
+        commitEntries: [
+          {
+            sha: "147570e999999999",
+            subject: "feat(desktop): add horizontal release matrix pane",
+          },
+        ],
+        feedbackMd: "已完成 **横向矩阵** 展开对齐并通过校验",
+        changedFiles: [
+          "apps/desktop/src/components/ReleaseMatrixPane.tsx",
+          "apps/desktop/src/components/releaseMatrix.test.tsx",
+        ],
       }),
     },
   });
@@ -547,10 +557,20 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
   await app.press("id:release-matrix-filter-all");
   expect(app.layout("id:release-matrix-row-C-204")).not.toBeNull();
 
-  // Expand C-205 row detail -> shows changed files + View Diff + Exempt button
+  // Expand C-205 row detail -> aligned with ReleaseTimelinePane (goal, Markdown feedback, commits, changed files count + View Diff + Exempt)
   await app.press("id:release-matrix-card-toggle-C-205");
   await app.waitUntil(() => app.layout("id:release-matrix-card-detail-C-205") !== null);
-  expect(app.texts().join("\n")).toContain("ReleaseMatrixPane.tsx");
+  expect(app.layout("id:release-matrix-card-goal-C-205")).not.toBeNull();
+  expect(app.layout("id:release-matrix-card-feedback-C-205")).not.toBeNull();
+  expect(app.layout("id:release-matrix-card-commit-C-205-147570e")).not.toBeNull();
+  expect(app.layout("id:release-matrix-card-files-C-205")).not.toBeNull();
+  const detailTexts = app.texts().join("\n");
+  expect(detailTexts).toContain("落地横向版本与发版矩阵");
+  expect(detailTexts).toContain("横向矩阵");
+  expect(detailTexts).not.toContain("**横向矩阵**");
+  expect(detailTexts).toContain("feat(desktop): add horizontal release matrix pane");
+  expect(detailTexts).toContain("涉及 2 个文件");
+  expect(detailTexts).toContain("ReleaseMatrixPane.tsx");
 
   // === 4. Mode A confirmation flow -> triggers real `release.confirm` ===
   // Uncheck macos so only desktop is selected

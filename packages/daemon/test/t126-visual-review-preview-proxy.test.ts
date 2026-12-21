@@ -10,6 +10,7 @@ import {
 } from "@anna/shared";
 import { buildBrowserAppArgs } from "../src/server/visual-review-browser.ts";
 import {
+  buildVisualReviewOverlayScript,
   injectVisualReviewOverlayIntoHtml,
   VISUAL_REVIEW_API_PINS_PATH,
   VISUAL_REVIEW_API_STATE_PATH,
@@ -118,6 +119,9 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
       const overlayJs = await overlayRes.text();
       expect(() => new Function(overlayJs)).not.toThrow();
       expect(overlayJs).toContain('attachShadow({ mode: "open" })');
+      expect(overlayJs).toContain('let mode = "browse";');
+      expect(overlayJs).toContain('data-act="collapse"');
+      expect(overlayJs).toContain('setAttribute("data-act", "expand")');
       expect(overlayJs).toContain("落针批注");
       expect(overlayJs).toContain("汇总发给 Agent");
       expect(overlayJs).toContain(VISUAL_REVIEW_API_SUBMIT_PATH);
@@ -1000,4 +1004,283 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
       throw err;
     }
   }, 30_000);
+
+  test("T126.8 Overlay defaults to browse mode and supports one-click collapse/expand pill", async () => {
+    const script = buildVisualReviewOverlayScript({
+      sessionId: "vr_test_overlay",
+      sessionToken: "deadbeef01",
+      title: "UI Preview",
+      targetLabel: "http://127.0.0.1:4173",
+      conversationKey: "anna:global",
+      autoSendToConversation: false,
+    });
+
+    type Listener = (ev: Record<string, unknown>) => void;
+
+    class MockClassList {
+      private set = new Set<string>();
+      add(...names: string[]) {
+        for (const n of names) if (n) this.set.add(n);
+      }
+      remove(...names: string[]) {
+        for (const n of names) this.set.delete(n);
+      }
+      toggle(name: string, force?: boolean) {
+        const shouldHave = force === undefined ? !this.set.has(name) : Boolean(force);
+        if (shouldHave) this.set.add(name);
+        else this.set.delete(name);
+        return shouldHave;
+      }
+      contains(name: string) {
+        return this.set.has(name);
+      }
+      setFromString(raw: string) {
+        this.set.clear();
+        for (const part of raw.split(/\s+/)) if (part) this.set.add(part);
+      }
+      toString() {
+        return Array.from(this.set).join(" ");
+      }
+    }
+
+    class MockElement {
+      tagName: string;
+      id = "";
+      type = "";
+      title = "";
+      textContent = "";
+      value = "";
+      disabled = false;
+      style: Record<string, string> = { cssText: "", display: "" };
+      classList = new MockClassList();
+      attrs = new Map<string, string>();
+      children: MockElement[] = [];
+      parentElement: MockElement | null = null;
+      listeners = new Map<string, Listener[]>();
+      shadowRoot: MockElement | null = null;
+      private _innerHTML = "";
+      private _named = new Map<string, MockElement>();
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toUpperCase();
+      }
+      get className() {
+        return this.classList.toString();
+      }
+      set className(val: string) {
+        this.classList.setFromString(val);
+      }
+      get innerHTML() {
+        return this._innerHTML;
+      }
+      set innerHTML(val: string) {
+        this._innerHTML = val;
+        this._named.clear();
+        const tagRe = /<([a-z0-9]+)([^>]*?)>/gi;
+        let match: RegExpExecArray | null;
+        while ((match = tagRe.exec(val)) !== null) {
+          const tag = match[1]!;
+          const attrStr = match[2] ?? "";
+          const el = new MockElement(tag);
+          const classMatch = /class="([^"]*)"/.exec(attrStr);
+          if (classMatch?.[1]) el.className = classMatch[1];
+          const actMatch = /data-act="([^"]*)"/.exec(attrStr);
+          if (actMatch?.[1]) {
+            el.setAttribute("data-act", actMatch[1]);
+            this._named.set(`[data-act="${actMatch[1]}"]`, el);
+          }
+          const roleMatch = /data-role="([^"]*)"/.exec(attrStr);
+          if (roleMatch?.[1]) {
+            el.setAttribute("data-role", roleMatch[1]);
+            this._named.set(`[data-role="${roleMatch[1]}"]`, el);
+          }
+          this.children.push(el);
+        }
+      }
+      setAttribute(name: string, val: string) {
+        this.attrs.set(name, val);
+      }
+      getAttribute(name: string) {
+        return this.attrs.get(name) ?? null;
+      }
+      appendChild(child: MockElement) {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      attachShadow() {
+        const root = new MockElement("shadow-root");
+        this.shadowRoot = root;
+        return root;
+      }
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        if (this.shadowRoot && this.shadowRoot.contains(node)) return true;
+        return this.children.some((c) => c.contains(node));
+      }
+      querySelector(sel: string) {
+        return this._named.get(sel) ?? null;
+      }
+      addEventListener(type: string, fn: Listener) {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      click() {
+        for (const fn of this.listeners.get("click") ?? []) {
+          fn({ preventDefault() {}, stopPropagation() {}, target: this, composedPath: () => [this] });
+        }
+      }
+      getBoundingClientRect() {
+        return { left: 40, top: 80, width: 120, height: 36 };
+      }
+      focus() {}
+    }
+
+    const pageButton = new MockElement("button");
+    pageButton.id = "cta";
+    pageButton.textContent = "Get Started";
+    const docEl = new MockElement("html");
+    const windowListeners = new Map<string, Listener[]>();
+    const mockWindow = {
+      __ANNA_VISUAL_REVIEW_MOUNTED__: false,
+      location: { pathname: "/", search: "", hash: "" },
+      innerWidth: 1280,
+      innerHeight: 800,
+      devicePixelRatio: 1,
+      scrollX: 0,
+      scrollY: 0,
+      getComputedStyle: () => ({
+        display: "inline-block",
+        fontSize: "14px",
+        lineHeight: "20px",
+        fontWeight: "600",
+        color: "rgb(255, 255, 255)",
+        backgroundColor: "rgb(94, 129, 172)",
+        borderRadius: "6px",
+        padding: "8px 16px",
+      }),
+      addEventListener(type: string, fn: Listener) {
+        const arr = windowListeners.get(type) ?? [];
+        arr.push(fn);
+        windowListeners.set(type, arr);
+      },
+      dispatch(type: string, ev: Record<string, unknown>) {
+        for (const fn of windowListeners.get(type) ?? []) fn(ev);
+      },
+    };
+    const mockDocument = {
+      readyState: "complete",
+      documentElement: docEl,
+      body: new MockElement("body"),
+      createElement: (tag: string) => new MockElement(tag),
+      getElementById: (id: string) => docEl.children.find((c) => c.id === id) ?? null,
+      elementFromPoint: () => pageButton,
+      querySelectorAll: () => [pageButton],
+      addEventListener() {},
+    };
+    const mockFetch = async () => ({
+      ok: true,
+      json: async () => ({
+        pins: [
+          {
+            id: "pin_1",
+            index: 1,
+            x: 0.2,
+            y: 0.3,
+            selector: "#cta",
+            tagName: "button",
+            comment: "按钮配色微调",
+            pageUrl: "/",
+          },
+        ],
+      }),
+    });
+
+    const runner = new Function("window", "document", "Node", "Element", "fetch", "setTimeout", "clearTimeout", script);
+    runner(mockWindow, mockDocument, MockElement, MockElement, mockFetch, () => 0, () => {});
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const host = docEl.children[0]!;
+    const shadow = host.shadowRoot!;
+    const hoverBox = shadow.children.find((c) => c.className.includes("vr-hover-box"))!;
+    const pinsLayer = shadow.children.find((c) => c.className.includes("vr-pins-layer"))!;
+    const toolbar = shadow.children.find((c) => c.className.includes("vr-toolbar"))!;
+    const miniPill = shadow.children.find((c) => c.className.includes("vr-mini-pill"))!;
+    const popover = shadow.children.find((c) => c.className.includes("vr-popover"))!;
+
+    const btnBrowse = toolbar.querySelector('[data-act="mode-browse"]')!;
+    const btnPin = toolbar.querySelector('[data-act="mode-pin"]')!;
+    const btnCollapse = toolbar.querySelector('[data-act="collapse"]')!;
+    const miniCount = miniPill.querySelector('[data-role="mini-count"]')!;
+
+    // 1. Default state: browse mode active, toolbar expanded, mini pill hidden, pin count synced
+    expect(btnBrowse.classList.contains("active")).toBe(true);
+    expect(btnPin.classList.contains("active")).toBe(false);
+    expect(toolbar.classList.contains("hidden")).toBe(false);
+    expect(miniPill.classList.contains("visible")).toBe(false);
+    expect(miniCount.textContent).toBe("1");
+    expect(miniCount.classList.contains("visible")).toBe(true);
+
+    // Mousemove & click in default browse mode do NOT show blue hover box or intercept page clicks
+    mockWindow.dispatch("mousemove", { clientX: 60, clientY: 90 });
+    expect(hoverBox.style.display).toBe("none");
+    let browseClickPrevented = false;
+    mockWindow.dispatch("click", {
+      clientX: 60,
+      clientY: 90,
+      target: pageButton,
+      composedPath: () => [pageButton],
+      preventDefault: () => { browseClickPrevented = true; },
+      stopPropagation: () => {},
+    });
+    expect(browseClickPrevented).toBe(false);
+    expect(popover.style.display).not.toBe("block");
+
+    // 2. Switching to pin mode enables hover box and intercepts clicks
+    btnPin.click();
+    expect(btnBrowse.classList.contains("active")).toBe(false);
+    expect(btnPin.classList.contains("active")).toBe(true);
+    mockWindow.dispatch("mousemove", { clientX: 60, clientY: 90 });
+    expect(hoverBox.style.display).toBe("block");
+
+    // 3. Clicking collapse hides toolbar, pins layer & hover box, shows mini pill and stops interception
+    btnCollapse.click();
+    expect(toolbar.classList.contains("hidden")).toBe(true);
+    expect(pinsLayer.classList.contains("hidden")).toBe(true);
+    expect(miniPill.classList.contains("visible")).toBe(true);
+    expect(hoverBox.style.display).toBe("none");
+
+    mockWindow.dispatch("mousemove", { clientX: 60, clientY: 90 });
+    expect(hoverBox.style.display).toBe("none");
+    let collapsedClickPrevented = false;
+    mockWindow.dispatch("click", {
+      clientX: 60,
+      clientY: 90,
+      target: pageButton,
+      composedPath: () => [pageButton],
+      preventDefault: () => { collapsedClickPrevented = true; },
+      stopPropagation: () => {},
+    });
+    expect(collapsedClickPrevented).toBe(false);
+
+    // 4. Clicking expand pill restores toolbar and pins layer
+    miniPill.click();
+    expect(toolbar.classList.contains("hidden")).toBe(false);
+    expect(pinsLayer.classList.contains("hidden")).toBe(false);
+    expect(miniPill.classList.contains("visible")).toBe(false);
+
+    // 5. Alt+P while collapsed auto-expands and enters pin mode
+    btnBrowse.click();
+    btnCollapse.click();
+    let shortcutPrevented = false;
+    mockWindow.dispatch("keydown", {
+      altKey: true,
+      key: "p",
+      preventDefault: () => { shortcutPrevented = true; },
+    });
+    expect(shortcutPrevented).toBe(true);
+    expect(toolbar.classList.contains("hidden")).toBe(false);
+    expect(btnPin.classList.contains("active")).toBe(true);
+  });
 });

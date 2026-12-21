@@ -14,6 +14,10 @@
  *  4. Drains any remaining persisted `chat_queue` messages so queues never stall after restarts.
  *  5. (C-028, independent of `autoResumeOnRestart`) Auto-resumes Workers interrupted by the restart
  *     (`waiting` + `interruptedAt`, unfinished checklist) in place with a ≤ 2 consecutive-resume valve.
+ *  6. (C-237, first-class parity with Workers) Auto-resumes ANNA global orchestrator turns interrupted
+ *     by restart (including mid-reply / hot-restart / crash) or drains unconsumed `anna:global` queued
+ *     messages, preserving `externalSid`, with a default 1-attempt anti-loop cap, strictly respecting
+ *     `settled` (`completed`), `manual_stop` (`cancelled`), and explicit `autoResumeOnRestart: false`.
  */
 import { existsSync } from "node:fs";
 import type { EventJournal } from "../db/event-journal.ts";
@@ -47,6 +51,14 @@ export interface StartupRecoveryOptions {
   autoResumeWorkers?: boolean;
   /** C-028 safety valve: max consecutive restart auto-resumes per Worker round (default & ceiling: 2). */
   maxConsecutiveWorkerResumes?: number;
+  /**
+   * C-237: auto in-place recovery of interrupted ANNA global orchestrator turns (and pending
+   * `anna:global` queue) on daemon restart, with first-class parity with Workers.
+   * Defaults to `true` unless the user explicitly persisted `autoResumeOnRestart: false`.
+   */
+  autoResumeAnna?: boolean;
+  /** C-237 safety valve: max automatic restart recoveries per interrupted ANNA turn (default: 1). */
+  maxAnnaAutoResumes?: number;
 }
 
 export interface StartupRecoveryReport {
@@ -55,6 +67,12 @@ export interface StartupRecoveryReport {
   autoResumedWorkers: string[];
   /** Sub-agent ids whose consecutive restart auto-resume streak hit the safety valve (left `waiting`). */
   workerResumeCapped: string[];
+  /** True when the C-237 phase auto-resumed an interrupted ANNA turn or drained pending ANNA queue. */
+  autoResumedAnna: boolean;
+  /** True when an interrupted ANNA turn hit the max-1 auto-recovery safety valve on this boot. */
+  annaResumeCapped: boolean;
+  /** True when unconsumed persisted `anna:global` chat_queue items were drained on boot. */
+  annaDrainedQueue: boolean;
   resumed: string[];
   deferredToNetwork: string[];
   exhausted: string[];
@@ -87,17 +105,23 @@ const DEFAULT_STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_COOLDOWN_MS = 1_500;
 /** C-028 safety valve: max consecutive daemon-restart auto-resumes per Worker round. */
 export const DEFAULT_MAX_CONSECUTIVE_WORKER_RESTART_RESUMES = 2;
+/** C-237 safety valve: max automatic restart recoveries per interrupted ANNA orchestrator turn. */
+export const DEFAULT_MAX_ANNA_STARTUP_RECOVERIES = 1;
 
 export const RESTART_RECOVERY_PREAMBLE = "[ANNA Restart Recovery]";
+export const STARTUP_RECOVERY_PREAMBLE = "[ANNA Startup Recovery]";
 const MAX_RESUME_INTENT_CHARS = 1200;
 
 /**
- * Unwraps previously injected restart-recovery preambles (`header + note + blank line + intent`)
- * so consecutive restarts never nest `[ANNA Restart Recovery]` wrappers inside the resume prompt.
+ * Unwraps previously injected restart/startup-recovery preambles (`header + note + blank line + intent`)
+ * so consecutive restarts never nest recovery wrappers inside the resume prompt.
  */
 export function stripRestartRecoveryPreamble(prompt: string): string {
   let text = prompt.trim();
-  while (text.startsWith(RESTART_RECOVERY_PREAMBLE)) {
+  while (
+    text.startsWith(RESTART_RECOVERY_PREAMBLE) ||
+    text.startsWith(STARTUP_RECOVERY_PREAMBLE)
+  ) {
     const idx = text.indexOf("\n\n");
     if (idx < 0) break;
     text = text.slice(idx + 2).trim();
@@ -126,10 +150,38 @@ export function buildInterruptedWorkerResumePrompt(savedPrompt: string | null | 
   ].join("\n");
 }
 
+/**
+ * Builds the concise in-place continuation prompt sent to the ANNA global orchestrator when
+ * recovering an interrupted turn after daemon restart (preserving `externalSid` context).
+ */
+export function buildAnnaStartupRecoveryPrompt(
+  task: Pick<RecoveryTaskRecord, "originalPrompt" | "reason"> & { wasReplying?: boolean },
+): string {
+  const excerpt = stripRestartRecoveryPreamble(task.originalPrompt);
+  const cappedIntent = capResumeIntent(excerpt);
+  const causeText =
+    task.reason === "network_disconnect"
+      ? "上一轮主控回复因网络中断及服务重启未能完成，现服务与网络均已恢复。"
+      : task.wasReplying
+        ? "上一轮主控正在回复中途因 Daemon 重启被中断，原回复未完成落盘，现服务已自动恢复。"
+        : "上一轮主控处理因 Daemon 重启被中断，现服务已自动恢复。";
+  const locationNote =
+    "你的原会话上下文（externalSid）已完整保留。继续前请先核对当前项目与 Worker 实时状态，严禁重复派发或执行非幂等操作；确认现状后直接接着完成并回复上一轮未完成的请求：";
+  return [
+    `${STARTUP_RECOVERY_PREAMBLE} ${causeText}`,
+    locationNote,
+    "",
+    cappedIntent,
+  ].join("\n");
+}
+
 /** Builds the concise in-place continuation prompt sent on daemon restart recovery. */
 export function buildRestartResumePrompt(
-  task: Pick<RecoveryTaskRecord, "originalPrompt" | "channel" | "reason">,
+  task: Pick<RecoveryTaskRecord, "originalPrompt" | "channel" | "reason"> & { wasReplying?: boolean },
 ): string {
+  if (task.channel === "anna") {
+    return buildAnnaStartupRecoveryPrompt(task);
+  }
   const excerpt = stripRestartRecoveryPreamble(task.originalPrompt);
   const cappedIntent = capResumeIntent(excerpt);
   const causeText =
@@ -137,9 +189,7 @@ export function buildRestartResumePrompt(
       ? "上一轮执行因网络中断及服务重启意外中止，现服务与网络均已恢复。"
       : "上一轮执行因服务重启或进程中断未能完成，现服务已自动恢复。";
   const locationNote =
-    task.channel === "sub_agent"
-      ? "你的原会话上下文与当前 worktree/代码改动均已完整保留（未重置任何代码）。继续前请先核对 git status、工作区文件与当前 checklist 进展，严禁盲目重复执行非幂等的写入、覆盖或提交操作；确认现状后从中断处继续完成剩余任务，完成后调用 anna_submit_handoff："
-      : "你的原会话上下文均已完整保留。继续前请先核对当前状态，避免重复执行非幂等操作，从中断处继续完成上一轮未完成的任务：";
+    "你的原会话上下文与当前 worktree/代码改动均已完整保留（未重置任何代码）。继续前请先核对 git status、工作区文件与当前 checklist 进展，严禁盲目重复执行非幂等的写入、覆盖或提交操作；确认现状后从中断处继续完成剩余任务，完成后调用 anna_submit_handoff：";
   return [
     `${RESTART_RECOVERY_PREAMBLE} ${causeText}`,
     locationNote,
@@ -155,6 +205,7 @@ export class StartupRecoveryCoordinator {
   private readonly cooldownMs: number;
   private readonly autoResumeWorkers: boolean;
   private readonly maxWorkerResumes: number;
+  private readonly maxAnnaAutoResumes: number;
   private stopped = false;
   private activeRun: Promise<StartupRecoveryReport> | null = null;
 
@@ -167,6 +218,10 @@ export class StartupRecoveryCoordinator {
     this.maxWorkerResumes = Math.min(
       DEFAULT_MAX_CONSECUTIVE_WORKER_RESTART_RESUMES,
       Math.max(1, Math.floor(deps.options?.maxConsecutiveWorkerResumes ?? DEFAULT_MAX_CONSECUTIVE_WORKER_RESTART_RESUMES)),
+    );
+    this.maxAnnaAutoResumes = Math.max(
+      1,
+      Math.floor(deps.options?.maxAnnaAutoResumes ?? DEFAULT_MAX_ANNA_STARTUP_RECOVERIES),
     );
   }
 
@@ -189,6 +244,9 @@ export class StartupRecoveryCoordinator {
     const report: StartupRecoveryReport = {
       autoResumedWorkers: [],
       workerResumeCapped: [],
+      autoResumedAnna: false,
+      annaResumeCapped: false,
+      annaDrainedQueue: false,
       resumed: [],
       deferredToNetwork: [],
       exhausted: [],
@@ -214,8 +272,11 @@ export class StartupRecoveryCoordinator {
     if (!enabled) {
       this.cleanZombieRunningSubAgents();
       if (!this.stopped && !this.deps.breaker.isActive()) {
-        report.notifiedOrphanReviews = this.catchUpOrphanReviews();
-        this.autoResumeInterruptedWorkers(report, userStoppedWorkerIds);
+        await this.autoResumeInterruptedAnna(report);
+        if (!this.stopped && !this.deps.breaker.isActive()) {
+          report.notifiedOrphanReviews = this.catchUpOrphanReviews();
+          this.autoResumeInterruptedWorkers(report, userStoppedWorkerIds);
+        }
       }
       report.skippedReason = "disabled";
       return report;
@@ -297,7 +358,12 @@ export class StartupRecoveryCoordinator {
       }
 
       // 3. Anti-restart-loop circuit breaker (max retries per task; Workers capped at the C-028 valve)
-      const channelCap = task.channel === "sub_agent" ? this.maxWorkerResumes : this.maxRetries;
+      const channelCap =
+        task.channel === "sub_agent"
+          ? this.maxWorkerResumes
+          : task.channel === "anna" && this.deps.options?.maxAnnaAutoResumes !== undefined
+            ? this.maxAnnaAutoResumes
+            : this.maxRetries;
       const effectiveMax = Math.max(1, Math.min(task.maxRetries, this.maxRetries, channelCap));
       if (task.attempts >= effectiveMax) {
         this.deps.repos.recovery.markExhausted(task.conversationKey, "max_retries_exceeded");
@@ -308,6 +374,9 @@ export class StartupRecoveryCoordinator {
           "amber",
           `检测到服务重启，但该任务已达到自动恢复上限（${task.attempts}/${effectiveMax} 次），为防止循环重启已停止自动续跑。原会话与代码进度已完整保留，请手动发送消息继续。`,
         );
+        if (task.channel === "anna") {
+          report.annaResumeCapped = true;
+        }
         report.exhausted.push(task.conversationKey);
         continue;
       }
@@ -402,6 +471,9 @@ export class StartupRecoveryCoordinator {
           resumePrompt,
           isNetTask ? "network_recovery" : "restart_recovery",
         );
+        if (task.channel === "anna") {
+          report.autoResumedAnna = true;
+        }
         report.resumed.push(task.conversationKey);
       }
     }
@@ -502,6 +574,210 @@ export class StartupRecoveryCoordinator {
     }
 
     return Array.from(byKey.values());
+  }
+
+  /**
+   * C-237: First-class ANNA orchestrator startup recovery check.
+   * Enabled by default (parity with C-028 Workers), unless explicitly disabled via
+   * `startupRecoveryOptions.autoResumeAnna === false`, `startupRecoveryOptions.enabled === false`,
+   * or persisted user setting `autoResumeOnRestart === false`.
+   */
+  private shouldAutoResumeAnna(): boolean {
+    if (this.deps.options?.autoResumeAnna !== undefined) {
+      return this.deps.options.autoResumeAnna;
+    }
+    if (this.deps.options?.enabled === false) {
+      return false;
+    }
+    if (this.deps.repos.settings.isAutoResumeExplicitlyDisabled()) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Detects an interrupted ANNA global orchestrator turn from the persistent `recovery_tasks` ledger
+   * (or fallback crash-reconciled running turn), strictly honoring `settled` (`completed`) and
+   * `manual_stop` (`cancelled`) states.
+   */
+  private collectAnnaInterruptedCandidate(): RecoveryTaskRecord | null {
+    const existing = this.deps.repos.recovery.getByConversationKey("anna:global");
+    const annaTurn = this.deps.crashSnapshot.reconciledTurns.find((t) => t.scopeKind === "anna");
+
+    if (existing) {
+      if (existing.status === "cancelled" || existing.status === "exhausted" || existing.status === "failed") {
+        return null;
+      }
+      if (
+        existing.status === "active" ||
+        existing.status === "resuming" ||
+        existing.status === "waiting_network"
+      ) {
+        return existing;
+      }
+      // `completed` (settled): never resurrect unless a strictly newer turn crashed after settlement.
+      if (!annaTurn || annaTurn.startedAt <= existing.updatedAt) {
+        return null;
+      }
+    }
+
+    if (!this.deps.crashSnapshot.annaWasRunning && !annaTurn) {
+      return null;
+    }
+
+    const recent = this.deps.repos.messages.listHistory({
+      channel: "anna",
+      limit: 12,
+    }).messages;
+    const latestNonSystem = [...recent]
+      .reverse()
+      .find((m) => m.senderKind === "human" || m.senderKind === "anna");
+    if (
+      latestNonSystem &&
+      latestNonSystem.senderKind === "anna" &&
+      annaTurn &&
+      latestNonSystem.createdAt >= annaTurn.startedAt
+    ) {
+      return null;
+    }
+
+    const lastUserMsg = [...recent]
+      .reverse()
+      .find((m) => m.senderKind === "human" && m.contentMd.trim().length > 0);
+    const state = this.deps.repos.settings.get();
+    return this.deps.repos.recovery.recordTurnStart({
+      conversationKey: "anna:global",
+      channel: "anna",
+      projectId: null,
+      subAgentId: null,
+      turnId: annaTurn?.turnId ?? null,
+      originalPrompt: lastUserMsg?.contentMd ?? "继续完成服务重启前未完成的全局总控任务",
+      externalSid: state.annaExternalSid,
+      worktreePath: null,
+      maxRetries: this.maxAnnaAutoResumes,
+    });
+  }
+
+  /**
+   * C-237: First-class auto in-place recovery of interrupted ANNA global orchestrator turns (and
+   * unconsumed `anna:global` queued user messages) on daemon restart.
+   *
+   * Safety guards:
+   * - Strictly skips `completed` (`settled`) and `cancelled` (`manual_stop`) turns.
+   * - Enforces max `maxAnnaAutoResumes` (default 1) automatic recovery attempt per interrupted turn
+   *   to prevent restart loops; emits at most one amber warning when capped.
+   * - Preserves full `externalSid` session context and attaches concise `[ANNA Startup Recovery]` context.
+   */
+  private async autoResumeInterruptedAnna(report: StartupRecoveryReport): Promise<void> {
+    if (!this.shouldAutoResumeAnna() || this.stopped || this.deps.breaker.isActive()) return;
+    if (this.deps.commandBus.isConversationBusy("anna:global")) return;
+
+    const task = this.collectAnnaInterruptedCandidate();
+    const now = Date.now();
+    if (task) {
+      // 1. Stale record guard (> staleThresholdMs, default 24h)
+      if (now - task.updatedAt > this.staleThresholdMs) {
+        this.deps.repos.recovery.markFailed("anna:global", "stale_expired");
+        this.emitSystemNotice(
+          task,
+          "自动恢复",
+          "amber",
+          "检测到较早之前因服务重启中断的主控未完成任务（已超过自动恢复时效），已跳过自动拉起。原会话上下文已保留，如需继续请手动发送消息。",
+        );
+        report.skippedStale.push("anna:global");
+        return;
+      }
+
+      // 2. Single-recovery anti-loop guard (default max 1 attempt per interrupted turn)
+      const effectiveMax = Math.max(1, Math.min(task.maxRetries, this.maxAnnaAutoResumes));
+      if (task.attempts >= effectiveMax) {
+        this.deps.repos.recovery.markExhausted("anna:global", "max_retries_exceeded");
+        this.emitSystemNotice(
+          task,
+          "自动恢复",
+          "amber",
+          `检测到服务重启，但主控该中断回合已达到自动恢复上限（${task.attempts}/${effectiveMax} 次），为防止循环重启已停止自动续跑。原会话上下文已完整保留，请手动发送消息继续。`,
+        );
+        report.annaResumeCapped = true;
+        report.exhausted.push("anna:global");
+        return;
+      }
+
+      // 3. Network-disconnected turns still verify connectivity before dispatching
+      const isNetTask = task.reason === "network_disconnect" || task.status === "waiting_network";
+      if (isNetTask) {
+        const online = await this.deps.networkRecovery.probeConnectivity();
+        if (this.stopped || this.deps.breaker.isActive()) return;
+        if (!online) {
+          const hydrated = this.deps.networkRecovery.hydratePendingSession({
+            conversationKey: "anna:global",
+            channel: "anna",
+            projectId: null,
+            subAgentId: null,
+            externalSid: task.externalSid,
+            worktreePath: null,
+            originalPrompt: task.originalPrompt,
+            errorReason: task.errorReason ?? "网络未就绪",
+            attempts: task.attempts,
+            maxRetries: effectiveMax,
+            interruptedAt: task.createdAt,
+            notify: task.status !== "waiting_network",
+          });
+          if (hydrated.scheduled) {
+            report.deferredToNetwork.push("anna:global");
+          } else if (hydrated.exhausted) {
+            report.annaResumeCapped = true;
+            report.exhausted.push("anna:global");
+          }
+          return;
+        }
+      }
+
+      // 4. Cooldown guard when a custom maxAnnaAutoResumes > 1 re-attempts
+      if (task.attempts >= 1 && this.cooldownMs > 0) {
+        const elapsed = Date.now() - (task.lastAttemptAt ?? task.updatedAt);
+        const waitMs = Math.max(0, this.cooldownMs - elapsed);
+        if (waitMs > 0) {
+          await Bun.sleep(waitMs);
+          if (this.stopped || this.deps.breaker.isActive()) return;
+        }
+      }
+
+      const nextAttempts = task.attempts + 1;
+      this.deps.repos.recovery.markResuming("anna:global", nextAttempts);
+      this.deps.networkRecovery.setAttemptCount("anna:global", nextAttempts);
+
+      const noticeText = isNetTask
+        ? `服务已重启且网络已恢复，已自动原地续跑主控未完成请求（第 ${nextAttempts}/${effectiveMax} 次，保留原会话上下文）。`
+        : task.wasReplying
+          ? `检测到服务重启，主控回复中途被中断，已自动原地续跑未完成请求（第 ${nextAttempts}/${effectiveMax} 次，保留原会话上下文）。`
+          : `检测到服务重启，已自动原地恢复主控未完成请求（第 ${nextAttempts}/${effectiveMax} 次，保留原会话上下文）。`;
+      this.emitSystemNotice(task, isNetTask ? "网络恢复" : "自动恢复", "green", noticeText);
+
+      const target: QueueTarget = {
+        conversationKey: "anna:global",
+        channel: "anna",
+        projectId: null,
+        subAgentId: null,
+      };
+      this.deps.commandBus.dispatchRecoveryTurn(
+        target,
+        buildAnnaStartupRecoveryPrompt(task),
+        isNetTask ? "network_recovery" : "restart_recovery",
+      );
+      report.autoResumedAnna = true;
+      report.resumed.push("anna:global");
+      return;
+    }
+
+    // 5. No in-flight interrupted turn, but persisted unconsumed messages remain in `anna:global` chat_queue
+    if (this.deps.repos.chatQueue.count("anna:global") > 0) {
+      if (this.deps.commandBus.drainIdleQueue("anna:global")) {
+        report.annaDrainedQueue = true;
+        report.autoResumedAnna = true;
+        report.drainedQueues += 1;
+      }
+    }
   }
 
   /**

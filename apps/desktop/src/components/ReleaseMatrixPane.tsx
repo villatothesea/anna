@@ -40,11 +40,13 @@ import {
 import { resolveCardChrome } from "./BriefingBoard";
 import { AnnaButton } from "./Button";
 import { resolveProjectAvatarLogoUrl, SolarIcon } from "./Icons";
+import { MarkdownMessage } from "./MarkdownMessage";
 import {
   formatVersionLabel,
   inferNextSemverVersion,
   isReleaseRelevantCommit,
   resolveCardCommitEntries,
+  type ResolvedCommitEntry,
 } from "./ReleaseTimelinePane";
 import {
   isCreativeDeliveryCard,
@@ -918,6 +920,55 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
     if (pid) store.selectProjectWorkspace(pid);
     store.showDiffView(clean, { returnTo });
   };
+
+  const renderCommitRow = (entry: ResolvedCommitEntry, rowTestID: string) => (
+    <View
+      role="button"
+      testID={rowTestID}
+      onPress={() => openCommitDiff(entry.sha)}
+      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+      style={{
+        ...HOVER_TRANSITION,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        paddingHorizontal: 6,
+        paddingVertical: 3,
+        borderRadius: props.palette().radius.sm,
+        cursor: "pointer",
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+        <Text
+          style={{
+            fontFamily: FONT_MONO,
+            fontSize: fs(10.5),
+            fontWeight: "600",
+            color: props.palette().accentText,
+            flexShrink: 0,
+            fontVariant: ["tabular-nums"],
+          }}
+        >
+          {entry.shortSha}
+        </Text>
+        <Text
+          style={{
+            fontFamily: FONT_SANS,
+            fontSize: fs(11),
+            lineHeight: lh(15, 11),
+            color: props.palette().textSecondary,
+            numberOfLines: 1,
+            flex: 1,
+            minWidth: 0,
+          }}
+        >
+          {entry.subject}
+        </Text>
+      </View>
+      <SolarIcon name="diff" size={11} color={props.palette().textFaint} />
+    </View>
+  );
 
   const openReleaseAgentChat = (agentId: string | null) => {
     const pid = props.projectId();
@@ -2407,6 +2458,10 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                     return rowAcc().cells[f] !== "pending";
                   };
                   const isExpanded = () => expandedCardCode() === rowAcc().code;
+                  const cardCommits = () => resolveCardCommitEntries(rowAcc().card);
+                  const cardGoalSummary = () => rowAcc().card.goalSummary?.trim() ?? "";
+                  const cardFeedbackMd = () => rowAcc().card.feedbackMd?.trim() ?? "";
+                  const cardChangedFilesCount = () => rowAcc().card.changedFiles.length;
 
                   return (
                     <View
@@ -2452,6 +2507,11 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                           }}
                         >
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <SolarIcon
+                              name={isExpanded() ? "chevron-down" : "chevron-right"}
+                              size={10}
+                              color={props.palette().textFaint}
+                            />
                             <Text
                               style={{
                                 fontFamily: FONT_MONO,
@@ -2521,74 +2581,124 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                         </Each>
                       </View>
 
-                      {/* Optional 1-line Expanded Detail: Changed Files + View Diff + Exempt */}
+                      {/* Expanded Card Detail (aligned with ReleaseTimelinePane: goal, Markdown feedback, commits, changed files + actions) */}
                       <If when={isExpanded()}>
                         <View
                           testID={`release-matrix-card-detail-${rowAcc().code}`}
                           style={{
                             paddingHorizontal: 10,
-                            paddingVertical: 6,
+                            paddingVertical: 8,
                             backgroundColor: props.palette().bgSurface,
                             borderTopWidth: 1,
                             borderColor: props.palette().lineSubtle,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 8,
+                            gap: 6,
                           }}
                         >
-                          <Text
+                          <If when={Boolean(cardGoalSummary())}>
+                            <Text
+                              testID={`release-matrix-card-goal-${rowAcc().code}`}
+                              style={{
+                                fontFamily: FONT_SANS,
+                                fontSize: fs(11),
+                                lineHeight: lh(16, 11),
+                                color: props.palette().textSecondary,
+                              }}
+                            >
+                              {cardGoalSummary()}
+                            </Text>
+                          </If>
+                          <If when={Boolean(cardFeedbackMd())}>
+                            <View testID={`release-matrix-card-feedback-${rowAcc().code}`}>
+                              <MarkdownMessage
+                                markdown={cardFeedbackMd}
+                                store={store}
+                                palette={props.palette}
+                                themeMode={props.themeMode}
+                                locale={() => store.locale()}
+                                surface="compact"
+                                basePath={() => project()?.path}
+                                sourceProjectId={() => rowAcc().card.projectId}
+                              />
+                            </View>
+                          </If>
+                          <If when={cardCommits().length > 0}>
+                            <View
+                              testID={`release-matrix-card-commits-${rowAcc().code}`}
+                              style={{ gap: 1 }}
+                            >
+                              <Each of={cardCommits()} key={(e) => e.sha}>
+                                {(entryAcc) =>
+                                  renderCommitRow(
+                                    entryAcc(),
+                                    `release-matrix-card-commit-${rowAcc().code}-${entryAcc().shortSha}`,
+                                  )
+                                }
+                              </Each>
+                            </View>
+                          </If>
+                          <View
                             style={{
-                              fontFamily: FONT_MONO,
-                              fontSize: fs(10),
-                              color: props.palette().textMuted,
-                              flex: 1,
-                              minWidth: 0,
-                              numberOfLines: 1,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              paddingTop: 2,
                             }}
                           >
-                            {rowAcc().changedFilesSummary
-                              ? t(store.locale(), "releaseMatrix.cardChangedFiles", {
-                                  files: rowAcc().changedFilesSummary,
-                                })
-                              : rowAcc().shortCommit}
-                          </Text>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                            <View
-                              role="button"
-                              testID={`release-matrix-card-diff-${rowAcc().code}`}
-                              onPress={() => openCardDiff(rowAcc().card)}
-                              hoverStyle={{ opacity: 0.78 }}
-                              style={{ flexDirection: "row", alignItems: "center", gap: 3, cursor: "pointer" }}
+                            <Text
+                              testID={`release-matrix-card-files-${rowAcc().code}`}
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10),
+                                color: props.palette().textFaint,
+                                flex: 1,
+                                minWidth: 0,
+                                numberOfLines: 1,
+                              }}
                             >
-                              <SolarIcon name="diff" size={11} color={props.palette().accentText} />
-                              <Text
-                                style={{
-                                  fontFamily: FONT_SANS,
-                                  fontSize: fs(10.5),
-                                  fontWeight: "600",
-                                  color: props.palette().accentText,
-                                }}
+                              {cardChangedFilesCount() > 0
+                                ? `${t(store.locale(), "releaseTimeline.changedFilesCount", {
+                                    count: cardChangedFilesCount(),
+                                  })}${rowAcc().changedFilesSummary ? ` · ${rowAcc().changedFilesSummary}` : ""}`
+                                : rowAcc().shortCommit}
+                            </Text>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                              <View
+                                role="button"
+                                testID={`release-matrix-card-diff-${rowAcc().code}`}
+                                onPress={() => openCardDiff(rowAcc().card)}
+                                hoverStyle={{ opacity: 0.78 }}
+                                style={{ flexDirection: "row", alignItems: "center", gap: 3, cursor: "pointer" }}
                               >
-                                {t(store.locale(), "releaseTimeline.viewDiff")}
-                              </Text>
-                            </View>
-                            <View
-                              role="button"
-                              testID={`release-matrix-card-exempt-${rowAcc().code}`}
-                              onPress={() => void handleExemptCard(rowAcc().card)}
-                              hoverStyle={{ opacity: 0.78 }}
-                              style={{ cursor: "pointer" }}
-                            >
-                              <Text
-                                style={{
-                                  fontFamily: FONT_SANS,
-                                  fontSize: fs(10.5),
-                                  color: props.palette().textMuted,
-                                }}
+                                <SolarIcon name="diff" size={11} color={props.palette().accentText} />
+                                <Text
+                                  style={{
+                                    fontFamily: FONT_SANS,
+                                    fontSize: fs(10.5),
+                                    fontWeight: "600",
+                                    color: props.palette().accentText,
+                                  }}
+                                >
+                                  {t(store.locale(), "releaseTimeline.viewDiff")}
+                                </Text>
+                              </View>
+                              <View
+                                role="button"
+                                testID={`release-matrix-card-exempt-${rowAcc().code}`}
+                                onPress={() => void handleExemptCard(rowAcc().card)}
+                                hoverStyle={{ opacity: 0.78 }}
+                                style={{ cursor: "pointer" }}
                               >
-                                {t(store.locale(), "releaseMatrix.cardExemptBtn")}
-                              </Text>
+                                <Text
+                                  style={{
+                                    fontFamily: FONT_SANS,
+                                    fontSize: fs(10.5),
+                                    color: props.palette().textMuted,
+                                  }}
+                                >
+                                  {t(store.locale(), "releaseMatrix.cardExemptBtn")}
+                                </Text>
+                              </View>
                             </View>
                           </View>
                         </View>

@@ -450,6 +450,24 @@ test("createTimelineFollowController & shiftEpochRowLayouts: immune to viewportH
   expect(shiftedWithLoadEarlier!["m-2"]).toEqual({ y: 44, h: 200 });
   expect(shiftedWithLoadEarlier!["m-3"]).toEqual({ y: 254, h: 150 });
 
+  // C-235: short evicted head message (h=28 -> m-2 at y=42 < 44px Load-Earlier button) MUST still
+  // translate surviving rows instead of returning null and un-virtualizing all 50 rows in a flash.
+  const shiftedShortHead = shiftEpochRowLayouts({
+    prevEpoch: "global:m-1",
+    nextEpoch: "global:m-2",
+    convKey: "global",
+    prevRects: {
+      "m-1": { y: 0, h: 28 },
+      "m-2": { y: 42, h: 200 },
+      "m-3": { y: 256, h: 150 },
+    },
+    nextMessages: [{ id: "m-2" }, { id: "m-3" }, { id: "m-4" }],
+    defaultFirstRowY: 44,
+  });
+  expect(shiftedShortHead).not.toBeNull();
+  expect(shiftedShortHead!["m-2"]).toEqual({ y: 44, h: 200 });
+  expect(shiftedShortHead!["m-3"]).toEqual({ y: 258, h: 150 });
+
   ctrl.dispose();
 });
 
@@ -530,4 +548,93 @@ test("C-215 Zero vertical oscillation E2E: stale-height virtualization boundary,
   expect(inversions).toBe(0);
   expect(Math.max(...gaps.map((g) => Math.abs(g)))).toBeLessThanOrEqual(4);
   expect(new Set(composerHeights)).toEqual(new Set([44]));
+}, 45_000);
+
+test("C-235 Zero message-list flicker E2E: rapid consecutive sends & streaming interjections over 60 rich Markdown messages stay free of virtualization oscillation and layout storms", async () => {
+  const app = await open("./chatRapidSendFlicker.fixture.tsx", {
+    width: 960,
+    height: 760,
+    platform: "windows",
+  });
+  await app.wait(150);
+
+  // Part 1: 6 consecutive rapid sends across the 50-item sliding window with 2-pass rich Markdown
+  // messages (code blocks + lists). Before C-235, parent onContentLayout + unshifted columnHeight
+  // triggered an infinite virtualization loop (~875 commits / ~60,385 layouts / 293 bounces).
+  const wc0 = app.workCounts();
+  let placeholderFlashes = 0;
+  for (let s = 1; s <= 6; s += 1) {
+    await app.press("id:rapid-btn-append-human");
+    const colHs: number[] = [];
+    const colYs: number[] = [];
+    for (let f = 0; f < 4; f += 1) {
+      await app.wait(16);
+      const sb = app.layout("id:chat-message-scroll");
+      const col = app.layout("id:chat-stream-column");
+      expect(sb).not.toBeNull();
+      expect(col).not.toBeNull();
+      colHs.push(Math.round(col!.height));
+      colYs.push(Math.round(col!.y));
+      for (let idNum = 56; idNum <= 60 + s; idNum += 1) {
+        const box = app.layout(`id:chat-msg-row-rapid-m-${idNum}`);
+        if (box && box.y + box.height > sb!.y + 4 && box.y < sb!.y + sb!.height - 4 && box.width <= 2) {
+          placeholderFlashes += 1;
+        }
+      }
+    }
+    // Zero post-send height/offset oscillation across consecutive frames
+    expect(new Set(colHs).size).toBe(1);
+    expect(new Set(colYs).size).toBe(1);
+    const m = getBottomMetrics(app);
+    expect(Math.abs(m.gapPx!)).toBeLessThanOrEqual(4);
+    expect(m.jumpBtnVisible).toBe(false);
+  }
+  const wc1 = app.workCounts();
+  const rapidCommits = wc1.commits - wc0.commits;
+  const rapidLayouts = wc1.layouts - wc0.layouts;
+  expect(placeholderFlashes).toBe(0);
+  expect(rapidCommits).toBeLessThanOrEqual(24);
+  expect(rapidLayouts).toBeLessThanOrEqual(800);
+
+  // Part 2: Rapid Composer Enter sends + streaming interjection (opt-human -> server echo,
+  // QueueStrip viewport shrink, StreamingToolTicker, streaming deltas, final rich reply).
+  const wc2 = app.workCounts();
+  for (let i = 1; i <= 3; i += 1) {
+    await app.type("id:chat-composer-input", `连续发送测试 #${i}`);
+    await app.keyboard.press("enter");
+    await app.wait(40);
+    const m = getBottomMetrics(app);
+    expect(Math.abs(m.gapPx!)).toBeLessThanOrEqual(4);
+    expect(m.jumpBtnVisible).toBe(false);
+  }
+
+  await app.press("id:rapid-btn-start-stream-and-interject");
+  await app.wait(40);
+  await app.press("id:rapid-btn-delta");
+  await app.wait(30);
+  await app.press("id:rapid-btn-delta");
+  await app.wait(30);
+  await app.press("id:rapid-btn-finish-reply");
+  await app.wait(60);
+
+  const settleHs: number[] = [];
+  const settleYs: number[] = [];
+  const settleCommitsStart = app.workCounts().commits;
+  for (let f = 0; f < 6; f += 1) {
+    await app.wait(20);
+    const col = app.layout("id:chat-stream-column");
+    expect(col).not.toBeNull();
+    settleHs.push(Math.round(col!.height));
+    settleYs.push(Math.round(col!.y));
+  }
+  const settleCommitDelta = app.workCounts().commits - settleCommitsStart;
+  const wc3 = app.workCounts();
+  expect(settleCommitDelta).toBeLessThanOrEqual(2);
+  expect(new Set(settleHs).size).toBe(1);
+  expect(new Set(settleYs).size).toBe(1);
+  // 27 typed chars + 3 Enter sends + streaming pacer frames + echo + finish (~52 commits, zero storm)
+  expect(wc3.commits - wc2.commits).toBeLessThanOrEqual(80);
+  const finalM = getBottomMetrics(app);
+  expect(Math.abs(finalM.gapPx!)).toBeLessThanOrEqual(4);
+  expect(finalM.jumpBtnVisible).toBe(false);
 }, 45_000);

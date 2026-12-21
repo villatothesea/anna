@@ -23,6 +23,7 @@ export interface RecoveryTaskRecord {
   reason: RecoveryTaskReason;
   status: RecoveryTaskStatus;
   errorReason: string | null;
+  wasReplying: boolean;
   attempts: number;
   maxRetries: number;
   createdAt: number;
@@ -42,6 +43,7 @@ interface RecoveryTaskRow {
   reason: RecoveryTaskReason;
   status: RecoveryTaskStatus;
   error_reason: string | null;
+  was_replying?: number;
   attempts: number;
   max_retries: number;
   created_at: number;
@@ -61,6 +63,21 @@ export interface RecordTurnStartInput {
   maxRetries?: number;
   /** When true (or when the row is currently `resuming`), keep the original prompt & attempt count. */
   isRecoveryResume?: boolean;
+  /** Whether the turn had already started streaming visible reply text. */
+  wasReplying?: boolean;
+}
+
+export interface MarkRestartPendingInput {
+  conversationKey: string;
+  channel: RecoveryChannel;
+  projectId: string | null;
+  subAgentId: string | null;
+  turnId?: string | null;
+  originalPrompt: string;
+  externalSid: string | null;
+  worktreePath?: string | null;
+  wasReplying?: boolean;
+  maxRetries?: number;
 }
 
 export interface MarkWaitingNetworkInput {
@@ -99,6 +116,7 @@ export class RecoveryRepo {
       reason: row.reason,
       status: row.status,
       errorReason: row.error_reason,
+      wasReplying: Boolean(row.was_replying),
       attempts: row.attempts,
       maxRetries: row.max_retries,
       createdAt: row.created_at,
@@ -154,15 +172,16 @@ export class RecoveryRepo {
       : Math.max(1, input.maxRetries ?? DEFAULT_RECOVERY_MAX_RETRIES);
     const createdAt = preserve ? existing!.createdAt : now;
     const lastAttemptAt = preserve ? existing!.lastAttemptAt : null;
+    const wasReplying = input.wasReplying ? 1 : 0;
 
     this.sqlite.db
       .query(
         `INSERT INTO recovery_tasks (
            conversation_key, channel, project_id, sub_agent_id, turn_id,
            original_prompt, external_sid, worktree_path,
-           reason, status, error_reason, attempts, max_retries,
+           reason, status, error_reason, was_replying, attempts, max_retries,
            created_at, updated_at, last_attempt_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 'active', NULL, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 'active', NULL, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (conversation_key) DO UPDATE SET
            channel = excluded.channel,
            project_id = excluded.project_id,
@@ -174,6 +193,7 @@ export class RecoveryRepo {
            reason = 'running',
            status = 'active',
            error_reason = NULL,
+           was_replying = excluded.was_replying,
            attempts = excluded.attempts,
            max_retries = excluded.max_retries,
            created_at = excluded.created_at,
@@ -189,6 +209,104 @@ export class RecoveryRepo {
         originalPrompt,
         externalSid,
         worktreePath,
+        wasReplying,
+        attempts,
+        maxRetries,
+        createdAt,
+        now,
+        lastAttemptAt,
+      );
+
+    return this.getByConversationKey(input.conversationKey)!;
+  }
+
+  /** Marks an active/resuming turn as having entered `replying` (streaming visible text) state. */
+  public markReplying(conversationKey: string, turnId?: string | null): void {
+    const now = Date.now();
+    if (turnId) {
+      this.sqlite.db
+        .query(
+          `UPDATE recovery_tasks
+           SET was_replying = 1, updated_at = ?
+           WHERE conversation_key = ?
+             AND status IN ('active', 'resuming')
+             AND (turn_id IS NULL OR turn_id = ?)`,
+        )
+        .run(now, conversationKey, turnId);
+    } else {
+      this.sqlite.db
+        .query(
+          `UPDATE recovery_tasks
+           SET was_replying = 1, updated_at = ?
+           WHERE conversation_key = ?
+             AND status IN ('active', 'resuming')`,
+        )
+        .run(now, conversationKey);
+    }
+  }
+
+  /**
+   * Persists an in-flight turn interrupted by a graceful hot restart so the successor daemon can
+   * resume it in place, while strictly preserving prior `attempts` / `createdAt` to prevent loops.
+   */
+  public markRestartPending(input: MarkRestartPendingInput): RecoveryTaskRecord {
+    const now = Date.now();
+    const existing = this.getByConversationKey(input.conversationKey);
+    const keepActiveMeta = Boolean(
+      existing &&
+        (existing.status === "active" || existing.status === "resuming"),
+    );
+    const originalPrompt =
+      keepActiveMeta && existing!.originalPrompt.trim().length > 0
+        ? existing!.originalPrompt
+        : input.originalPrompt;
+    const externalSid = input.externalSid ?? (keepActiveMeta ? existing!.externalSid : null);
+    const worktreePath = input.worktreePath ?? (keepActiveMeta ? existing!.worktreePath : null);
+    const turnId = input.turnId ?? (keepActiveMeta ? existing!.turnId : null);
+    const attempts = keepActiveMeta ? existing!.attempts : 0;
+    const maxRetries = keepActiveMeta
+      ? existing!.maxRetries
+      : Math.max(1, input.maxRetries ?? DEFAULT_RECOVERY_MAX_RETRIES);
+    const createdAt = keepActiveMeta ? existing!.createdAt : now;
+    const lastAttemptAt = keepActiveMeta ? existing!.lastAttemptAt : null;
+    const wasReplying = (keepActiveMeta && existing!.wasReplying) || input.wasReplying ? 1 : 0;
+
+    this.sqlite.db
+      .query(
+        `INSERT INTO recovery_tasks (
+           conversation_key, channel, project_id, sub_agent_id, turn_id,
+           original_prompt, external_sid, worktree_path,
+           reason, status, error_reason, was_replying, attempts, max_retries,
+           created_at, updated_at, last_attempt_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'restart_pending', 'active', NULL, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (conversation_key) DO UPDATE SET
+           channel = excluded.channel,
+           project_id = excluded.project_id,
+           sub_agent_id = excluded.sub_agent_id,
+           turn_id = excluded.turn_id,
+           original_prompt = excluded.original_prompt,
+           external_sid = excluded.external_sid,
+           worktree_path = excluded.worktree_path,
+           reason = 'restart_pending',
+           status = 'active',
+           error_reason = NULL,
+           was_replying = excluded.was_replying,
+           attempts = excluded.attempts,
+           max_retries = excluded.max_retries,
+           created_at = excluded.created_at,
+           updated_at = excluded.updated_at,
+           last_attempt_at = excluded.last_attempt_at`,
+      )
+      .run(
+        input.conversationKey,
+        input.channel,
+        input.projectId,
+        input.subAgentId,
+        turnId,
+        originalPrompt,
+        externalSid,
+        worktreePath,
+        wasReplying,
         attempts,
         maxRetries,
         createdAt,

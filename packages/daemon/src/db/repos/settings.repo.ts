@@ -367,6 +367,17 @@ export class SettingsRepo {
     return normalizeReleaseAutoArchiveHours(ext.releaseAutoArchiveHours);
   }
 
+  /**
+   * True ONLY when the user/caller explicitly persisted `autoResumeOnRestart: false` in settings.
+   * Returns `false` when unset (default), so C-237 ANNA startup recovery runs by default while
+   * still strictly honoring explicit opt-out.
+   */
+  public isAutoResumeExplicitlyDisabled(): boolean {
+    const row = this.readRow();
+    const ext = safeJsonParse<SettingsExtBlob>(row.settings_ext_json, {});
+    return ext.autoResumeOnRestart === false;
+  }
+
   /** Current user display name (trimmed), or `undefined` when unset → agents address the user neutrally. */
   public getUserName(): string | undefined {
     const row = this.readRow();

@@ -948,13 +948,15 @@ export function shiftEpochRowLayouts(params: {
   if (!shiftedFirstRect) return null;
 
   const prevFirstId = params.prevEpoch.slice(prefix.length);
+  if (nextFirstId === prevFirstId) return null;
   const prevFirstY = params.prevRects[prevFirstId]?.y;
+  if (prevFirstY !== undefined && shiftedFirstRect.y <= prevFirstY) return null;
   const baseY =
     prevFirstY !== undefined
       ? Math.max(prevFirstY, params.defaultFirstRowY)
       : params.defaultFirstRowY;
   const shiftY = shiftedFirstRect.y - baseY;
-  if (shiftY <= 0) return null;
+  if (prevFirstY === undefined && shiftY <= 0) return null;
 
   const nextRects: Record<string, RowLayoutRect> = {};
   let count = 0;
@@ -2896,6 +2898,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       const curKey = conversationKey();
       if (!visible) {
         cancelProgressiveHydration();
+        pendingMeasureAfterMount.clear();
         saveScrollSnapshot(curKey);
         follow.onVisibilityChange(false);
         const hiddenCap = paneLevel === "agent" ? HOT_AGENT_HIDDEN_WINDOW : INITIAL_RENDER_WINDOW;
@@ -2967,13 +2970,23 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     epoch: untracked(currentLayoutEpoch),
     rects: {},
   });
+  // Frame-atomic layout geometry for virtualization & minimap (C-235):
+  // Native `nsh` dispatches `onLayout` top-down (`<Scroll>` -> `chat-stream-column` -> `chat-msg-row-*`)
+  // within the same JS turn. Coalescing `virtViewportHeight`, `virtColumnHeight`, and all row `rects`
+  // into a single microtask `batch()` guarantees `virtualizedRowIds` never evaluates against a
+  // half-updated frame where parent `columnHeight` changed before child row `onLayout`s arrived.
+  const virtViewportHeight = signal(0);
+  const virtColumnHeight = signal(0);
+  let pendingVirtViewportHeight: number | null = null;
+  let pendingVirtColumnHeight: number | null = null;
+  let geomFlushScheduled = false;
+  let geomFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  let geomDisposed = false;
+
   const widthResizeSettleTick = signal(0);
   let widthResizeUntilMs = 0;
   let widthResizeSettleTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingContentHeightAfterResize: number | null = null;
-  let rowBatchRaf: number | undefined;
-  let rowBatchTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingRowBatchCb: (() => void) | null = null;
 
   const cancelWidthResizeSettle = () => {
     if (widthResizeSettleTimer !== undefined) {
@@ -2983,27 +2996,69 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
   };
 
   const cancelPendingRowBatch = () => {
-    if (rowBatchRaf !== undefined && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(rowBatchRaf);
-      rowBatchRaf = undefined;
-    }
-    if (rowBatchTimer !== undefined) {
-      clearTimeout(rowBatchTimer);
-      rowBatchTimer = undefined;
+    geomFlushScheduled = false;
+    if (geomFlushTimer !== undefined) {
+      clearTimeout(geomFlushTimer);
+      geomFlushTimer = undefined;
     }
   };
 
+  const flushLayoutGeometry = () => {
+    geomFlushScheduled = false;
+    if (geomFlushTimer !== undefined) {
+      clearTimeout(geomFlushTimer);
+      geomFlushTimer = undefined;
+    }
+    if (geomDisposed) return;
+    if (Date.now() < widthResizeUntilMs) {
+      geomFlushScheduled = true;
+      geomFlushTimer = setTimeout(flushLayoutGeometry, 48);
+      return;
+    }
+    const nextVh = pendingVirtViewportHeight;
+    const nextColH = pendingVirtColumnHeight;
+    pendingVirtViewportHeight = null;
+    pendingVirtColumnHeight = null;
+    batch(() => {
+      if (
+        nextVh !== null &&
+        nextVh > 0 &&
+        Math.abs(nextVh - untracked(virtViewportHeight)) >= 0.5
+      ) {
+        virtViewportHeight.set(nextVh);
+      }
+      if (
+        nextColH !== null &&
+        nextColH > 0 &&
+        Math.abs(nextColH - untracked(virtColumnHeight)) >= 1
+      ) {
+        virtColumnHeight.set(nextColH);
+      }
+      rowLayoutBatcher.flush();
+    });
+  };
+
+  const scheduleLayoutGeometryFlush = () => {
+    if (geomDisposed) return;
+    if (Date.now() < widthResizeUntilMs) {
+      if (geomFlushTimer !== undefined) {
+        clearTimeout(geomFlushTimer);
+      }
+      geomFlushScheduled = true;
+      geomFlushTimer = setTimeout(flushLayoutGeometry, 48);
+      return;
+    }
+    if (geomFlushScheduled) return;
+    geomFlushScheduled = true;
+    queueMicrotask(flushLayoutGeometry);
+  };
+
   const deferPendingRowBatchDuringWidthResize = () => {
-    if (pendingRowBatchCb === null) return;
-    const cb = pendingRowBatchCb;
-    cancelPendingRowBatch();
-    rowBatchTimer = setTimeout(() => {
-      rowBatchTimer = undefined;
-      const nextCb = pendingRowBatchCb;
-      pendingRowBatchCb = null;
-      nextCb?.();
-    }, 48);
-    pendingRowBatchCb = cb;
+    if (!geomFlushScheduled) return;
+    if (geomFlushTimer !== undefined) {
+      clearTimeout(geomFlushTimer);
+    }
+    geomFlushTimer = setTimeout(flushLayoutGeometry, 48);
   };
 
   const markHorizontalWidthResize = () => {
@@ -3017,28 +3072,13 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       pendingContentHeightAfterResize = null;
       if (deferredH !== null) {
         follow.onContentLayout(deferredH, untracked(isPaneVisible));
+        pendingVirtColumnHeight = deferredH;
       }
-      widthResizeSettleTick.update((n) => n + 1);
+      batch(() => {
+        flushLayoutGeometry();
+        widthResizeSettleTick.update((n) => n + 1);
+      });
     }, 64);
-  };
-
-  const scheduleRowLayoutFlush = (cb: () => void) => {
-    cancelPendingRowBatch();
-    pendingRowBatchCb = cb;
-    if (Date.now() < widthResizeUntilMs) {
-      rowBatchTimer = setTimeout(() => {
-        rowBatchTimer = undefined;
-        const nextCb = pendingRowBatchCb;
-        pendingRowBatchCb = null;
-        nextCb?.();
-      }, 48);
-      return;
-    }
-    queueMicrotask(() => {
-      const nextCb = pendingRowBatchCb;
-      pendingRowBatchCb = null;
-      nextCb?.();
-    });
   };
 
   const rowLayoutBatcher = createRowLayoutBatcher(
@@ -3052,13 +3092,29 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         return { epoch: cur.epoch, rects: nextRects };
       });
     },
-    scheduleRowLayoutFlush,
+    () => scheduleLayoutGeometryFlush(),
   );
   cleanup(() => {
+    geomDisposed = true;
     cancelWidthResizeSettle();
     cancelPendingRowBatch();
     rowLayoutBatcher.dispose();
   });
+
+  const virtMaxScrollOffset = computed(() =>
+    Math.max(
+      0,
+      CONTENT_PAD_TOP +
+        virtColumnHeight() +
+        CONTENT_PAD_BOTTOM -
+        (virtViewportHeight() || sessionCache.lastViewportHeight),
+    ),
+  );
+  const virtViewportTop = computed(() =>
+    follow.followMode()
+      ? virtMaxScrollOffset()
+      : Math.min(follow.scrollOffsetY(), virtMaxScrollOffset()),
+  );
 
   const getStableRowHeight = (rowId: string): number => {
     const cur = untracked(rowLayouts);
@@ -3070,8 +3126,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
 
   // Rows that just transitioned `virtualized -> mounted` and are awaiting their first real
   // post-mount `onLayout`. While non-empty, `virtualizedRowIds` refuses to newly virtualize any
-  // row so synchronous `columnHeight` growth can never bounce a stale-height row back into
-  // virtualization before its true height commits (eliminating high-speed vertical oscillation).
+  // row so intra-tick updates never bounce a newly mounted row before its real height commits.
   const pendingMeasureAfterMount = new Set<string>();
 
   const recordRowLayout = (id: string, y: number, h: number, isPlaceholder = false) => {
@@ -3091,8 +3146,8 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     if (msgs.length > 0 && msgs[0]!.id === id && y >= 0) {
       getConvRowHeightEntry(sessionCache, convKey, lastViewportWidth).firstRowY = y;
     }
-    const wasPendingMount = !isPlaceholder && pendingMeasureAfterMount.delete(id);
     if (!isPlaceholder) {
+      pendingMeasureAfterMount.delete(id);
       setConvRowHeight(sessionCache, convKey, lastViewportWidth, id, h);
     } else if (pendingMeasureAfterMount.has(id)) {
       return;
@@ -3110,38 +3165,12 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         rects: seeded.epoch === curEpoch && seeded.totalH > 0 ? { ...seeded.rects } : {},
       });
     }
-    // Commit real (non-placeholder) height deltas synchronously outside horizontal drag, and shift
-    // subsequent cached row `y` coordinates by `heightDelta` so `(y + h) - viewportTop` stays
-    // invariant in the same turn without a 1-frame stale-geometry bounce.
-    if (!isPlaceholder && (wasPendingMount || heightChanged) && Date.now() >= widthResizeUntilMs) {
-      rowLayoutBatcher.delete(id);
-      rowLayouts.update((cur) => {
-        if (cur.epoch !== curEpoch) return cur;
-        const prevRect = cur.rects[id];
-        if (prevRect && prevRect.y === y && prevRect.h === h) return cur;
-        const nextRects: Record<string, RowLayoutRect> = { ...cur.rects, [id]: { y, h } };
-        if (prevRect && Math.abs(h - prevRect.h) > 4) {
-          const deltaH = h - prevRect.h;
-          const idx = msgs.findIndex((m) => m.id === id);
-          if (idx >= 0) {
-            for (let i = idx + 1; i < msgs.length; i += 1) {
-              const sibId = msgs[i]!.id;
-              const sibRect = nextRects[sibId];
-              if (sibRect) {
-                nextRects[sibId] = { y: Math.max(0, sibRect.y + deltaH), h: sibRect.h };
-              }
-            }
-          }
-        }
-        return { epoch: cur.epoch, rects: nextRects };
-      });
-      return;
-    }
     rowLayoutBatcher.record(id, y, h);
   };
 
   // Invalidate stale `y` coordinates whenever the rendered window head changes within the same
-  // conversation. When the tail window slides forward on message append, shift surviving rows synchronously.
+  // conversation. When the tail window slides forward on message append, shift surviving rows AND
+  // `virtColumnHeight` together in one `batch()` so `r.y - vt` stays invariant until native layout lands.
   effect(() => {
     const epoch = currentLayoutEpoch();
     untracked(() => {
@@ -3151,16 +3180,31 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       if (seeded.epoch === epoch && seeded.totalH > 0) return;
       cancelPendingRowBatch();
       rowLayoutBatcher.clear();
+      pendingVirtColumnHeight = null;
+      const nextMsgs = messagesToRender();
       const shifted = shiftEpochRowLayouts({
         prevEpoch: prev.epoch,
         nextEpoch: epoch,
         convKey: conversationKey(),
         prevRects: prev.rects,
-        nextMessages: messagesToRender(),
+        nextMessages: nextMsgs,
         defaultFirstRowY: canLoadEarlier() ? 44 : 0,
       });
       if (shifted) {
-        rowLayouts.set({ epoch, rects: shifted });
+        const nextFirstId = nextMsgs[0]?.id;
+        const prevFirstRect = nextFirstId ? prev.rects[nextFirstId] : undefined;
+        const shiftedFirstRect = nextFirstId ? shifted[nextFirstId] : undefined;
+        const shiftY =
+          prevFirstRect && shiftedFirstRect ? prevFirstRect.y - shiftedFirstRect.y : 0;
+        batch(() => {
+          rowLayouts.set({ epoch, rects: shifted });
+          if (shiftY !== 0) {
+            const curColH = untracked(virtColumnHeight);
+            if (curColH > 0) {
+              virtColumnHeight.set(Math.max(0, curColH - shiftY));
+            }
+          }
+        });
         return;
       }
       rowLayouts.set({ epoch, rects: {} });
@@ -3185,6 +3229,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       cancelHiddenTrim();
       cancelPendingRowBatch();
       rowLayoutBatcher.clear();
+      pendingVirtColumnHeight = null;
       pendingMeasureAfterMount.clear();
 
       const all = allMessages();
@@ -3227,6 +3272,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         }
         if (!isHydratedRevisit) {
           rowLayouts.set({ epoch: nextEpoch, rects: {} });
+          virtColumnHeight.set(0);
         }
         prevAllMessagesCount = total;
         follow.resetForConversation(savedScroll, isPaneVisible());
@@ -3422,7 +3468,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     widthResizeSettleTick();
     if (!isPaneVisible() && prev) return prev;
     if (prev && Date.now() < widthResizeUntilMs) return prev;
-    const vh = follow.viewportHeight() || sessionCache.lastViewportHeight;
+    const vh = virtViewportHeight() || sessionCache.lastViewportHeight;
     const epochLayouts = rowLayouts();
     const curEpoch = currentLayoutEpoch();
     const seeded = seededEpochState();
@@ -3432,7 +3478,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     const top =
       hasSeededEpoch && follow.followMode()
         ? Math.max(0, CONTENT_PAD_TOP + seeded.totalH + CONTENT_PAD_BOTTOM - vh)
-        : follow.viewportTop();
+        : virtViewportTop();
     const bottom = top + vh;
     const out = new Set<string>();
     if (vh <= 0) {
@@ -3457,10 +3503,10 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     return out;
   });
 
-  // Hysteresis overscan band (140px exit vs 280px enter) makes boundary oscillation
-  // mathematically impossible even when a mounted code-block adjusts height by ~115pt.
-  const VIRTUALIZE_ENTER_OVERSCAN_PX = 240;
-  const VIRTUALIZE_EXIT_OVERSCAN_PX = 110;
+  // Wide hysteresis overscan band (120px exit vs 320px enter = 200px deadband) paired with
+  // frame-atomic geometry flushing makes virtualization boundary oscillation impossible.
+  const VIRTUALIZE_ENTER_OVERSCAN_PX = 320;
+  const VIRTUALIZE_EXIT_OVERSCAN_PX = 120;
   const VIRTUALIZE_KEEP_TAIL = 2;
 
   // Track previous conversation & window length inside `virtualizedRowIds` itself (since computeds
@@ -3474,7 +3520,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     widthResizeSettleTick();
     if (!isPaneVisible() && prev) return prev;
     if (prev && Date.now() < widthResizeUntilMs) return prev;
-    const vh = follow.viewportHeight() || sessionCache.lastViewportHeight;
+    const vh = virtViewportHeight() || sessionCache.lastViewportHeight;
     const msgs = messagesToRender();
     const convKey = conversationKey();
     const curEpoch = currentLayoutEpoch();
@@ -3524,7 +3570,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       const vt =
         hasSeededEpoch && follow.followMode()
           ? Math.max(0, CONTENT_PAD_TOP + seeded.totalH + CONTENT_PAD_BOTTOM - vh)
-          : follow.viewportTop();
+          : virtViewportTop();
       const enterTop = vt - VIRTUALIZE_ENTER_OVERSCAN_PX;
       const enterBottom = vt + vh + VIRTUALIZE_ENTER_OVERSCAN_PX;
       const exitTop = vt - VIRTUALIZE_EXIT_OVERSCAN_PX;
@@ -3661,7 +3707,12 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
           if (nextH > 0) {
             sessionCache.lastViewportHeight = nextH;
           }
-          follow.onViewportLayout(e.bounds.size.height, untracked(isPaneVisible));
+          const visible = untracked(isPaneVisible);
+          follow.onViewportLayout(e.bounds.size.height, visible);
+          if (visible && e.bounds.size.height > 0) {
+            pendingVirtViewportHeight = e.bounds.size.height;
+            scheduleLayoutGeometryFlush();
+          }
         }}
       >
         <View
@@ -3671,7 +3722,12 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
               pendingContentHeightAfterResize = e.bounds.size.height;
               return;
             }
-            follow.onContentLayout(e.bounds.size.height, untracked(isPaneVisible));
+            const visible = untracked(isPaneVisible);
+            follow.onContentLayout(e.bounds.size.height, visible);
+            if (visible && e.bounds.size.height > 0) {
+              pendingVirtColumnHeight = e.bounds.size.height;
+              scheduleLayoutGeometryFlush();
+            }
           }}
           style={{ width: "100%", maxWidth: 800, gap: CHAT_STREAM_ROW_GAP }}
         >
@@ -3751,7 +3807,8 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
                   testID={`chat-msg-row-${rowId}`}
                   style={isVirt() ? { width: 1, height: cachedH() } : undefined}
                   onLayout={(e) => {
-                    if (untracked(isVirt)) {
+                    const isPlaceholder = untracked(isVirt) || e.bounds.size.width <= 2;
+                    if (isPlaceholder) {
                       // Keep `y` synchronized when rows above shift (upward prepend, expand, resize)
                       // while preserving the measured un-virtualized height.
                       const prevH = getStableRowHeight(rowId);

@@ -135,6 +135,14 @@ export function buildBootLogoGlyphSpecs(): BootLogoGlyphSpec[] {
   });
 }
 
+/** Returns true only while boot is still trying to reach annad (connecting/offline), never during post-connect sync. */
+export function isBootOfflineEligible(progress: Pick<BootProgress, "ready" | "stageKey">): boolean {
+  return (
+    !progress.ready &&
+    (progress.stageKey === "boot.stage.connecting" || progress.stageKey === "boot.stage.offline")
+  );
+}
+
 /** Formats optional structured stage detail into localized subtitle copy. */
 export function formatBootDetail(progress: BootProgress, locale: Locale): string | null {
   const raw = progress.detail?.trim();
@@ -321,12 +329,27 @@ export function BootSplash(props: BootSplashProps) {
     const threshold = Math.max(50, props.offlineThresholdMs ?? BOOT_OFFLINE_THRESHOLD_MS);
     offlineTimer = setTimeout(() => {
       offlineTimer = null;
-      if (disposed || untracked(() => props.progress().ready)) return;
+      if (disposed || !isBootOfflineEligible(untracked(props.progress))) return;
       offlineNoticeVisible.set(true);
     }, threshold);
   };
 
-  armOfflineTimer();
+  // Arm the offline fallback countdown strictly during connecting/offline; clear it immediately once connected and syncing.
+  effect(() => {
+    const eligible = isBootOfflineEligible(props.progress());
+    untracked(() => {
+      if (eligible) {
+        if (!offlineNoticeVisible() && offlineTimer === null) {
+          armOfflineTimer();
+        }
+      } else {
+        clearOfflineTimer();
+        if (offlineNoticeVisible()) {
+          offlineNoticeVisible.set(false);
+        }
+      }
+    });
+  });
 
   const finishExit = () => {
     if (disposed) return;
@@ -393,6 +416,7 @@ export function BootSplash(props: BootSplashProps) {
   const stageLabel = () => t(props.locale(), props.progress().stageKey);
   const stageDetail = () => formatBootDetail(props.progress(), props.locale());
   const splashColors = () => resolveBootSplashThemeColors(props.palette());
+  const showOfflineNotice = () => offlineNoticeVisible() && isBootOfflineEligible(props.progress());
 
   const handleRetryPress = () => {
     offlineNoticeVisible.set(false);
@@ -573,7 +597,7 @@ export function BootSplash(props: BootSplashProps) {
                 width: fillWidthPx(),
                 height: "100%",
                 backgroundColor:
-                  offlineNoticeVisible() && !props.progress().ready
+                  showOfflineNotice()
                     ? splashColors().progressWarnFill
                     : splashColors().progressFill,
                 borderRadius: props.palette().radius.pill,
@@ -633,7 +657,7 @@ export function BootSplash(props: BootSplashProps) {
         </View>
 
         {/* Gentle Offline Fallback Card (shown only if annad stays unreachable beyond threshold) */}
-        <If when={offlineNoticeVisible() && !props.progress().ready}>
+        <If when={showOfflineNotice()}>
           <View
             testID="boot-offline-panel"
             style={{
