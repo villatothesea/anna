@@ -10,7 +10,14 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/villatothesea/anna/actions/workflows/ci.yml"><img src="https://github.com/villatothesea/anna/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://anna.quair.one"><img src="https://img.shields.io/badge/Live_Demo-anna.quair.one-2F6F4E?style=flat" alt="Live Demo" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat" alt="MIT License" /></a>
+</p>
+
+<p align="center">
   <a href="./README.zh-CN.md">简体中文</a> ·
+  <a href="https://anna.quair.one">Live Demo</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#theme-showcase">Theme Showcase</a> ·
   <a href="#features">Features</a> ·

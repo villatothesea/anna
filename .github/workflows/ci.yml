@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Typecheck, Guardrails & Core Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck (@anna/shared)
+        run: bun run --cwd packages/shared typecheck
+
+      - name: Typecheck (@anna/daemon)
+        run: bun run --cwd packages/daemon typecheck
+
+      - name: Typecheck (@anna/relay)
+        run: bun run --cwd packages/relay typecheck
+
+      - name: Verify desktop perf guardrails
+        run: bun run verify:desktop-guardrails
+
+      - name: Build daemon bundle
+        run: bun run build:daemon
+
+      - name: Run core cross-platform tests
+        run: |
+          bun test --timeout 30000 \
+            packages/relay/test \
+            packages/daemon/test/t123-calendar-rich-todos-and-user-action-decision.test.ts \
+            packages/daemon/test/t124-orchestration-policy-hard-gates.test.ts \
+            packages/daemon/test/t125-side-thread-ephemeral-engine.test.ts \
+            packages/daemon/test/t126-visual-review-preview-proxy.test.ts \
+            packages/daemon/test/t129-anna-orchestrator-startup-recovery.test.ts

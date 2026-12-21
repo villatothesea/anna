@@ -10,7 +10,14 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/villatothesea/anna/actions/workflows/ci.yml"><img src="https://github.com/villatothesea/anna/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://anna.quair.one"><img src="https://img.shields.io/badge/Live_Demo-anna.quair.one-2F6F4E?style=flat" alt="官网 Live Demo" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat" alt="MIT License" /></a>
+</p>
+
+<p align="center">
   <a href="./README.md">English</a> ·
+  <a href="https://anna.quair.one">官网 / Live Demo</a> ·
   <a href="#架构总览">架构总览</a> ·
   <a href="#多主题实机预览">多主题预览</a> ·
   <a href="#核心特性">核心特性</a> ·
