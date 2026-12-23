@@ -1,6 +1,13 @@
 import { expect, open, test } from "nsh/test";
 import { createAnnaStore } from "../client/annaClient";
 import {
+  collectConversationLightboxImages,
+  findLightboxItemIndex,
+  stepLightboxIndex,
+} from "../client/lightboxGallery";
+import type { ChatMessage } from "../client/types";
+import { en, zh } from "../i18n";
+import {
   isImageFilePath,
   kindOfFile,
   resolveLocalImageSrc,
@@ -202,9 +209,10 @@ test("UI: Clicking image FileLinkChip in chat opens borderless ImageLightbox ins
   await app.press("id:image-lightbox-backdrop");
   expect(app.layout("id:image-lightbox-img")).toBeNull();
 
-  // Re-open via right-click context menu "预览图片" and dismiss via Esc
+  // Re-open via right-click context menu "预览图片" and dismiss via Esc; verify "发送到会话" is also offered
   await app.rightClick(imgChipId);
   expect(app.layout("id:ctx-img-preview")).not.toBeNull();
+  expect(app.layout("id:ctx-img-send-to-chat")).not.toBeNull();
   await app.press("id:ctx-img-preview");
   expect(app.layout("id:image-lightbox-img")).not.toBeNull();
   expect(app.layout("id:right-img-pane")).toBeNull();
@@ -249,4 +257,154 @@ test("UI: Clicking image files in FileTreePane opens ImageLightbox while keeping
 
   await app.keyboard.press("escape");
   expect(app.layout("id:image-lightbox-img")).toBeNull();
+});
+
+test("C-244 UI: Right-click image (chip & ImageLightbox) shows Send to Chat, attaches to composer without duplicates & closes lightbox", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    ...RPC_HOST,
+  });
+
+  // 1. Right-click image link chip in chat -> "发送到会话" attaches image to composer
+  await app.press("id:topbar-filetree-btn");
+  await app.wait(60);
+  await app.press("id:ft-entry-assets");
+  await app.wait(60);
+  await app.press("id:ft-entry-anna-icon.png");
+  await app.wait(40);
+  expect(app.layout("id:image-lightbox-stage")).not.toBeNull();
+
+  // Right-click inside ImageLightbox -> shows in-dialog menu with "发送到会话"
+  await app.rightClick("id:image-lightbox-stage");
+  expect(app.layout("id:image-lightbox-context-menu")).not.toBeNull();
+  expect(app.layout("id:ctx-img-send-to-chat")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("发送到会话");
+
+  // Click "发送到会话" -> closes lightbox and attaches anna-icon.png chip in composer
+  await app.press("id:ctx-img-send-to-chat");
+  await app.wait(40);
+  expect(app.layout("id:image-lightbox-img")).toBeNull();
+  expect(app.texts().join("\n")).toContain("anna-icon.png");
+  const firstChipCount = app.texts().filter((s) => s === "anna-icon.png").length;
+
+  // Re-open same image and send again -> deduplicated, count stays identical
+  await app.press("id:ft-entry-anna-icon.png");
+  await app.wait(40);
+  await app.rightClick("id:image-lightbox-stage");
+  await app.press("id:ctx-img-send-to-chat");
+  await app.wait(40);
+  const secondChipCount = app.texts().filter((s) => s === "anna-icon.png").length;
+  expect(secondChipCount).toBe(firstChipCount);
+});
+
+test("C-252: collectConversationLightboxImages scopes strictly to one conversation, deduplicates in order, and navigates cleanly", async () => {
+  const mkMsg = (id: string, text: string, attachments?: ChatMessage["attachments"]): ChatMessage => ({
+    id,
+    kind: "human",
+    sender: "VILLA",
+    subtag: "",
+    time: "12:00",
+    text,
+    attachments,
+  });
+
+  const convA: ChatMessage[] = [
+    mkMsg("m1", "See ![first](C:\\shots\\a.png) and duplicate ![dup](C:\\shots\\a.png)", [
+      { id: "att1", name: "att.png", kind: "image", mimeType: "image/png", path: "C:\\shots\\att.png" },
+    ]),
+    mkMsg("m2", "Inline <img src=\"C:\\shots\\html.webp\" /> and [link](docs/rel.jpg)"),
+  ];
+  const itemsA = collectConversationLightboxImages(convA, "E:\\Proj");
+  expect(itemsA.map((i) => i.name)).toEqual(["att.png", "first", "html.webp", "link"]);
+  expect(itemsA[3]?.path).toBe("E:\\Proj\\docs\\rel.jpg");
+
+  // Unrelated conversation images never leak into convA
+  const convB: ChatMessage[] = [mkMsg("m3", "![other](C:\\other\\secret.png)")];
+  const itemsB = collectConversationLightboxImages(convB, "E:\\Proj");
+  expect(itemsB.map((i) => i.name)).toEqual(["other"]);
+  expect(itemsA.some((i) => i.path?.includes("secret.png"))).toBe(false);
+
+  expect(findLightboxItemIndex(itemsA, itemsA[2]!)).toBe(2);
+  expect(stepLightboxIndex(0, 3, -1)).toBe(0);
+  expect(stepLightboxIndex(2, 3, 1)).toBe(2);
+  expect(stepLightboxIndex(1, 3, 1)).toBe(2);
+
+  // Store-level gallery open / navigate / single-image reset / close
+  const store = createAnnaStore({ demoMode: true });
+  await store.openLocalImageLightbox(itemsA[1]!.path!, itemsA[1]!.name, itemsA[1]!.src, {
+    gallery: itemsA,
+  });
+  expect(store.lightboxGallery().length).toBe(4);
+  expect(store.lightboxIndex()).toBe(1);
+  store.navigateImageLightbox(1);
+  expect(store.lightboxIndex()).toBe(2);
+  expect(store.lightboxImage()?.name).toBe("html.webp");
+  store.navigateImageLightbox(-1);
+  store.navigateImageLightbox(-1);
+  expect(store.lightboxIndex()).toBe(0);
+  // Clamped at boundary 0
+  store.navigateImageLightbox(-1);
+  expect(store.lightboxIndex()).toBe(0);
+
+  // Opening a single image without gallery clears arrows/counter
+  await store.openLocalImageLightbox("C:\\solo\\one.png", "one.png");
+  expect(store.lightboxGallery().length).toBe(0);
+  expect(store.lightboxIndex()).toBe(-1);
+
+  store.closeImageLightbox();
+  expect(store.lightboxGallery().length).toBe(0);
+  expect(store.lightboxIndex()).toBe(-1);
+
+  // zh/en i18n parity for new lightbox keys
+  for (const k of ["lightbox.prevA11y", "lightbox.nextA11y", "lightbox.hintGallery"] as const) {
+    expect(zh[k].length).toBeGreaterThan(0);
+    expect(en[k].length).toBeGreaterThan(0);
+  }
+});
+
+test("C-252 UI: ImageLightbox hides arrows/counter for single image and supports click + ArrowLeft/ArrowRight switching", async () => {
+  const app = await open("./imageLightboxGallery.fixture.tsx", {
+    width: 960,
+    height: 640,
+    platform: "windows",
+  });
+
+  // 1. Single image: no prev/next arrows, no counter
+  await app.press("id:open-single");
+  await app.waitUntil(() => app.layout("id:image-lightbox-stage") !== null);
+  expect(app.layout("id:image-lightbox-prev-btn")).toBeNull();
+  expect(app.layout("id:image-lightbox-next-btn")).toBeNull();
+  expect(app.layout("id:image-lightbox-counter-label")).toBeNull();
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.layout("id:image-lightbox-stage") === null);
+
+  // 2. Multi-image gallery (starts at index 1 -> 2 / 3)
+  await app.press("id:open-gallery");
+  await app.waitUntil(() => app.layout("id:image-lightbox-counter-label") !== null);
+  expect(app.layout("id:image-lightbox-prev-btn")).not.toBeNull();
+  expect(app.layout("id:image-lightbox-next-btn")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("2 / 3");
+  expect(app.texts().join("\n")).toContain("shot-2.svg");
+
+  // Wheel zoom in, then switch with ArrowRight -> goes to 3 / 3 (next disabled) and resets zoom to 100%
+  await app.wheel("id:image-lightbox-backdrop", { y: -3 });
+  await app.waitUntil(() => !app.texts().includes("100%"));
+  await app.keyboard.press("right");
+  await app.waitUntil(() => app.texts().includes("3 / 3"));
+  expect(app.texts().join("\n")).toContain("shot-3.svg");
+  expect(app.texts().join("\n")).toContain("100%");
+  expect(app.accessibility("id:image-lightbox-next-btn")?.disabled).toBe(true);
+
+  // ArrowLeft -> back to 2 / 3
+  await app.keyboard.press("left");
+  await app.waitUntil(() => app.texts().includes("2 / 3"));
+  expect(app.texts().join("\n")).toContain("shot-2.svg");
+
+  // Click prev button -> 1 / 3 (prev disabled)
+  await app.press("id:image-lightbox-prev-btn");
+  await app.waitUntil(() => app.texts().includes("1 / 3"));
+  expect(app.texts().join("\n")).toContain("shot-1.svg");
+  expect(app.accessibility("id:image-lightbox-prev-btn")?.disabled).toBe(true);
 });

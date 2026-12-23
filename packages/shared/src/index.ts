@@ -36,3 +36,5 @@ export * from "./command-palette.ts";
 export * from "./media.ts";
 export * from "./side-thread.ts";
 export * from "./visual-review.ts";
+export * from "./feature-flags.ts";
+export * from "./memory-tree.ts";

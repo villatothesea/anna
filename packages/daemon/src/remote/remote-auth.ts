@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 
 const VIRTUAL_IFACE_RE =
-  /(?:^|[\s\-_(.])(?:vethernet|wsl|hyper-v|docker\d*|vmware|vmnet\d*|virtualbox|vbox\w*|veth\w*|loopback|tailscale\d*|zerotier\w*|wireguard|wg\d+|clash|mihomo|sing-box|utun\d*|tun\d+|tap\d+|virbr\d*|br-[0-9a-f]+|meta)(?:$|[\s\-_).])/i;
+  /(?:^|[\s\-_(.])(?:vethernet|wsl|hyper-v|docker\d*|vmware|vmnet\d*|virtualbox|vbox\w*|veth\w*|loopback|tailscale\d*|zerotier\w*|wireguard|wg\d+|clash(?:[\-_]verge)?|flclash|mihomo|sing-box|v2ray\w*|nekobox|wintun|openvpn|radmin|hamachi|npcap|mullvad|nordlynx|utun\d*|tun\d+|tap\d+|virbr\d*|br-[0-9a-f]+|meta|bluetooth|wi-fi\s+direct)(?:$|[\s\-_).])|蓝牙|本地连接\*|local\s+area\s+connection\*/i;
 
 export function isVirtualNetworkInterface(name: string): boolean {
   return VIRTUAL_IFACE_RE.test(name);
@@ -27,10 +27,13 @@ export function getLanIpv4Addresses(
   // are dropped entirely: phones probing them only waste connect timeouts and pairing QR space.
   // Virtual addresses are only returned (ranked last) when no physical NIC is up.
   const subnetRank = (ip: string): number => {
+    // Demote VirtualBox Host-Only (192.168.56.x) and Windows ICS/Hotspot (192.168.137.x) below
+    // regular router LAN subnets even when Windows gives the adapter a generic "Ethernet N" name.
+    if (ip.startsWith("192.168.56.") || ip.startsWith("192.168.137.")) return 3;
     if (ip.startsWith("192.168.")) return 0;
     if (ip.startsWith("10.")) return 1;
     if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 2;
-    return 3;
+    return 4;
   };
   const rankedByIp = new Map<string, number>();
   const physicalIps = new Set<string>();

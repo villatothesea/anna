@@ -303,6 +303,29 @@ export interface NordPalette extends SurfaceBaseTokens, AccentTokens, SidebarStr
   lineFloat: string;
 }
 
+export const SCENE_BACKDROP_SCRIM_MIN = 0.3;
+export const SCENE_BACKDROP_SCRIM_MAX = 0.9;
+export const SCENE_BACKDROP_SCRIM_DEFAULT = 0.68;
+
+export interface ThemeSceneSlotDefinition {
+  /** Local file path, `file:///` URI, HTTPS URL, or `data:image/...` URI. */
+  image?: string;
+  /** Adaptive overlay scrim opacity in `[0.3, 0.9]`. */
+  scrimOpacity?: number;
+}
+
+export interface ThemeScenesDefinition {
+  home?: ThemeSceneSlotDefinition;
+  chat?: ThemeSceneSlotDefinition;
+}
+
+/** Clamps a scene backdrop scrim opacity into `[0.3, 0.9]` (rounded to 2 decimal places). */
+export function clampSceneBackdropScrimOpacity(value: number): number {
+  if (!Number.isFinite(value)) return SCENE_BACKDROP_SCRIM_DEFAULT;
+  const clamped = Math.max(SCENE_BACKDROP_SCRIM_MIN, Math.min(SCENE_BACKDROP_SCRIM_MAX, value));
+  return Math.round(clamped * 100) / 100;
+}
+
 export interface SurfaceThemeMeta {
   id: SurfaceThemeId;
   name: string;
@@ -317,6 +340,8 @@ export interface SurfaceThemeMeta {
   lightPreview: string;
   dark: SurfaceTokens;
   light: SurfaceTokens;
+  /** Optional scene backdrop definitions (Home / Chat background image & scrim opacity). */
+  scenes?: ThemeScenesDefinition;
   /** Origin of this theme entry (`builtin` vs external `custom` JSON file). */
   source?: "builtin" | "custom";
   /** True when a built-in theme's tokens are currently overridden by a file under `~/.anna/themes/`. */
@@ -378,6 +403,7 @@ export interface SurfaceThemeFileV1 {
   lightPreview: string;
   dark: SurfaceTokens & Required<SurfaceElevationOverrides>;
   light: SurfaceTokens & Required<SurfaceElevationOverrides>;
+  scenes?: ThemeScenesDefinition;
 }
 
 export interface AccentsThemeFileV1 {
@@ -1498,6 +1524,7 @@ export function buildSurfaceThemeFileJson(meta: SurfaceThemeMeta): SurfaceThemeF
     lightPreview: meta.lightPreview,
     dark: resolveSurfaceModeTokens("dark", meta.dark),
     light: resolveSurfaceModeTokens("light", meta.light),
+    ...(meta.scenes ? { scenes: meta.scenes } : {}),
   };
 }
 
@@ -1525,6 +1552,41 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 const LOCALE_KEY_RE = /^[a-zA-Z]{2,8}(?:[-_][a-zA-Z0-9]{2,8})*$/;
+
+function parseThemeSceneSlot(raw: unknown): ThemeSceneSlotDefinition | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: ThemeSceneSlotDefinition = {};
+  if (typeof raw.image === "string") {
+    const trimmed = raw.image.trim();
+    if (
+      trimmed.length > 0 &&
+      trimmed.length <= 2048 &&
+      !/[\r\n\t\0]/.test(trimmed) &&
+      !/^(?:javascript|vbscript):/i.test(trimmed)
+    ) {
+      out.image = trimmed;
+    }
+  }
+  if (typeof raw.scrimOpacity === "number" && Number.isFinite(raw.scrimOpacity)) {
+    out.scrimOpacity = clampSceneBackdropScrimOpacity(raw.scrimOpacity);
+  }
+  return out.image !== undefined || out.scrimOpacity !== undefined ? out : undefined;
+}
+
+/**
+ * Safely parses optional `scenes` backdrop configuration from an external theme JSON file.
+ * Returns `undefined` when omitted or when no valid Home/Chat slot fields are present.
+ */
+export function parseThemeScenes(raw: unknown): ThemeScenesDefinition | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const home = parseThemeSceneSlot(raw.home);
+  const chat = parseThemeSceneSlot(raw.chat);
+  if (!home && !chat) return undefined;
+  return {
+    ...(home ? { home } : {}),
+    ...(chat ? { chat } : {}),
+  };
+}
 
 function parseLocalizedTextMap(raw: unknown, maxLen: number): Record<string, string> | undefined {
   if (!isPlainObject(raw)) return undefined;
@@ -1775,6 +1837,8 @@ export function parseThemeTokenFile(
     lightPreview = parsed.lightPreview.trim();
   }
 
+  const scenes = parseThemeScenes(parsed.scenes);
+
   return {
     ok: true,
     kind: "surface",
@@ -1789,6 +1853,7 @@ export function parseThemeTokenFile(
       lightPreview,
       dark: darkRes.tokens,
       light: lightRes.tokens,
+      ...(scenes ? { scenes } : {}),
       source: builtinSameId ? "builtin" : "custom",
       filePath,
     },
@@ -2035,6 +2100,8 @@ function validateCachedSurfaceMeta(raw: unknown): SurfaceThemeMeta | null {
     ? raw.lightPreview.trim()
     : lightRes.tokens.bgBase;
 
+  const scenes = parseThemeScenes(raw.scenes);
+
   return {
     id,
     name,
@@ -2046,6 +2113,7 @@ function validateCachedSurfaceMeta(raw: unknown): SurfaceThemeMeta | null {
     lightPreview,
     dark: darkRes.tokens,
     light: lightRes.tokens,
+    ...(scenes ? { scenes } : {}),
     source: builtinSameId ? "builtin" : "custom",
     ...(typeof raw.filePath === "string" && raw.filePath ? { filePath: raw.filePath } : {}),
   };

@@ -303,7 +303,7 @@ test("Cross-session & inter-agent messages: classifier, deduplication with SubAg
   expect(
     classifyCrossSessionMessage({
       kind: "human",
-      sender: "Alex",
+      sender: "VILLA",
       subtag: "",
       text: "请帮我修复图标模糊",
     }),

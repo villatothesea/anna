@@ -145,6 +145,13 @@ test("Diff header elements never overlap or clip at 420px / 560px / 760px in EN 
   expect(app.texts()).toContain("Base 分支");
   await app.press("id:fixture-w-560");
   assertHeaderNoOverlapAndContained(app, "id:diff-header", HEADER_ELEMENT_IDS, "ZH 560px with notice");
+
+  // C-244: VS Code and Merge buttons follow theme borderRadius (cornerRadii=[4,4,4,4] when cornerRadius=6)
+  const vscodeStyle = app.viewStyle("id:diff-open-vscode") as { cornerRadii?: number[]; borderWidths?: number[] } | null;
+  const mergeStyle = app.viewStyle("id:diff-merge-btn") as { cornerRadii?: number[] } | null;
+  expect(vscodeStyle?.cornerRadii?.[0] ?? 0).toBeGreaterThan(0);
+  expect(vscodeStyle?.borderWidths?.[0] ?? 0).toBeGreaterThan(0);
+  expect(mergeStyle?.cornerRadii?.[0] ?? 0).toBeGreaterThan(0);
 });
 
 test("Real App.demo.tsx English Diff review header has zero overlap and no hardcoded Chinese at 1440px default split (~497px right pane)", async () => {

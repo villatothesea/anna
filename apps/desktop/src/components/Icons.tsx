@@ -1,4 +1,4 @@
-import { effect, Image, signal, View } from "nsh";
+import { colorScheme, effect, Image, signal, View } from "nsh";
 import type { ImageAsset } from "nsh";
 import type { BotAvatarId, CliDriverId, Project } from "../client/types";
 
@@ -41,7 +41,21 @@ import bot17EyesSvg from "../assets/bot-avatars/bot-17-eyes.svg";
 import claudeSvg from "../assets/providers/claude.svg";
 import antigravitySvg from "../assets/providers/antigravity.svg";
 import codexSvg from "../assets/providers/codex.svg";
+import devinSvg from "../assets/providers/devin.svg";
+import devinDarkSvg from "../assets/providers/devin-dark.svg";
+import geminiSvg from "../assets/providers/gemini.svg";
+import grokSvg from "../assets/providers/grok.svg";
+import grokDarkSvg from "../assets/providers/grok-dark.svg";
+import kimiSvg from "../assets/providers/kimi.svg";
+import kimiDarkSvg from "../assets/providers/kimi-dark.svg";
+import minimaxSvg from "../assets/providers/minimax.svg";
+import minimaxDarkSvg from "../assets/providers/minimax-dark.svg";
+import ompSvg from "../assets/providers/omp.svg";
 import opencodeSvg from "../assets/providers/opencode.svg";
+import opencodeDarkSvg from "../assets/providers/opencode-dark.svg";
+import piSvg from "../assets/providers/pi.svg";
+import qwenSvg from "../assets/providers/qwen.svg";
+import qwenDarkSvg from "../assets/providers/qwen-dark.svg";
 
 import settingsSvg from "../assets/icons/settings.svg";
 import sunSvg from "../assets/icons/sun.svg";
@@ -100,6 +114,7 @@ import squareOutlineSvg from "../assets/icons/square-outline.svg";
 import dangerTriangleSvg from "../assets/icons/danger-triangle.svg";
 import atSignSvg from "../assets/icons/at-sign.svg";
 import arrowRightSvg from "../assets/icons/arrow-right.svg";
+import forwardSvg from "../assets/icons/forward.svg";
 import minimizeSvg from "../assets/icons/minimize.svg";
 import maximizeSvg from "../assets/icons/maximize.svg";
 import expandSvg from "../assets/icons/expand.svg";
@@ -109,14 +124,47 @@ import pinFilledSvg from "../assets/icons/pin-filled.svg";
 import tuningSvg from "../assets/icons/tuning.svg";
 import usersGroupSvg from "../assets/icons/users-group.svg";
 import shieldCheckSvg from "../assets/icons/shield-check.svg";
+import sideChatSvg from "../assets/icons/side-chat.svg";
+import annotationPreviewSvg from "../assets/icons/annotation-preview.svg";
 
 const PROVIDER_LOGOS: Record<CliDriverId, ImageAsset> = {
-  claude: claudeSvg,
   antigravity: antigravitySvg,
+  claude: claudeSvg,
   codex: codexSvg,
+  devin: devinSvg,
+  gemini: geminiSvg,
+  grok: grokSvg,
+  kimi: kimiSvg,
+  minimax: minimaxSvg,
+  omp: ompSvg,
   opencode: opencodeSvg,
+  pi: piSvg,
+  qwen: qwenSvg,
 };
 
+const PROVIDER_LOGOS_DARK: Partial<Record<CliDriverId, ImageAsset>> = {
+  devin: devinDarkSvg,
+  grok: grokDarkSvg,
+  kimi: kimiDarkSvg,
+  minimax: minimaxDarkSvg,
+  opencode: opencodeDarkSvg,
+  qwen: qwenDarkSvg,
+};
+
+function resolveActiveProviderColorScheme(): "light" | "dark" {
+  try {
+    return colorScheme() === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+export function resolveProviderLogoAsset(
+  id: CliDriverId,
+  mode: "light" | "dark" = resolveActiveProviderColorScheme(),
+): ImageAsset {
+  return mode === "dark" ? (PROVIDER_LOGOS_DARK[id] ?? PROVIDER_LOGOS[id]) : PROVIDER_LOGOS[id];
+}
 export type SolarIconName =
   | "settings"
   | "sun"
@@ -170,6 +218,7 @@ export type SolarIconName =
   | "danger-triangle"
   | "at-sign"
   | "arrow-right"
+  | "forward"
   | "minimize"
   | "maximize"
   | "expand"
@@ -183,7 +232,9 @@ export type SolarIconName =
   | "skills"
   | "tuning"
   | "users-group"
-  | "shield-check";
+  | "shield-check"
+  | "side-chat"
+  | "annotation-preview";
 
 const SOLAR_ICONS: Record<SolarIconName, ImageAsset> = {
   settings: settingsSvg,
@@ -238,6 +289,7 @@ const SOLAR_ICONS: Record<SolarIconName, ImageAsset> = {
   "danger-triangle": dangerTriangleSvg,
   "at-sign": atSignSvg,
   "arrow-right": arrowRightSvg,
+  forward: forwardSvg,
   minimize: minimizeSvg,
   maximize: maximizeSvg,
   expand: expandSvg,
@@ -252,13 +304,16 @@ const SOLAR_ICONS: Record<SolarIconName, ImageAsset> = {
   tuning: tuningSvg,
   "users-group": usersGroupSvg,
   "shield-check": shieldCheckSvg,
+  "side-chat": sideChatSvg,
+  "annotation-preview": annotationPreviewSvg,
 };
 
-export function ProviderLogo(props: { id: CliDriverId; size?: number }) {
+export function ProviderLogo(props: { id: CliDriverId; size?: number; themeMode?: "light" | "dark" }) {
   const s = () => props.size ?? 14;
+  const src = () => resolveProviderLogoAsset(props.id, props.themeMode ?? resolveActiveProviderColorScheme());
   return (
     <Image
-      src={PROVIDER_LOGOS[props.id]}
+      src={src()}
       style={{ width: s(), height: s(), objectFit: "contain" }}
     />
   );

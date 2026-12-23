@@ -112,28 +112,25 @@ test("V2 LeftSidebar clean project/sub-agent cards (no checklist/pulse/focus-bar
   await app.waitUntil(() => app.layout("id:stage-v2-breadcrumb") === null);
   expect(app.layout("id:stage-v2-breadcrumb")).toBeNull();
 
-  // 5. Unified Memory Tab: top scope switcher manages Global Memory & all Projects in one place
+  // 5. Unified Memory Tab: Memory V2 four-layer tree (L0-L3) with domain/project filtering
   await app.press("id:stage-tab-memory");
-  expect(app.layout("id:memory-view-root")).not.toBeNull();
-  expect(app.layout("id:memory-scope-switcher")).not.toBeNull();
-  expect(app.layout("id:memory-scope-global")).not.toBeNull();
-  expect(app.layout("id:memory-scope-proj-proj-app-core")).not.toBeNull();
-  await app.press("id:memory-scope-proj-proj-app-core");
+  expect(app.layout("id:memory-v2-root")).not.toBeNull();
+  expect(app.layout("id:memory-v2-layer-l0")).not.toBeNull();
+  expect(app.layout("id:memory-v2-project-filter-proj-app-core")).not.toBeNull();
+  await app.press("id:memory-v2-project-filter-proj-app-core");
   expect(app.texts().join("\n")).toContain("App-Core");
-  await app.press("id:memory-scope-global");
-  expect(app.texts().join("\n")).toContain("全局");
+  await app.press("id:memory-v2-project-filter-all");
+  expect(app.texts().join("\n")).toContain("L0 常驻宪法");
   await app.press("id:stage-tab-chat");
 
   // 6. Bottom Recent / Archived drawer removed from LeftSidebar (unified into BriefingBoard) above Quota Bar
   expect(app.layout("id:sidebar-delivered-today-drawer")).toBeNull();
   expect(app.layout("id:sidebar-quota-bar")).not.toBeNull();
 
-  // 7. Clicking '+' button on ANNA card opens the add menu (New Project + New Group); choosing New Project opens the simplified modal
+  // 7. Clicking '+' button on ANNA card opens the simplified New Project modal directly (no group menu)
   await app.press("id:sidebar-new-project");
-  expect(app.layout("id:sidebar-add-menu")).not.toBeNull();
-  expect(app.layout("id:sidebar-add-menu-new-project")).not.toBeNull();
-  expect(app.layout("id:sidebar-add-menu-new-group")).not.toBeNull();
-  await app.press("id:sidebar-add-menu-new-project");
+  expect(app.layout("id:sidebar-add-menu")).toBeNull();
+  expect(app.layout("id:sidebar-add-menu-new-group")).toBeNull();
   expect(app.layout("id:modal-new-project-card")).not.toBeNull();
   const modalTexts = app.texts().join("\n");
   expect(modalTexts).toContain("新建项目");
@@ -165,9 +162,8 @@ test("V2 LeftSidebar clean project/sub-agent cards (no checklist/pulse/focus-bar
   await app.press("id:new-proj-confirm-btn");
   expect(app.layout("id:modal-new-project-card")).toBeNull();
   expect(app.texts().join("\n")).toContain("workspace");
-  // Re-open modal via ANNA '+' add menu to verify cancel button also closes cleanly
+  // Re-open modal directly via ANNA '+' button to verify cancel button also closes cleanly
   await app.press("id:sidebar-new-project");
-  await app.press("id:sidebar-add-menu-new-project");
   expect(app.layout("id:modal-new-project-card")).not.toBeNull();
   expect(app.layout("id:new-proj-model-picker-panel")).toBeNull();
   await app.press("id:modal-new-proj-cancel");

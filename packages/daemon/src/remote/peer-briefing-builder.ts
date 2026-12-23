@@ -14,6 +14,7 @@ import {
 } from "@anna/shared";
 
 export const REMOTE_BRIEFING_ACTIVE_STATUSES: readonly TaskCardStatus[] = [
+  "todo",
   "running",
   "blocked",
   "waiting",
@@ -22,6 +23,7 @@ export const REMOTE_BRIEFING_ACTIVE_STATUSES: readonly TaskCardStatus[] = [
 ];
 
 export const REMOTE_BRIEFING_FETCH_STATUSES: readonly TaskCardStatus[] = [
+  "todo",
   "running",
   "blocked",
   "waiting",
@@ -49,8 +51,10 @@ function statusSortRank(status: TaskCardStatus): number {
       return 3;
     case "waiting":
       return 4;
-    default:
+    case "todo":
       return 5;
+    default:
+      return 6;
   }
 }
 
@@ -109,6 +113,7 @@ export function buildLocalRemoteBriefingPayload(input: {
       b.seq - a.seq,
   );
 
+  let todoCount = 0;
   const counts: RemotePeerBriefingCountsDTO = {
     running: 0,
     review: 0,
@@ -120,11 +125,15 @@ export function buildLocalRemoteBriefingPayload(input: {
   };
 
   for (const card of activeRaw) {
-    if (card.status === "running") counts.running++;
+    if (card.status === "todo") todoCount++;
+    else if (card.status === "running") counts.running++;
     else if (card.status === "review") counts.review++;
     else if (card.status === "failed") counts.failed++;
     else if (card.status === "blocked") counts.blocked++;
     else if (card.status === "waiting") counts.waiting++;
+  }
+  if (todoCount > 0) {
+    counts.todo = todoCount;
   }
 
   const activeCards: RemotePeerBriefingCardDTO[] = activeRaw.slice(0, MAX_ACTIVE_CARDS).map((c) => {

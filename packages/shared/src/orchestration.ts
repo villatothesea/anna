@@ -1,11 +1,12 @@
-import type {
-  AgentProfileDTO,
-  BotToolPolicy,
-  CliDriverId,
-  ContextWindow,
-  IsolationMode,
-  ThinkingLevel,
-} from "./domain.ts";
+import {
+  isCliDriverId,
+  type AgentProfileDTO,
+  type BotToolPolicy,
+  type CliDriverId,
+  type ContextWindow,
+  type IsolationMode,
+  type ThinkingLevel,
+} from "./domain";
 import { normalizeBotToolPolicy, type BotToolPolicyInput } from "./agent-profile-presets";
 
 // ============================================================================
@@ -150,7 +151,7 @@ export type ReleaseMode = "batch_on_release" | "auto_on_merge";
 export type MergePolicy = "on_demand" | "auto_small_fix";
 
 export interface OrchestrationSettingsDTO {
-  /** Global simultaneous active running limit per modelId (e.g. `{ "claude-opus-5-5": 2 }`). */
+  /** Global simultaneous active running limit per modelId (e.g. `{ "gemini-4-carbon": 2 }`). */
   modelConcurrencyLimits: Record<string, number>;
   /** Optional global simultaneous active running Worker limit across all projects (`null`/omitted = unlimited). */
   maxGlobalConcurrentWorkers?: number | null;
@@ -192,6 +193,19 @@ export interface RoleRoutingDecisionDTO {
   activeCountForPrimaryModel?: number;
   concurrencyLimitForPrimaryModel?: number | null;
   headlessUiRedlineInjected: boolean;
+}
+
+/** Active 429 / quota_exceeded runtime cooldown entry shared between daemon & desktop Settings UI. */
+export interface ModelCooldownEntryDTO {
+  key: string;
+  cli: CliDriverId;
+  modelId: string;
+  reason: string;
+  retryAfterHint: string | null;
+  startedAt: number;
+  expiresAt: number;
+  cooldownMs: number;
+  hits: number;
 }
 
 export const DEFAULT_ORCHESTRATION_SETTINGS: Readonly<OrchestrationSettingsDTO> = {
@@ -244,7 +258,7 @@ export const DEFAULT_ROLE_PROFILE_SEEDS: readonly DefaultRoleProfileSeed[] = [
     groupIds: [ROLE_GROUP_CODING_ID],
     isolationMode: "worktree",
     primaryModel: { cli: "antigravity", modelId: "gemini-4-neon", thinking: "high" },
-    fallbackModel: { cli: "claude", modelId: "claude-sonnet-5-5", thinking: "high" },
+    fallbackModel: { cli: "antigravity", modelId: "gemini-helium", thinking: "high" },
     rolePrompt:
       "你是项目研发 Worker，负责在隔离 Worktree 中完成功能实现、问题修复与单测覆盖。改动完成后必须跑通相关 typecheck 与无头单测，并提交精炼交接摘要。",
     skills: [],
@@ -283,8 +297,8 @@ export const DEFAULT_ROLE_PROFILE_SEEDS: readonly DefaultRoleProfileSeed[] = [
     groupId: ROLE_GROUP_CODING_ID,
     groupIds: [ROLE_GROUP_CODING_ID],
     isolationMode: "worktree",
-    primaryModel: { cli: "claude", modelId: "claude-opus-5-5", thinking: "high" },
-    fallbackModel: { cli: "antigravity", modelId: "gemini-4-neon", thinking: "high" },
+    primaryModel: { cli: "antigravity", modelId: "gemini-4-neon", thinking: "high" },
+    fallbackModel: { cli: "antigravity", modelId: "gemini-helium", thinking: "high" },
     rolePrompt:
       "你是 UI 视觉与前端交互 Worker。全站统一采用 Solar Linear 线性图标（严禁混用系统彩色 Emoji），遵循 Nord 克制配色与卡片规范，并补齐无头组件单测。",
     skills: [],
@@ -304,7 +318,7 @@ export const DEFAULT_ROLE_PROFILE_SEEDS: readonly DefaultRoleProfileSeed[] = [
     groupIds: [ROLE_GROUP_CODING_ID],
     isolationMode: "direct",
     primaryModel: { cli: "antigravity", modelId: "gemini-4-carbon", thinking: "high" },
-    fallbackModel: { cli: "claude", modelId: "claude-opus-5-5", thinking: "high" },
+    fallbackModel: { cli: "antigravity", modelId: "gemini-4-neon", thinking: "high" },
     rolePrompt:
       "你是架构审计与性能评估专员。严格遵循只读调研约束不修改源码，所有结论必须基于真实代码事实与量化实测数据，严禁凭空推断。",
     skills: [],
@@ -323,8 +337,8 @@ export const DEFAULT_ROLE_PROFILE_SEEDS: readonly DefaultRoleProfileSeed[] = [
     groupId: ROLE_GROUP_CODING_ID,
     groupIds: [ROLE_GROUP_CODING_ID],
     isolationMode: "direct",
-    primaryModel: { cli: "claude", modelId: "claude-sonnet-5-5", thinking: "high" },
-    fallbackModel: { cli: "antigravity", modelId: "gemini-4-neon", thinking: "medium" },
+    primaryModel: { cli: "antigravity", modelId: "gemini-4-carbon", thinking: "high" },
+    fallbackModel: { cli: "antigravity", modelId: "gemini-4-neon", thinking: "high" },
     rolePrompt:
       "你是代码评审专员。聚焦类型安全、SQLite 增量向后兼容、跨端协议一致、状态机边界与零死码红线，输出简洁可执行的评审结论，不擅自修改代码。",
     skills: [],
@@ -402,11 +416,16 @@ export function isBuiltinRoleProfileModified(role: RoleProfileDTO): boolean {
   const defGroups = resolveRoleGroupIds(def);
   const sameGroups =
     curGroups.length === defGroups.length && curGroups.every((g, i) => g === defGroups[i]);
+  const curPaths = sanitizeRoleAllowedPaths(role.allowedPaths);
+  const defPaths = sanitizeRoleAllowedPaths(def.allowedPaths);
+  const samePaths =
+    curPaths.length === defPaths.length && curPaths.every((p, i) => p === defPaths[i]);
   return (
     role.code !== def.code ||
     role.name !== def.name ||
     role.description !== def.description ||
     !sameGroups ||
+    !samePaths ||
     role.isolationMode !== def.isolationMode ||
     role.primaryModel.cli !== def.primaryModel.cli ||
     role.primaryModel.modelId !== def.primaryModel.modelId ||
@@ -506,7 +525,6 @@ export function roleProfileToAgentProfileDTO(role: RoleProfileDTO): AgentProfile
 export const HEADLESS_UI_TEST_REDLINE_TEXT =
   "所有 UI 测试、组件渲染校验、E2E 与截图验证一律必须在后台/无头（headless）/离屏方式运行，严禁弹出前台 GUI 窗口、抢占窗口焦点或接管鼠标键盘。";
 
-const VALID_CLIS = new Set<string>(["claude", "antigravity", "codex", "opencode"]);
 const VALID_THINKING = new Set<string>(["off", "low", "medium", "high", "extra"]);
 const VALID_CONTEXT = new Set<string>(["200k", "1m"]);
 
@@ -523,7 +541,7 @@ export function normalizeRoleCode(raw: string): string {
 export function sanitizeRoleModelTarget(raw: unknown): RoleModelTargetDTO | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const cli = typeof r.cli === "string" && VALID_CLIS.has(r.cli) ? (r.cli as CliDriverId) : null;
+  const cli = isCliDriverId(r.cli) ? r.cli : null;
   const modelId = typeof r.modelId === "string" ? r.modelId.trim() : "";
   const thinking =
     typeof r.thinking === "string" && VALID_THINKING.has(r.thinking)
@@ -843,6 +861,68 @@ export function findEffectiveProjectRole(
     role: mergeRoleWithProjectOverride(found, override),
     enabled,
   };
+}
+
+/**
+ * Selects the nearest enabled role inside a project's `enabledRoles` roster when a requested role
+ * is not explicitly selected on the project. Preserves read-only vs writable safety first, then
+ * matches isolationMode, overlapping groupIds, and general-purpose fallback roles.
+ */
+export function selectNearestEnabledProjectRole(
+  enabledRoles: readonly EffectiveProjectRoleDTO[],
+  requested: EffectiveProjectRoleDTO,
+): EffectiveProjectRoleDTO | null {
+  if (enabledRoles.length === 0) return null;
+  const requestedGroups = new Set(requested.groupIds);
+  const requestedWritable = requested.toolPolicy.allowWriteFiles;
+
+  let best: EffectiveProjectRoleDTO = enabledRoles[0]!;
+  let bestScore = -Infinity;
+
+  for (const cand of enabledRoles) {
+    let score = 0;
+    // Safety-first: strongly prefer matching write capability (never escalate read-only if a read-only role exists)
+    if (cand.toolPolicy.allowWriteFiles === requestedWritable) {
+      score += 100;
+    } else if (!requestedWritable && cand.toolPolicy.allowWriteFiles) {
+      score -= 40;
+    }
+    if (cand.isolationMode === requested.isolationMode) {
+      score += 30;
+    }
+    for (const gid of cand.groupIds) {
+      if (requestedGroups.has(gid)) score += 15;
+    }
+    if (requestedWritable && cand.code.toUpperCase() === "WORKER") {
+      score += 10;
+    }
+    if (
+      !requestedWritable &&
+      (cand.code.toUpperCase() === "ARCH-AUDITOR" || cand.code.toUpperCase() === "REVIEWER")
+    ) {
+      score += 10;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+/**
+ * Selects a default enabled role when `roleId` was omitted under `roleFallbackTimeoutMinutes === 0`.
+ * Prefers a writable `WORKER` role (or first writable role) before falling back to the first enabled role.
+ */
+export function selectDefaultEnabledProjectRole(
+  enabledRoles: readonly EffectiveProjectRoleDTO[],
+): EffectiveProjectRoleDTO | null {
+  if (enabledRoles.length === 0) return null;
+  return (
+    enabledRoles.find((r) => r.code.toUpperCase() === "WORKER" && r.toolPolicy.allowWriteFiles) ??
+    enabledRoles.find((r) => r.toolPolicy.allowWriteFiles) ??
+    enabledRoles[0]!
+  );
 }
 
 /**

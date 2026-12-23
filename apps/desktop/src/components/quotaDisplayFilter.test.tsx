@@ -9,7 +9,10 @@ import {
   formatThinkingUpper,
 } from "../../../../packages/shared/src/model-display";
 import { getThemePalette } from "../theme/nord";
-import { resolveQuotaRefreshForeground } from "./quota";
+import {
+  resolveEmptyQuotaBarIconCli,
+  resolveQuotaRefreshForeground,
+} from "./quota";
 
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 
@@ -241,4 +244,78 @@ test("C-064: Dark sidebar quota 'Refresh Local Stats' uses high-contrast soft/pu
   await app.press("id:sidebar-quota-bar");
   await app.waitFor("id:quota-refresh-btn");
   expect(app.layout("id:quota-refresh-btn-label")).not.toBeNull();
+});
+
+test("C-296: Empty-quota sidebar bar follows active/first ready CLI icon (generic terminal at 0) and popover never contradicts ready CLI count", async () => {
+  // 1. Pure icon resolution: active ANNA CLI -> first enabled healthy CLI -> null (generic terminal)
+  expect(
+    resolveEmptyQuotaBarIconCli({
+      annaCliId: "antigravity",
+      readyProviders: [
+        { id: "claude", enabled: false, healthy: true },
+        { id: "codex", enabled: true, healthy: true },
+        { id: "antigravity", enabled: true, healthy: true },
+      ],
+    }),
+  ).toBe("antigravity");
+
+  expect(
+    resolveEmptyQuotaBarIconCli({
+      annaCliId: "claude",
+      readyProviders: [
+        { id: "claude", enabled: false, healthy: true },
+        { id: "codex", enabled: true, healthy: true },
+      ],
+    }),
+  ).toBe("codex");
+
+  expect(
+    resolveEmptyQuotaBarIconCli({
+      annaCliId: "antigravity",
+      readyProviders: [
+        { id: "antigravity", enabled: false, healthy: true },
+        { id: "claude", enabled: true, healthy: false },
+      ],
+    }),
+  ).toBeNull();
+
+  // 2. Headless UI: when only OpenCode (enabled & healthy, no quota window) is ready,
+  //    bottom bar shows OpenCode icon (NOT hardcoded Claude) + "1 个 CLI 就绪",
+  //    and expanding popover shows ready CLI list + no-quota hint instead of "当前暂无已登录的本地 CLI 服务".
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    host: { params: {}, handlers: { "anna.rpc": null } },
+  });
+
+  // Disable Antigravity, Claude, and Codex via Settings -> Providers, leaving OpenCode enabled & healthy
+  await app.press("id:topbar-settings-btn");
+  await app.press("id:settings-tab-providers");
+  await app.waitFor("id:provider-card-antigravity");
+  await app.press("id:provider-toggle-antigravity-off");
+  await app.press("id:provider-toggle-claude-off");
+  await app.press("id:provider-toggle-codex-off");
+
+  await app.waitFor("id:sidebar-quota-empty-logo-opencode");
+  expect(app.layout("id:sidebar-quota-empty-logo-claude")).toBeNull();
+  expect(app.texts()).toContain("1 个 CLI 就绪");
+
+  await app.press("id:sidebar-quota-bar");
+  await app.waitFor("id:quota-ready-no-window");
+  expect(app.layout("id:quota-ready-item-opencode")).not.toBeNull();
+  expect(app.layout("id:quota-ready-no-window-hint")).not.toBeNull();
+  expect(app.layout("id:quota-empty-signed-in")).toBeNull();
+  expect(app.texts().some((txt) => txt.includes("当前暂无已登录的本地 CLI 服务"))).toBe(false);
+
+  // Close popover, then disable OpenCode too -> 0 CLIs ready -> generic terminal icon + empty signed-in state
+  await app.press("id:sidebar-quota-bar");
+  await app.waitUntil(() => app.layout("id:sidebar-quota-popover") === null);
+  await app.press("id:provider-toggle-opencode-off");
+
+  await app.waitFor("id:sidebar-quota-empty-terminal-icon");
+  expect(app.texts()).toContain("0 个 CLI 就绪");
+  await app.press("id:sidebar-quota-bar");
+  await app.waitFor("id:quota-empty-signed-in");
+  expect(app.layout("id:quota-ready-no-window")).toBeNull();
 });

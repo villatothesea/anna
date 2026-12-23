@@ -22,6 +22,9 @@ import { WINDOWS_BASE_AGENT_ENV } from "../worktree/git.ts";
 import { type CliSupplyRegistry, resolveWindowsCliExecutable } from "./registry.ts";
 
 export const USAGE_CACHE_TTL_MS = 5 * 60_000;
+/** Backoff cache TTL for degraded/failed usage probes (e.g. expired Claude subscription / parse failure). */
+export const USAGE_DEGRADED_CACHE_TTL_MS = 5 * 60_000;
+export const USAGE_DEGRADED_MAX_BACKOFF_MS = 30 * 60_000;
 export const AGY_USAGE_TIMEOUT_MS = 40_000;
 export const CLAUDE_USAGE_TIMEOUT_MS = 25_000;
 const FIVE_HOURS_MS = 5 * 60 * 60_000;
@@ -513,12 +516,22 @@ async function runCliProbe(opts: {
 
 export type CliProbeRunner = typeof runCliProbe;
 
+interface UsageProbeOutcome {
+  result: CliUsageResultDTO;
+  /** True when the failure was a timeout (first transient timeout stays uncached for 1 recovery retry). */
+  timedOut: boolean;
+}
+
 export class CliUsageService {
   private readonly cliRegistry: CliSupplyRegistry;
   private readonly settingsRepo: SettingsRepo;
   private readonly processRegistry: ProcessTreeRegistry;
   private readonly probeRunner: CliProbeRunner;
-  private readonly cache = new Map<CliDriverId, { fetchedAt: number; result: CliUsageResultDTO }>();
+  private readonly cache = new Map<
+    CliDriverId,
+    { fetchedAt: number; ttlMs: number; result: CliUsageResultDTO }
+  >();
+  private readonly failureStreak = new Map<CliDriverId, number>();
   private readonly inFlight = new Map<
     CliDriverId,
     { force: boolean; promise: Promise<CliUsageResultDTO> }
@@ -600,12 +613,13 @@ export class CliUsageService {
 
     const now = Date.now();
     const cached = this.cache.get(driver);
-    if (!force && cached && now - cached.fetchedAt < USAGE_CACHE_TTL_MS) {
+    if (!force && cached && now - cached.fetchedAt < cached.ttlMs) {
       return { ...cached.result, cached: true };
     }
 
     if (force) {
       this.cache.delete(driver);
+      this.failureStreak.delete(driver);
     }
 
     const pending = this.inFlight.get(driver);
@@ -614,31 +628,48 @@ export class CliUsageService {
     let entry: { force: boolean; promise: Promise<CliUsageResultDTO> } | null = null;
     const promise = (async (): Promise<CliUsageResultDTO> => {
       try {
-        let result: CliUsageResultDTO;
+        let outcome: UsageProbeOutcome;
         if (driver === "antigravity") {
-          result = await this.probeAntigravityUsage();
+          outcome = await this.probeAntigravityUsage();
         } else if (driver === "claude") {
-          result = await this.probeClaudeUsage();
+          outcome = await this.probeClaudeUsage();
         } else {
-          result = {
-            driver,
-            available: false,
-            source: "unavailable",
-            fiveHourPct: null,
-            fiveHourSummary: "暂无本地用量统计",
-            fiveHourReset: "—",
-            weeklyPct: null,
-            weeklySummary: "—",
-            weeklyReset: "—",
-            buckets: [],
-            checkedAt: Date.now(),
-            cached: false,
+          outcome = {
+            timedOut: false,
+            result: {
+              driver,
+              available: false,
+              source: "unavailable",
+              fiveHourPct: null,
+              fiveHourSummary: "暂无本地用量统计",
+              fiveHourReset: "—",
+              weeklyPct: null,
+              weeklySummary: "—",
+              weeklyReset: "—",
+              buckets: [],
+              checkedAt: Date.now(),
+              cached: false,
+            },
           };
         }
+        const { result, timedOut } = outcome;
         if (result.available && !isDegradedUsageResult(result)) {
-          this.cache.set(driver, { fetchedAt: Date.now(), result });
-        } else if (isDegradedUsageResult(result)) {
-          this.cache.delete(driver);
+          this.failureStreak.delete(driver);
+          this.cache.set(driver, { fetchedAt: Date.now(), ttlMs: USAGE_CACHE_TTL_MS, result });
+        } else {
+          const streak = (this.failureStreak.get(driver) ?? 0) + 1;
+          this.failureStreak.set(driver, streak);
+          if (timedOut && streak === 1) {
+            // Allow 1 immediate retry after a single transient timeout before backing off.
+            this.cache.delete(driver);
+          } else {
+            const backoffExp = timedOut ? Math.max(0, streak - 2) : Math.max(0, streak - 1);
+            const ttlMs = Math.min(
+              USAGE_DEGRADED_MAX_BACKOFF_MS,
+              USAGE_DEGRADED_CACHE_TTL_MS * 2 ** backoffExp,
+            );
+            this.cache.set(driver, { fetchedAt: Date.now(), ttlMs, result });
+          }
         }
         return result;
       } finally {
@@ -653,22 +684,25 @@ export class CliUsageService {
     return promise;
   }
 
-  private async probeAntigravityUsage(): Promise<CliUsageResultDTO> {
+  private async probeAntigravityUsage(): Promise<UsageProbeOutcome> {
     // Re-check fail-closed right before spawning
     if (!this.isAntigravityUsageEnabled()) {
       return {
-        driver: "antigravity",
-        available: false,
-        source: "disabled",
-        fiveHourPct: null,
-        fiveHourSummary: "已关闭 Antigravity 配额查询",
-        fiveHourReset: "—",
-        weeklyPct: null,
-        weeklySummary: "—",
-        weeklyReset: "—",
-        buckets: [],
-        checkedAt: Date.now(),
-        cached: false,
+        timedOut: false,
+        result: {
+          driver: "antigravity",
+          available: false,
+          source: "disabled",
+          fiveHourPct: null,
+          fiveHourSummary: "已关闭 Antigravity 配额查询",
+          fiveHourReset: "—",
+          weeklyPct: null,
+          weeklySummary: "—",
+          weeklyReset: "—",
+          buckets: [],
+          checkedAt: Date.now(),
+          cached: false,
+        },
       };
     }
 
@@ -677,18 +711,21 @@ export class CliUsageService {
     const exePath = agyItem?.installed ? agyItem.executablePath : null;
     if (!exePath) {
       return {
-        driver: "antigravity",
-        available: false,
-        source: "unavailable",
-        fiveHourPct: null,
-        fiveHourSummary: "未安装 Antigravity (agy)",
-        fiveHourReset: "—",
-        weeklyPct: null,
-        weeklySummary: "—",
-        weeklyReset: "—",
-        buckets: [],
-        checkedAt: Date.now(),
-        cached: false,
+        timedOut: false,
+        result: {
+          driver: "antigravity",
+          available: false,
+          source: "unavailable",
+          fiveHourPct: null,
+          fiveHourSummary: "未安装 Antigravity (agy)",
+          fiveHourReset: "—",
+          weeklyPct: null,
+          weeklySummary: "—",
+          weeklyReset: "—",
+          buckets: [],
+          checkedAt: Date.now(),
+          cached: false,
+        },
       };
     }
 
@@ -712,19 +749,22 @@ export class CliUsageService {
           `[CliUsageService] antigravity /usage probe timed out after ${elapsedMs}ms (limit=${AGY_USAGE_TIMEOUT_MS}ms)`,
         );
         return {
-          driver: "antigravity",
-          available: false,
-          source: "unavailable",
-          fiveHourPct: null,
-          fiveHourSummary: `配额查询超时 (${timeoutSec}s)`,
-          fiveHourReset: "—",
-          weeklyPct: null,
-          weeklySummary: "—",
-          weeklyReset: "—",
-          buckets: [],
-          checkedAt: Date.now(),
-          cached: false,
-          error: `agy -p /usage timed out after ${timeoutSec}s`,
+          timedOut: true,
+          result: {
+            driver: "antigravity",
+            available: false,
+            source: "unavailable",
+            fiveHourPct: null,
+            fiveHourSummary: `配额查询超时 (${timeoutSec}s)`,
+            fiveHourReset: "—",
+            weeklyPct: null,
+            weeklySummary: "—",
+            weeklyReset: "—",
+            buckets: [],
+            checkedAt: Date.now(),
+            cached: false,
+            error: `agy -p /usage timed out after ${timeoutSec}s`,
+          },
         };
       }
 
@@ -734,19 +774,22 @@ export class CliUsageService {
           `[CliUsageService] antigravity /usage probe failed after ${elapsedMs}ms: exit=${exitCode}, stderr=${stderrPreview || "(empty)"}`,
         );
         return {
-          driver: "antigravity",
-          available: false,
-          source: "unavailable",
-          fiveHourPct: null,
-          fiveHourSummary: `agy /usage 退出码 ${exitCode}`,
-          fiveHourReset: "—",
-          weeklyPct: null,
-          weeklySummary: stderr.trim().slice(0, 120) || "请确认 agy 已登录",
-          weeklyReset: "—",
-          buckets: [],
-          checkedAt: Date.now(),
-          cached: false,
-          error: stderr.trim() || `exit ${exitCode}`,
+          timedOut: false,
+          result: {
+            driver: "antigravity",
+            available: false,
+            source: "unavailable",
+            fiveHourPct: null,
+            fiveHourSummary: `agy /usage 退出码 ${exitCode}`,
+            fiveHourReset: "—",
+            weeklyPct: null,
+            weeklySummary: stderr.trim().slice(0, 120) || "请确认 agy 已登录",
+            weeklyReset: "—",
+            buckets: [],
+            checkedAt: Date.now(),
+            cached: false,
+            error: stderr.trim() || `exit ${exitCode}`,
+          },
         };
       }
 
@@ -756,22 +799,25 @@ export class CliUsageService {
           `[CliUsageService] antigravity /usage probe returned unparseable output after ${elapsedMs}ms`,
         );
         return {
-          driver: "antigravity",
-          available: false,
-          source: "unavailable",
-          fiveHourPct: null,
-          fiveHourSummary: "无法解析 agy /usage 输出",
-          fiveHourReset: "—",
-          weeklyPct: null,
-          weeklySummary: "—",
-          weeklyReset: "—",
-          buckets: [],
-          checkedAt: Date.now(),
-          cached: false,
-          error: "Invalid JSON output from agy /usage",
+          timedOut: false,
+          result: {
+            driver: "antigravity",
+            available: false,
+            source: "unavailable",
+            fiveHourPct: null,
+            fiveHourSummary: "无法解析 agy /usage 输出",
+            fiveHourReset: "—",
+            weeklyPct: null,
+            weeklySummary: "—",
+            weeklyReset: "—",
+            buckets: [],
+            checkedAt: Date.now(),
+            cached: false,
+            error: "Invalid JSON output from agy /usage",
+          },
         };
       }
-      return parsed;
+      return { timedOut: false, result: parsed };
     } catch (err) {
       const elapsedMs = Date.now() - startedAt;
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -779,29 +825,32 @@ export class CliUsageService {
         `[CliUsageService] antigravity /usage probe threw after ${elapsedMs}ms: ${errMsg}`,
       );
       return {
-        driver: "antigravity",
-        available: false,
-        source: "unavailable",
-        fiveHourPct: null,
-        fiveHourSummary: "查询异常",
-        fiveHourReset: "—",
-        weeklyPct: null,
-        weeklySummary: "—",
-        weeklyReset: "—",
-        buckets: [],
-        checkedAt: Date.now(),
-        cached: false,
-        error: errMsg,
+        timedOut: false,
+        result: {
+          driver: "antigravity",
+          available: false,
+          source: "unavailable",
+          fiveHourPct: null,
+          fiveHourSummary: "查询异常",
+          fiveHourReset: "—",
+          weeklyPct: null,
+          weeklySummary: "—",
+          weeklyReset: "—",
+          buckets: [],
+          checkedAt: Date.now(),
+          cached: false,
+          error: errMsg,
+        },
       };
     }
   }
 
-  private async probeClaudeUsage(): Promise<CliUsageResultDTO> {
+  private async probeClaudeUsage(): Promise<UsageProbeOutcome> {
     const supply = await this.cliRegistry.list(false);
     const claudeItem = supply.find((d) => d.id === "claude");
     const exePath = claudeItem?.installed ? claudeItem.executablePath : null;
     if (!exePath) {
-      return scanClaudeLocalJsonlUsage();
+      return { timedOut: false, result: scanClaudeLocalJsonlUsage() };
     }
 
     const guardKey = `cli-usage:claude:${Date.now()}`;
@@ -821,28 +870,28 @@ export class CliUsageService {
         console.warn(
           `[CliUsageService] claude /usage probe timed out after ${elapsedMs}ms (limit=${CLAUDE_USAGE_TIMEOUT_MS}ms); falling back to local JSONL`,
         );
-        return scanClaudeLocalJsonlUsage();
+        return { timedOut: true, result: scanClaudeLocalJsonlUsage() };
       }
       if (exitCode !== 0) {
         const stderrPreview = stderr.trim().slice(0, 200);
         console.warn(
           `[CliUsageService] claude /usage probe failed after ${elapsedMs}ms: exit=${exitCode}, stderr=${stderrPreview || "(empty)"}; falling back to local JSONL`,
         );
-        return scanClaudeLocalJsonlUsage();
+        return { timedOut: false, result: scanClaudeLocalJsonlUsage() };
       }
       const parsed = parseClaudeUsageJson(stdout, Date.now());
-      if (parsed) return parsed;
+      if (parsed) return { timedOut: false, result: parsed };
       console.warn(
         `[CliUsageService] claude /usage probe returned unparseable output after ${elapsedMs}ms; falling back to local JSONL`,
       );
-      return scanClaudeLocalJsonlUsage();
+      return { timedOut: false, result: scanClaudeLocalJsonlUsage() };
     } catch (err) {
       const elapsedMs = Date.now() - startedAt;
       const errMsg = err instanceof Error ? err.message : String(err);
       console.warn(
         `[CliUsageService] claude /usage probe threw after ${elapsedMs}ms: ${errMsg}; falling back to local JSONL`,
       );
-      return scanClaudeLocalJsonlUsage();
+      return { timedOut: false, result: scanClaudeLocalJsonlUsage() };
     }
   }
 }

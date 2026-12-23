@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { AnnaRpcError, JSON_RPC_ERRORS } from "@anna/shared";
-import type { ChatAttachmentDTO } from "@anna/shared";
+import type { ChatAttachmentDTO, RpcPrincipal } from "@anna/shared";
 import { getLogoMimeType } from "../config/logo-detector.ts";
 import { assertSafeLocalPath } from "../worktree/fs-service.ts";
 import {
@@ -42,6 +42,34 @@ const READABLE_IMAGE_EXTS = new Set([
   ".svg",
   ".ico",
 ]);
+
+export type AttachmentUploadTransport = "lan" | "relay" | "local" | "unknown";
+
+export interface AttachmentUploadLogRecord {
+  channel: AttachmentUploadTransport;
+  via: "rpc" | "http";
+  uploadId: string;
+  name: string;
+  bytes: number;
+  chunks: number;
+  durationMs: number;
+  speedMBps: number | null;
+}
+
+export function resolveUploadTransportFromPrincipal(
+  principal?: Pick<RpcPrincipal, "source"> | null,
+): AttachmentUploadTransport {
+  if (!principal?.source) return "unknown";
+  if (principal.source === "relay") return "relay";
+  if (principal.source === "lan_ws") return "lan";
+  if (principal.source === "local_ws") return "local";
+  return "unknown";
+}
+
+export function formatAttachmentUploadLogLine(rec: AttachmentUploadLogRecord): string {
+  const speed = rec.speedMBps !== null ? rec.speedMBps.toFixed(2) : "n/a";
+  return `[annad] [AttachmentUpload] channel=${rec.channel} via=${rec.via} uploadId=${rec.uploadId} name=${JSON.stringify(rec.name)} bytes=${rec.bytes} chunks=${rec.chunks} durationMs=${rec.durationMs} speedMBps=${speed}`;
+}
 
 export interface AttachmentUploadChunkParams {
   uploadId: string;
@@ -84,7 +112,9 @@ interface StagedUpload {
   chunks: Array<Buffer | undefined>;
   receivedChunks: number;
   receivedBytes: number;
+  startedAt: number;
   touchedAt: number;
+  transport: AttachmentUploadTransport;
 }
 
 function invalidParams(message: string): AnnaRpcError {
@@ -120,6 +150,7 @@ export class AttachmentTransferService {
     private readonly uploadsDir: string,
     private readonly getUrlCtx: () => AttachmentUrlContext | undefined,
     private readonly now: () => number = () => Date.now(),
+    private readonly onUploadLogged?: (record: AttachmentUploadLogRecord) => void,
   ) {}
 
   /** Number of in-flight staged uploads (diagnostics / tests). */
@@ -139,7 +170,10 @@ export class AttachmentTransferService {
    * `~/.anna/uploads/` via the same pipeline as `POST /assets/uploads` (magic-byte detection,
    * BMP → PNG) and a desktop-compatible `ChatAttachmentDTO` (with on-disk `path`) is returned.
    */
-  public uploadChunk(params: AttachmentUploadChunkParams): AttachmentUploadChunkResult {
+  public uploadChunk(
+    params: AttachmentUploadChunkParams,
+    meta?: { transport?: AttachmentUploadTransport },
+  ): AttachmentUploadChunkResult {
     this.pruneStale();
     const uploadId = params.uploadId.trim();
     if (!uploadId || uploadId.length > 128) throw invalidParams("Invalid uploadId");
@@ -158,6 +192,8 @@ export class AttachmentTransferService {
       );
     }
 
+    const transport: AttachmentUploadTransport = meta?.transport ?? "unknown";
+    const nowTs = this.now();
     let entry = this.staged.get(uploadId);
     if (entry && entry.totalChunks !== totalChunks) {
       this.staged.delete(uploadId);
@@ -175,9 +211,14 @@ export class AttachmentTransferService {
         chunks: new Array<Buffer | undefined>(totalChunks),
         receivedChunks: 0,
         receivedBytes: 0,
-        touchedAt: this.now(),
+        startedAt: nowTs,
+        touchedAt: nowTs,
+        transport,
       };
       this.staged.set(uploadId, entry);
+    } else if (transport !== "unknown") {
+      // Update transport when a mid-upload make-before-break upgrade moved later chunks from relay → lan
+      entry.transport = transport;
     }
 
     const prev = entry.chunks[chunkIndex];
@@ -188,7 +229,7 @@ export class AttachmentTransferService {
     }
     entry.chunks[chunkIndex] = bytes;
     entry.receivedBytes += bytes.byteLength;
-    entry.touchedAt = this.now();
+    entry.touchedAt = nowTs;
 
     if (entry.receivedBytes > MAX_UPLOAD_ATTACHMENT_BYTES) {
       this.staged.delete(uploadId);
@@ -220,6 +261,24 @@ export class AttachmentTransferService {
       { id: attachmentId, name: entry.name, mimeType: entry.mimeType },
       this.getUrlCtx(),
     );
+    const durationMs = Math.max(0, this.now() - entry.startedAt);
+    const speedMBps =
+      durationMs > 0 ? Number(((saved.sizeBytes / (1024 * 1024)) / (durationMs / 1000)).toFixed(2)) : null;
+    const logRecord: AttachmentUploadLogRecord = {
+      channel: entry.transport,
+      via: "rpc",
+      uploadId,
+      name: saved.name,
+      bytes: saved.sizeBytes,
+      chunks: entry.totalChunks,
+      durationMs,
+      speedMBps,
+    };
+    if (this.onUploadLogged) {
+      this.onUploadLogged(logRecord);
+    } else {
+      console.log(formatAttachmentUploadLogLine(logRecord));
+    }
     const kind: ChatAttachmentDTO["kind"] = saved.mimeType.toLowerCase().startsWith("image/")
       ? "image"
       : /\.(md|mdx|markdown)$/i.test(saved.name)

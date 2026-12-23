@@ -290,7 +290,7 @@ test("C-198 chk_108 · Remote peer 3 prefs (onlyMainChat / mergeBriefing / cente
         subAgentId: null,
         meetingId: null,
         senderKind: "human",
-        senderName: "Alex",
+        senderName: "VILLA",
         subtag: null,
         tone: null,
         contentMd: "检查 Mac 构建机磁盘空间",
@@ -504,31 +504,33 @@ test("C-198 chk_109 & chk_110 · /side top-bar mini model switcher & Settings Ap
     platform: "windows",
   });
 
-  // --- Part A: `/side` mini model switcher capsule ---
-  await app.waitUntil(() => app.layout("id:composer-side-btn") !== null);
-  await app.press("id:composer-side-btn");
-  await app.waitUntil(() => app.layout("id:side-drawer-card") !== null);
-  expect(app.layout("id:side-drawer-model-btn")).not.toBeNull();
+  // --- Part A: `/side` RightPane Full Composer model switcher (opened via Sidebar Rail below Chat) ---
+  await app.waitUntil(() => app.layout("id:rail-sidechat-btn") !== null);
+  await app.press("id:rail-sidechat-btn");
+  await app.waitUntil(() => app.layout("id:side-chat-pane") !== null);
+  expect(app.layout("id:side-composer-model-btn")).not.toBeNull();
   expect(app.texts().join("\n")).toContain("跟随主 Agent");
 
-  // Open mini model popover and switch to another available model
-  await app.press("id:side-drawer-model-btn");
-  await app.waitUntil(() => app.layout("id:side-drawer-model-popover") !== null);
-  expect(app.layout("id:side-drawer-model-follow-main")).not.toBeNull();
+  // Open full ModelPicker popover and switch to another available model
+  await app.press("id:side-composer-model-btn");
+  await app.waitUntil(() => app.layout("id:side-composer-model-popover") !== null);
+  expect(app.layout("id:side-composer-model-follow-main")).not.toBeNull();
+  expect(app.layout("id:side-picker-model-picker")).not.toBeNull();
 
-  // Switch to Antigravity Flash or Codex alternate model present in demo providers
+  // Switch to another model present in demo providers via embedded ModelPicker
   const optCandidates = [
-    "id:side-drawer-model-opt-antigravity-gemini-4-flash",
-    "id:side-drawer-model-opt-codex-gpt-5.4-codex",
-    "id:side-drawer-model-opt-antigravity-gemini-4-carbon",
+    "id:side-picker-model-claude-sonnet-4.6",
+    "id:side-picker-model-claude-haiku-4.5",
+    "id:side-picker-model-gemini-4-flash",
+    "id:side-picker-model-gemini-4-carbon",
   ];
   const pickTarget = optCandidates.find((sel) => app.layout(sel) !== null);
   expect(pickTarget).toBeDefined();
   await app.press(pickTarget!);
-  await app.waitUntil(() => app.layout("id:side-drawer-model-popover") === null);
+  await app.waitUntil(() => app.layout("id:side-composer-model-popover") === null);
 
   // Create a second parallel thread (`#2`) — it stays at default "Follow main" independently
-  await app.press("id:side-drawer-new-btn");
+  await app.press("id:side-pane-new-btn");
   await app.waitUntil(() => app.texts().join("\n").includes("跟随主 Agent"));
 
   // --- Part B: Settings → Appearance Matte Grain controls & zero-node-when-off overlay ---
@@ -705,11 +707,12 @@ test("C-198 · Layout regressions: OverviewPane user_action card & BriefingV2Boa
   const relCard = app.layout("id:briefing-v2-pending-release-bar")!;
   const relRow = app.layout("id:briefing-v2-pending-release-project-proj-app-core")!;
   const relProjOpen = app.layout("id:briefing-v2-pending-proj-open-proj-app-core")!;
-  const relConfirmBtn = app.layout("id:briefing-v2-confirm-release-proj-app-core")!;
+  const relTimelineBtn = app.layout("id:briefing-v2-version-timeline-btn-proj-app-core")!;
 
-  // C-210: strictly 1-line row (~36px), left info does not overlap right buttons, right button stays inside card width
-  expect(relRow.height).toBeLessThanOrEqual(40);
-  expect(relProjOpen.x + relProjOpen.width).toBeLessThanOrEqual(relConfirmBtn.x + 1);
-  expect(relConfirmBtn.x + relConfirmBtn.width).toBeLessThanOrEqual(relCard.x + relCard.width + 2);
+  // C-292: left info does not overlap right icon-only timeline button, button stays inside card width, no legacy big button
+  expect(relRow.height).toBeLessThanOrEqual(80);
+  expect(relProjOpen.x + relProjOpen.width).toBeLessThanOrEqual(relTimelineBtn.x + 1);
+  expect(relTimelineBtn.x + relTimelineBtn.width).toBeLessThanOrEqual(relCard.x + relCard.width + 2);
+  expect(app.layout("id:briefing-v2-confirm-release-proj-app-core")).toBeNull();
   expect(app.layout("id:briefing-v2-pending-meta-row-proj-app-core")).toBeNull();
 });

@@ -268,7 +268,7 @@ export class AgentTurnTrace {
   private endedAt: number | null = null;
   private stopReason: string | null = null;
   private exitCode: number | null = null;
-  public readonly modelId: string | null;
+  public modelId: string | null;
   private usage: AgentTokenUsageDTO | null = null;
 
   constructor(
@@ -283,6 +283,12 @@ export class AgentTurnTrace {
     this.scope = scope;
     this.cli = cli;
     this.modelId = modelId;
+  }
+
+  /** Updates the turn's effective modelId once reported by the driver (call before `end`). */
+  public setModelId(modelId: string | null | undefined): void {
+    if (this.ended) return;
+    this.modelId = modelId?.trim() || null;
   }
 
   /** Native token usage reported by the driver (call before `end`). null = none reported. */

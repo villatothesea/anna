@@ -19,6 +19,7 @@ import {
 import { resolveCardChrome } from "./BriefingBoard";
 import { SolarIcon } from "./Icons";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { MemoryV2View } from "./MemoryV2View";
 import { glideScroll } from "../theme/glideScroll";
 
 export interface MemoryViewProps {
@@ -421,6 +422,17 @@ function MemoryMarkdownRow(props: MemoryMarkdownRowProps) {
 }
 
 export function MemoryView(props: MemoryViewProps) {
+  return (
+    <If
+      when={props.store.featureFlags().v2Memory}
+      else={<MemoryViewV1 {...props} />}
+    >
+      <MemoryV2View {...props} />
+    </If>
+  );
+}
+
+export function MemoryViewV1(props: MemoryViewProps) {
   const { store } = props;
   const newPref = signal("");
   const prefCategory = signal<"preference" | "redline">("preference");

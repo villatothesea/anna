@@ -539,7 +539,10 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
                 gap: 5,
                 paddingHorizontal: 9,
                 paddingVertical: 5,
-                backgroundColor: props.palette().bgSurface,
+                backgroundColor: props.palette().bgInput,
+                borderWidth: 1,
+                borderColor: props.palette().lineSubtle,
+                borderRadius: props.palette().radius.sm,
                 cursor: "pointer",
                 flexShrink: 0,
               }}
@@ -590,6 +593,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
                 style={{
                   paddingHorizontal: 10,
                   paddingVertical: 5,
+                  borderRadius: props.palette().radius.sm,
                   backgroundColor: props.palette().greenSolid,
                   cursor: "pointer",
                   flexShrink: 0,
@@ -600,7 +604,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
                     fontFamily: FONT_MONO,
                     fontSize: fs(12),
                     fontWeight: "600",
-                    color: props.palette().accentFg,
+                    color: "#FFFFFF",
                   }}
                 >
                   {isComparingArena()
@@ -632,7 +636,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
               testID="diff-fork-btn"
               onPress={() => store.forkSubAgent(proj().id, agent().id)}
               hoverStyle={{ backgroundColor: props.palette().bgHover }}
-              style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, paddingVertical: 2, cursor: "pointer" }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, paddingVertical: 2, borderRadius: props.palette().radius.sm, cursor: "pointer" }}
             >
               <SolarIcon name="fork" size={12} color={props.palette().textSecondary} />
               <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textSecondary }}>
@@ -644,7 +648,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
               testID="diff-retry-btn"
               onPress={() => store.retrySubAgent(proj().id, agent().id)}
               hoverStyle={{ backgroundColor: props.palette().bgHover }}
-              style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, paddingVertical: 2, cursor: "pointer" }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, paddingVertical: 2, borderRadius: props.palette().radius.sm, cursor: "pointer" }}
             >
               <SolarIcon name="refresh" size={12} color={props.palette().textSecondary} />
               <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textSecondary }}>
@@ -656,7 +660,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
               testID="diff-discard-btn"
               onPress={() => store.discardSubAgent(proj().id, agent().id)}
               hoverStyle={{ backgroundColor: props.palette().redTint }}
-              style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, paddingVertical: 2, cursor: "pointer" }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, paddingVertical: 2, borderRadius: props.palette().radius.sm, cursor: "pointer" }}
             >
               <SolarIcon name="trash" size={12} color={props.palette().redText} />
               <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().redText }}>
@@ -677,7 +681,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
       </View>
 
       {/* =================================================================
-          ARENA CANDIDATE COMPARISON BAR (Quiet Luminance Selection)
+          ORCA ARENA CANDIDATE COMPARISON BAR (Quiet Luminance Selection)
           ================================================================= */}
       <If when={isComparingArena()}>
         <View
@@ -717,6 +721,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
                     style={{
                       paddingHorizontal: 9,
                       paddingVertical: 5,
+                      borderRadius: props.palette().radius.sm,
                       backgroundColor: selected()
                         ? props.palette().bgActive
                         : props.palette().bgHeader,
@@ -1021,6 +1026,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
                 hoverStyle={{ opacity: 0.9 }}
                 style={{
                   backgroundColor: props.palette().amber,
+                  borderRadius: props.palette().radius.sm,
                   paddingHorizontal: 11,
                   paddingVertical: 6,
                   cursor: "pointer",
@@ -1081,6 +1087,7 @@ export function DiffReviewPane(props: DiffReviewPaneProps) {
                   style={{
                     width: 18,
                     height: 18,
+                    borderRadius: props.palette().radius.sm,
                     backgroundColor: props.palette().amber,
                     alignItems: "center",
                     justifyContent: "center",

@@ -500,7 +500,7 @@ export function HooksView(props: HooksViewProps) {
                 hoverStyle={{ opacity: 0.9 }}
                 style={{ backgroundColor: props.palette().greenSolid, borderRadius: props.palette().radius.sm, paddingHorizontal: 11, paddingVertical: 4, cursor: "pointer" }}
               >
-                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), fontWeight: "600", color: props.palette().accentFg }}>
+                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), fontWeight: "600", color: "#FFFFFF" }}>
                   {t(loc(), "hooks.saveBtn")}
                 </Text>
               </View>

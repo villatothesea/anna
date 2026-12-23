@@ -113,7 +113,7 @@ test("formatPlatformLabel accurately distinguishes Windows 11/10 by build number
 });
 
 test("OPEN_SOURCE_NOTICES lists real dependencies, assets, and tools sorted strictly A-Z with standard licenses", () => {
-  expect(ANNA_DESKTOP_VERSION).toBe("0.1.00");
+  expect(ANNA_DESKTOP_VERSION).toBe("0.1.01");
   const byId = new Map(OPEN_SOURCE_NOTICES.map((item) => [item.id, item]));
   expect(OPEN_SOURCE_NOTICES.length).toBe(15);
 
@@ -351,8 +351,9 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
       expect(glyph?.clipped).toBe(false);
     }
   }
+  expect(ANNA_WEBSITE_URL).toBe("https://anna.quair.one");
   await app.press("id:settings-about-website-btn");
-  expect(app.openedUrls()).toContain(ANNA_WEBSITE_URL);
+  expect(app.openedUrls()).toContain("https://anna.quair.one");
 
   // nsh credit card: no leading bolt icon box (title flush with hero left edge), right-side Native Shell SVG logo + link
   const nshTitle = app.layout("id:settings-about-nsh-title");
@@ -372,7 +373,7 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   expect(app.openedUrls()).toContain(NSH_WEBSITE_URL);
 
   const zhJoined = app.texts().join("\n");
-  expect(zhJoined).toContain("v0.1.00");
+  expect(zhJoined).toContain("v0.1.01");
   expect(zhJoined).toContain("TALK TO ME.");
   expect(zhJoined).not.toContain("本地优先 · 两层直控 AI 软件工程编排指挥台");
   expect(zhJoined).toContain("nsh · Rust Native GPUI / Direct2D");
@@ -488,8 +489,91 @@ test("Settings -> About tab renders brand wordmark, TALK TO ME. alignment, Nativ
   expect(enJoined).toContain("Native Shell");
   expect(enJoined).toContain("Check Updates");
   expect(enJoined).toContain("Website");
-  expect(enJoined).toContain("v0.1.00");
+  expect(enJoined).toContain("v0.1.01");
   expect(enJoined).toContain("Open Source Notices");
   expect(enJoined).toContain("Listed alphabetically by project name (A–Z)");
   expect(enJoined).not.toContain("THIRD_PARTY_NOTICES");
+});
+
+test("Settings -> About tab handles GitHub Releases fallback updates (download link + up-to-date state) without triggering local upgrade", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    host: RPC_HOST,
+  });
+
+  await app.press("id:topbar-settings-btn");
+  await app.press("id:settings-tab-about");
+
+  // 1. GitHub Releases reports a newer version -> shows version diff & Download button (hides local Apply & TopBar upgrade button)
+  const releaseUrl = "https://github.com/villatothesea/anna/releases/tag/v0.1.01";
+  await app.host.send("anna.event", {
+    type: "system.updateAvailable",
+    payload: {
+      supported: true,
+      available: true,
+      source: "github",
+      currentVersion: "0.1.01",
+      latestVersion: "v0.1.02",
+      latestSubject: "Dual-track updates",
+      releaseUrl,
+      currentCommit: null,
+      latestCommit: null,
+      sourceRepoPath: null,
+      installDir: null,
+    },
+  });
+
+  expect(app.layout("id:topbar-update-btn")).toBeNull();
+  expect(app.layout("id:settings-about-update-banner")).not.toBeNull();
+  expect(app.layout("id:settings-about-apply-update-btn")).toBeNull();
+  expect(app.layout("id:settings-about-download-update-btn")).not.toBeNull();
+  const zhGhTexts = app.texts().join("\n");
+  expect(zhGhTexts).toContain("v0.1.01 → v0.1.02");
+  expect(zhGhTexts).toContain("Dual-track updates");
+  expect(zhGhTexts).toContain("前往下载");
+
+  await app.press("id:settings-about-download-update-btn");
+  expect(app.openedUrls()).toContain(releaseUrl);
+  expect(
+    app.host
+      .posts()
+      .some(
+        (p) =>
+          p.name === "anna.rpc" &&
+          (p.data as { method?: string })?.method === "system.triggerUpdate",
+      ),
+  ).toBe(false);
+
+  // Switch to English and check Download label
+  await app.press("id:topbar-locale-toggle");
+  await app.press("id:topbar-lang-en");
+  expect(app.texts().join("\n")).toContain("Download");
+
+  // 2. GitHub Releases reports same version -> banner disappears and friendly up-to-date message appears after checking
+  await app.press("id:settings-about-check-update-btn");
+  await app.host.send("anna.event", {
+    type: "system.updateAvailable",
+    payload: {
+      supported: true,
+      available: false,
+      source: "github",
+      currentVersion: "0.1.01",
+      latestVersion: "v0.1.01",
+      releaseUrl: "https://github.com/villatothesea/anna/releases/tag/v0.1.01",
+      currentCommit: null,
+      latestCommit: null,
+      sourceRepoPath: null,
+      installDir: null,
+    },
+  });
+  expect(app.layout("id:settings-about-update-banner")).toBeNull();
+  expect(app.layout("id:settings-about-update-feedback")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("You are on the latest version");
+
+  // Switch back to Chinese and verify zh up-to-date text
+  await app.press("id:topbar-locale-toggle");
+  await app.press("id:topbar-lang-zh");
+  expect(app.texts().join("\n")).toContain("当前已是最新版本");
 });

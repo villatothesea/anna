@@ -1,7 +1,7 @@
 {
   "name": "ANNA",
   "id": "io.anna.desktop",
-  "version": "0.1.00",
+  "version": "0.1.01",
   "build": 1,
   "icon": "src/assets/anna-icon.png",
   "appearance": "light",

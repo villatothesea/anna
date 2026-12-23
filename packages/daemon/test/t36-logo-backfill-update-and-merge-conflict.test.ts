@@ -113,10 +113,10 @@ describe("T36.2 Daemon startup & project list auto-backfill for missing logoPath
     const annaHome = join(tmp, ".anna");
 
     try {
-      // Prepare two repos: AlphaStage (has assets/logo/icon.png) and EmptyProj (no logo yet)
-      const alphaStageRepo = await createTestGitRepo(tmp, "AlphaStage");
-      const alphaIcon = join(alphaStageRepo, "assets/logo/icon.png");
-      writeBinary(alphaIcon, TINY_PNG);
+      // Prepare two repos: QuairStage (has assets/logo/icon.png) and EmptyProj (no logo yet)
+      const quairStageRepo = await createTestGitRepo(tmp, "QuairStage");
+      const quairIcon = join(quairStageRepo, "assets/logo/icon.png");
+      writeBinary(quairIcon, TINY_PNG);
 
       const emptyRepo = await createTestGitRepo(tmp, "EmptyProj");
 
@@ -128,10 +128,10 @@ describe("T36.2 Daemon startup & project list auto-backfill for missing logoPath
         startBackgroundTimers: false,
       });
       daemon1.start();
-      const seededAlpha = daemon1.repos.projects.create({
-        name: "AlphaStage",
-        slug: "alphastage",
-        rootPath: alphaStageRepo,
+      const seededQuair = daemon1.repos.projects.create({
+        name: "QuairStage",
+        slug: "quairstage",
+        rootPath: quairStageRepo,
         defaultBranch: "main",
         integrationBranch: "main",
         color: "#88C0D0",
@@ -148,10 +148,10 @@ describe("T36.2 Daemon startup & project list auto-backfill for missing logoPath
         logoPath: null,
         orchestratorCli: "claude",
       });
-      expect(daemon1.repos.projects.getById(seededAlpha.id)!.logoPath).toBeNull();
+      expect(daemon1.repos.projects.getById(seededQuair.id)!.logoPath).toBeNull();
       await daemon1.stop();
 
-      // Boot #2: daemon startup automatically backfills AlphaStage's logoPath and persists it
+      // Boot #2: daemon startup automatically backfills QuairStage's logoPath and persists it
       const daemon2 = new AnnaDaemon({
         annaHome,
         port: 0,
@@ -160,17 +160,17 @@ describe("T36.2 Daemon startup & project list auto-backfill for missing logoPath
       });
       const info = daemon2.start();
       try {
-        const persistedAlpha = daemon2.repos.projects.getById(seededAlpha.id)!;
-        expect(persistedAlpha.logoPath).toBe(resolve(alphaIcon));
+        const persistedQuair = daemon2.repos.projects.getById(seededQuair.id)!;
+        expect(persistedQuair.logoPath).toBe(resolve(quairIcon));
         expect(daemon2.repos.projects.getById(seededEmpty.id)!.logoPath).toBeNull();
 
         const client = await TestWsClient.connect(info.wsUrl, info.token);
         const list1 = await client.call("project.list", {});
-        const dtoAlpha = list1.projects.find((p) => p.id === seededAlpha.id)!;
-        expect(dtoAlpha.logoPath).toBe(resolve(alphaIcon));
-        expect(dtoAlpha.logoUrl).toBeTruthy();
+        const dtoQuair = list1.projects.find((p) => p.id === seededQuair.id)!;
+        expect(dtoQuair.logoPath).toBe(resolve(quairIcon));
+        expect(dtoQuair.logoUrl).toBeTruthy();
 
-        const logoHttpRes = await fetch(dtoAlpha.logoUrl!);
+        const logoHttpRes = await fetch(dtoQuair.logoUrl!);
         expect(logoHttpRes.status).toBe(200);
         expect(logoHttpRes.headers.get("content-type")).toContain("image/png");
 
@@ -205,7 +205,7 @@ describe("T36.3 anna_update_project MCP logoPath support", () => {
     const env = await createTestDaemon();
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
-      const repo = await createTestGitRepo(env.tempRoot, "BetaApp");
+      const repo = await createTestGitRepo(env.tempRoot, "QuairBeat");
       const autoIcon = join(repo, "assets/logo/icon.png");
       const customRelSvg = join(repo, "brand/custom-mark.svg");
       const externalAbsPng = join(env.tempRoot, "external-brand.png");
@@ -214,7 +214,7 @@ describe("T36.3 anna_update_project MCP logoPath support", () => {
       writeBinary(externalAbsPng, TINY_PNG);
 
       const { project } = await client.call("project.create", {
-        name: "BetaApp",
+        name: "QuairBeat",
         rootPath: repo,
       });
       // Auto-detected on create
@@ -250,7 +250,7 @@ describe("T36.3 anna_update_project MCP logoPath support", () => {
       // 2. Explicit absolute path (outside project root)
       client.events.length = 0;
       const absRes = await mcpCall(env, anna.token, "anna_update_project", {
-        projectId: "BetaApp",
+        projectId: "QuairBeat",
         logoPath: externalAbsPng,
       });
       expect(absRes.isError).toBe(false);
@@ -353,6 +353,7 @@ describe("T36.4 Merge conflict does not create user-facing decision card", () =>
       });
       const mcpMerge = await mcpCall(env, captain.token, "anna_trigger_merge", {
         subAgentId: subAgent.id,
+        userConfirmed: true,
       });
       expect(mcpMerge.isError).toBe(false);
       const mergeJson = mcpMerge.json as WorktreeMergeResultDTO;

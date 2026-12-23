@@ -4,6 +4,8 @@ import {
   Clipboard,
   computed,
   createAnimatedValue,
+  createMotion,
+  Easing,
   effect,
   Image,
   keymap,
@@ -55,6 +57,7 @@ import { PluginIcon } from "../plugins/host/PluginPanelHost";
 import type { SidechatController } from "../plugins/host/sidechatBridge";
 import { hasAnnaPluginDrop, tryHandlePluginFileDrop } from "../client/pluginPackageBridge";
 import {
+  addImageToComposer,
   composerDropHover,
   computeOrderedListNewline,
   consumePreloadedComposerDrafts,
@@ -94,6 +97,8 @@ import type {
   ChatAttachment,
   ChatMessage,
   ChatQueueItem,
+  ConversationSteerMode,
+  QueueActionNotice,
   ChatRailPosition,
   CliDriverId,
   DecisionCard,
@@ -107,14 +112,12 @@ import type {
 } from "../client/types";
 import { t, type Locale } from "../i18n";
 import {
-  animateNextLayout,
   CHEVRON_TRANSITION,
   COLLAPSE_BODY_FADE_TRANSITION,
   COLLAPSE_REVEAL_SPRING,
   easePanel,
   HOVER_TRANSITION,
   isAppMotionReduced,
-  LAYOUT_FAST_TRANSITION,
 } from "../theme/motion";
 import {
   FONT_MONO,
@@ -135,10 +138,17 @@ import {
   formatModelSelectionSummary,
   formatThinkingUpper,
 } from "../../../../packages/shared/src/model-display";
+import {
+  isSceneBackdropActive,
+  resolveSceneBackdropComposerBg,
+  type SceneBackdropMode,
+} from "../theme/sceneBackdrop";
+import { SceneBackdropLayer } from "./SceneBackdropLayer";
 import { AnnaBrandLogo } from "./AnnaBrandLogo";
 import { AnnaSpinner } from "./AnnaSpinner";
 import { formatModelWithThinking } from "./BriefingBoard";
-import { closeContextMenu, isContextMenuOpen, openContextMenu } from "./ContextMenu";
+import { closeContextMenu, isContextMenuOpen, openContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import { ForwardedMessageCard } from "./ForwardedMessageCard";
 import { BotAvatar, ProviderLogo, resolveProjectAvatarLogoUrl, SolarIcon, type SolarIconName } from "./Icons";
 import { InlineAudioCard, isAudioAttachment, isAudioFilePath } from "./InlineAudioCard";
 import {
@@ -154,14 +164,16 @@ import {
   stripInlineMarkdownForQuoteSummary,
 } from "./MessageQuotePills";
 import { ModelPicker } from "./ModelPicker";
-import { SideThreadDrawer } from "./SideThreadDrawer";
-import { VisualReviewModal } from "./VisualReviewModal";
+import { ComposerVisualReviewCapsule } from "./VisualReviewCapsule";
+import { parseSlashSideCommand } from "../client/sideThreadStore";
+import { collectConversationLightboxImages } from "../client/lightboxGallery";
+import type { ImageLightboxItem } from "../client/types";
 import {
-  parseSlashSideCommand,
-  type SideThreadDrawerMode,
-  type SideThreadModelOverride,
-} from "../client/sideThreadStore";
-import { buildVisualReviewComposerPayload } from "../client/visualReviewStore";
+  composeMessageWithVisualReviews,
+  extractVisualReviewAttachments,
+  submissionToComposerVisualReviewCapsule,
+  type ComposerVisualReviewCapsuleItem,
+} from "../client/visualReviewStore";
 import {
   createSlidingTabs,
   GLIDE_EASING,
@@ -180,7 +192,9 @@ import { buildRunningStartedAtByAgentId } from "./sidebarGroupsAndDrag";
 import { ChatLiveLine, formatDurationMs, formatStreamingElapsed, ProcessAuditRow } from "./TraceViews";
 import { resolveWorkerErrorBadgeLabel } from "./WorkerErrorBanner";
 import { CLI_DISPLAY_NAME } from "../client/defaults";
+import { isDesktopWindowFocused } from "../client/windowVisibility";
 import { glideScroll } from "../theme/glideScroll";
+import { isChatScrollDiagEnabled, recordChatScrollDiag } from "../utils/chatScrollDiagnostics";
 
 /** Height (px) of the soft top fade overlay below the borderless topbar (4px solid cushion + 16px smooth fade). */
 export const CHAT_TOP_FADE_HEIGHT = 20;
@@ -204,6 +218,10 @@ export const THINKING_WORDMARK_WIDTH = 51;
 export const TOOL_TICKER_INTERVAL_MS = 2_200;
 /** Duration (ms) of the smooth translateY glide between outgoing and incoming tool badges. */
 export const TOOL_TICKER_DURATION_MS = 240;
+/** Compact upward popover dimensions & gentle entrance duration (ms) for streaming tool details. */
+export const STREAMING_TOOLS_POPOVER_WIDTH = 360;
+export const STREAMING_TOOLS_POPOVER_MAX_HEIGHT = 228;
+export const STREAMING_TOOLS_POPOVER_DURATION_MS = 150;
 
 /**
  * Pure whole-pixel vertical offsets for the inline streaming tool ticker.
@@ -277,6 +295,7 @@ function StreamingToolTicker(props: {
   isVisible?: () => boolean;
   expanded?: () => boolean;
   onToggleExpand?: () => void;
+  triggerRef?: (el: ViewRef | null) => void;
   palette: () => NordPalette;
 }) {
   const TOOL_TICKER_EASING: [number, number, number, number] = [0.22, 1, 0.36, 1];
@@ -469,6 +488,7 @@ function StreamingToolTicker(props: {
 
   return (
     <View
+      ref={props.triggerRef}
       role={props.onToggleExpand ? "button" : undefined}
       testID="chat-streaming-tool-ticker"
       accessibilityState={props.onToggleExpand ? { expanded: Boolean(props.expanded?.()) } : undefined}
@@ -560,7 +580,7 @@ function StreamingToolTicker(props: {
             flexShrink: 0,
             alignItems: "center",
             justifyContent: "center",
-            rotate: props.expanded?.() ? "90deg" : "0deg",
+            rotate: props.expanded?.() ? "-90deg" : "0deg",
           }}
         >
           <SolarIcon
@@ -575,125 +595,156 @@ function StreamingToolTicker(props: {
 }
 
 /**
- * Expandable chronological tool-call detail list rendered below `chat-streaming-status-row`
- * ONLY when the user clicks the inline running tool ticker (zero hidden nodes while collapsed).
+ * Compact upward popover showing chronological tool-call details anchored above the
+ * `chat-streaming-tool-ticker` trigger. Capped in height with internal smooth scrolling so
+ * even long tool histories stay compact and never push down the status row.
  */
 function StreamingToolsExpandedPanel(props: {
   testID?: string;
   tools: () => LiveToolStep[];
   palette: () => NordPalette;
 }) {
+  const reduced = isAppMotionReduced();
+  const enterMotion = reduced
+    ? null
+    : createMotion({
+        initial: { opacity: 0, translateY: 6, scale: 0.985 },
+        enter: {
+          keyframes: {
+            opacity: [0, 1],
+            translateY: [6, 0],
+            scale: [0.985, 1],
+          },
+          duration: STREAMING_TOOLS_POPOVER_DURATION_MS,
+          easing: Easing.out(Easing.cubic),
+        },
+      });
+  if (enterMotion) {
+    cleanup(() => enterMotion.stop());
+  }
+
   return (
     <View
       testID={props.testID ?? "chat-streaming-tools-expanded"}
       style={{
-        borderWidth: 1,
-        borderColor: props.palette().lineSubtle,
-        backgroundColor: props.palette().bgHeader,
+        width: STREAMING_TOOLS_POPOVER_WIDTH,
+        maxWidth: 420,
+        maxHeight: STREAMING_TOOLS_POPOVER_MAX_HEIGHT,
+        ...floatingSurfaceStyle(props.palette(), "popover"),
+        borderRadius: props.palette().radius.md,
+        paddingVertical: 4,
         flexDirection: "column",
+        ...(enterMotion ? enterMotion.style : {}),
       }}
     >
-      <Each of={props.tools()} key={(s) => s.id}>
-        {(stepAcc, idxAcc) => {
-          const isRunning = () => stepAcc().status === "running";
-          const isError = () => stepAcc().status === "error";
-          const extraDetail = () => {
-            const st = stepAcc();
-            const label = (st.label || st.toolName || "").trim();
-            const raw = (st.detail || st.result || "").replace(/\s+/g, " ").trim();
-            if (!raw || raw === label) return null;
-            return raw.length > 220 ? `${raw.slice(0, 219)}…` : raw;
-          };
-          return (
-            <View
-              testID={`chat-streaming-tool-detail-${stepAcc().id}`}
-              style={{
-                borderBottomWidth: idxAcc() < props.tools().length - 1 ? 1 : 0,
-                borderBottomColor: props.palette().lineSubtle,
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                gap: 2,
-                backgroundColor: isRunning() ? props.palette().accentTint : "transparent",
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
-                <Text
-                  style={{
-                    fontFamily: FONT_MONO,
-                    fontSize: fs(10),
-                    color: props.palette().textFaint,
-                    fontVariant: ["tabular-nums"],
-                    minWidth: 18,
-                    flexShrink: 0,
-                  }}
-                >
-                  {`${idxAcc() + 1}.`}
-                </Text>
-                <Text
-                  style={{
-                    fontFamily: FONT_MONO,
-                    fontSize: fs(11),
-                    flexShrink: 0,
-                    color: isRunning()
-                      ? props.palette().accentText
-                      : isError()
-                        ? props.palette().redText
-                        : props.palette().greenText,
-                  }}
-                >
-                  {isRunning() ? "◌" : isError() ? "✕" : "✓"}
-                </Text>
-                <Text
-                  style={{
-                    fontFamily: FONT_MONO,
-                    fontSize: fs(11.5),
-                    lineHeight: lh(16),
-                    color: isRunning()
-                      ? props.palette().textPrimary
-                      : isError()
-                        ? props.palette().redText
-                        : props.palette().textSecondary,
-                    flex: 1,
-                    minWidth: 0,
-                    userSelect: "text",
-                  }}
-                >
-                  {stepAcc().label || stepAcc().toolName}
-                </Text>
-                <If when={stepAcc().durationMs !== undefined}>
+      <Scroll
+        {...glideScroll()}
+        testID={`${props.testID ?? "chat-streaming-tools-expanded"}-scroll`}
+        style={{ maxHeight: STREAMING_TOOLS_POPOVER_MAX_HEIGHT - 10 }}
+        contentStyle={{ paddingVertical: 0 }}
+      >
+        <Each of={props.tools()} key={(s) => s.id}>
+          {(stepAcc, idxAcc) => {
+            const isRunning = () => stepAcc().status === "running";
+            const isError = () => stepAcc().status === "error";
+            const extraDetail = () => {
+              const st = stepAcc();
+              const label = (st.label || st.toolName || "").trim();
+              const raw = (st.detail || st.result || "").replace(/\s+/g, " ").trim();
+              if (!raw || raw === label) return null;
+              return raw.length > 220 ? `${raw.slice(0, 219)}…` : raw;
+            };
+            return (
+              <View
+                testID={`chat-streaming-tool-detail-${stepAcc().id}`}
+                style={{
+                  borderBottomWidth: idxAcc() < props.tools().length - 1 ? 1 : 0,
+                  borderBottomColor: props.palette().lineSubtle,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  gap: 2,
+                  backgroundColor: isRunning() ? props.palette().accentTint : "transparent",
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
                   <Text
                     style={{
                       fontFamily: FONT_MONO,
-                      fontSize: fs(10.5),
+                      fontSize: fs(10),
                       color: props.palette().textFaint,
                       fontVariant: ["tabular-nums"],
+                      minWidth: 18,
                       flexShrink: 0,
                     }}
                   >
-                    {formatDurationMs(stepAcc().durationMs)}
+                    {`${idxAcc() + 1}.`}
                   </Text>
-                </If>
-              </View>
-              <If when={extraDetail()}>
-                {(detailText) => (
                   <Text
                     style={{
                       fontFamily: FONT_MONO,
                       fontSize: fs(11),
-                      lineHeight: lh(15),
-                      color: props.palette().textMuted,
-                      paddingLeft: 38,
+                      flexShrink: 0,
+                      color: isRunning()
+                        ? props.palette().accentText
+                        : isError()
+                          ? props.palette().redText
+                          : props.palette().greenText,
+                    }}
+                  >
+                    {isRunning() ? "◌" : isError() ? "✕" : "✓"}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: FONT_MONO,
+                      fontSize: fs(11.5),
+                      lineHeight: lh(16),
+                      color: isRunning()
+                        ? props.palette().textPrimary
+                        : isError()
+                          ? props.palette().redText
+                          : props.palette().textSecondary,
+                      flex: 1,
+                      minWidth: 0,
                       userSelect: "text",
                     }}
                   >
-                    {detailText()}
+                    {stepAcc().label || stepAcc().toolName}
                   </Text>
-                )}
-              </If>
-            </View>
-          );
-        }}
-      </Each>
+                  <If when={stepAcc().durationMs !== undefined}>
+                    <Text
+                      style={{
+                        fontFamily: FONT_MONO,
+                        fontSize: fs(10.5),
+                        color: props.palette().textFaint,
+                        fontVariant: ["tabular-nums"],
+                        flexShrink: 0,
+                      }}
+                    >
+                      {formatDurationMs(stepAcc().durationMs)}
+                    </Text>
+                  </If>
+                </View>
+                <If when={extraDetail()}>
+                  {(detailText) => (
+                    <Text
+                      style={{
+                        fontFamily: FONT_MONO,
+                        fontSize: fs(11),
+                        lineHeight: lh(15),
+                        color: props.palette().textMuted,
+                        paddingLeft: 38,
+                        userSelect: "text",
+                      }}
+                    >
+                      {detailText()}
+                    </Text>
+                  )}
+                </If>
+              </View>
+            );
+          }}
+        </Each>
+      </Scroll>
     </View>
   );
 }
@@ -780,11 +831,11 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic)$/i;
 const MD_EXT_RE = /\.(md|mdx|markdown)$/i;
 const CODE_EXT_RE =
   /\.(ts|tsx|js|jsx|mjs|cjs|rs|py|go|json|toml|yaml|yml|css|scss|html|sql|sh|ps1|txt|log|c|cpp|h|java|kt|swift)$/i;
-const WIN_PATH_RE = /^[A-Za-z]:\\[^\r\n<>|"?*]+\.[A-Za-z0-9]{1,8}$/;
+export const WIN_PATH_RE = /^[A-Za-z]:\\[^\r\n<>|"?*]+\.[A-Za-z0-9]{1,8}$/;
 
 let attSeq = 1;
 
-function classifyAttachmentKind(name: string, mimeType: string): ChatAttachment["kind"] {
+export function classifyAttachmentKind(name: string, mimeType: string): ChatAttachment["kind"] {
   const lowerMime = mimeType.trim().toLowerCase();
   if (lowerMime.startsWith("image/") || IMAGE_EXT_RE.test(name)) return "image";
   if (lowerMime.startsWith("audio/") || isAudioFilePath(name)) return "audio";
@@ -867,6 +918,8 @@ export interface TimelineFollowOptions {
   stickThresholdPx?: number;
   jumpButtonThresholdPx?: number;
   autoExpandTopThresholdPx?: number;
+  now?: () => number;
+  getConvKey?: () => string;
 }
 
 export interface TimelineFollowController {
@@ -905,8 +958,17 @@ export interface TimelineFollowController {
    * Used when toggling inline collapsible content so expanding downward never pushes the page up.
    */
   unpinInPlace(): void;
-  /** Record column height & offset before prepending older messages above the viewport. */
-  capturePrependAnchor(): void;
+  /** Record column height, offset, and optional head-row anchor before prepending older messages. */
+  capturePrependAnchor(anchor?: { msgId: string; prevY: number }): void;
+  /** Apply exact prepend offset delta when the captured head anchor row reports its post-prepend `y`. */
+  onAnchorRowLayout(msgId: string, nextY: number, isVisible: boolean): boolean;
+  /** Fallback to columnHeight delta at end of layout pass if the captured anchor row was replaced. */
+  flushPendingPrependAnchor(isVisible: boolean): void;
+  /**
+   * Compensates scroll offset when virtualized/history rows ABOVE the current viewport expand or
+   * shrink while `followMode === false`, keeping the reader's current line anchored in place.
+   */
+  compensateAboveViewportDelta(deltaH: number, isVisible: boolean): number;
   /** Switch conversation: restore saved non-bottom reading offset or start pinned at bottom. */
   resetForConversation(
     saved?: { offsetY: number; stickToBottom: boolean },
@@ -914,6 +976,8 @@ export interface TimelineFollowController {
   ): void;
   /** Sync once when tab visibility toggles (stacked keep-alive: zero timers, zero rAF guessing). */
   onVisibilityChange(visible: boolean): void;
+  /** Handle OS window blur/focus transitions (e.g. Alt+Tab back from an external app). */
+  onWindowFocusChange(focused: boolean): void;
   /** Snapshot for per-conversation scroll persistence. */
   snapshot(): { offsetY: number; stickToBottom: boolean };
   /** Release references on unmount. */
@@ -984,6 +1048,14 @@ export function createTimelineFollowController(
   const stickThreshold = options.stickThresholdPx ?? STICK_THRESHOLD_PX;
   const jumpThreshold = options.jumpButtonThresholdPx ?? 80;
   const autoExpandTopThreshold = options.autoExpandTopThresholdPx ?? 80;
+  const now = options.now ?? (() => Date.now());
+  const convKeyOf = () => {
+    try {
+      return options.getConvKey?.();
+    } catch {
+      return undefined;
+    }
+  };
 
   const followMode = signal(true);
   const scrollOffsetY = signal(0);
@@ -999,7 +1071,27 @@ export function createTimelineFollowController(
   let pendingUserUpIntent = false;
   let pendingScrollToEnd = false;
   let dirtyWhileHidden = false;
-  let pendingPrependAnchor: { prevColumnHeight: number; prevScrollOffsetY: number } | null = null;
+  let pendingPrependAnchor: {
+    prevColumnHeight: number;
+    prevScrollOffsetY: number;
+    anchorMsgId?: string;
+    anchorPrevY?: number;
+  } | null = null;
+
+  // C-258 anti-oscillation & focus-settle guards:
+  // - Prevents `onScroll -> scrollToEnd -> onScroll` loops when native scroll floors/clamps a few
+  //   sub-pixels short of `contentHeight - viewportHeight` or bounces ±1..2px on Alt+Tab focus return.
+  // - Protects active downward native `smoothWheel` glides from being hard-snapped mid-glide.
+  let lastSnapContentH = 0;
+  let lastSnapViewportH = 0;
+  let lastSnapOffsetY = -1;
+  let onScrollSnapBurst = 0;
+  let onScrollSnapWindowStart = 0;
+  let lastDownWheelAt = -Infinity;
+  let focusSettleUntilMs = -Infinity;
+  let prevContentLayoutH = 0;
+  let prevContentLayoutDelta = 0;
+  let prevContentLayoutAt = -Infinity;
 
   const maxScrollOffset = computed(() =>
     Math.max(0, padTop + columnHeight() + padBottom - viewportHeight()),
@@ -1011,17 +1103,60 @@ export function createTimelineFollowController(
     () => !followMode() && maxScrollOffset() - viewportTop() > jumpThreshold,
   );
 
-  const scrollToBottomNative = () => {
+  const resetSnapGuards = () => {
+    lastSnapContentH = 0;
+    lastSnapViewportH = 0;
+    lastSnapOffsetY = -1;
+    onScrollSnapBurst = 0;
+    onScrollSnapWindowStart = 0;
+  };
+
+  const scrollToBottomNative = (reason: string) => {
     if (!scrollRef) return;
     pendingScrollToEnd = true;
+    if (isChatScrollDiagEnabled()) {
+      recordChatScrollDiag({
+        ts: now(),
+        convKey: convKeyOf(),
+        event: "scrollToEnd",
+        offsetY: lastOffsetY,
+        contentH: lastContentHeight || untracked(columnHeight),
+        viewportH: lastViewportHeight || untracked(viewportHeight),
+        followMode: untracked(followMode),
+        detail: reason,
+      });
+    }
     scrollRef.scrollToEnd?.({ animated: false });
+  };
+
+  const scrollToNative = (y: number, reason: string) => {
+    if (!scrollRef) return;
+    if (isChatScrollDiagEnabled()) {
+      recordChatScrollDiag({
+        ts: now(),
+        convKey: convKeyOf(),
+        event: "scrollTo",
+        offsetY: lastOffsetY,
+        targetY: y,
+        contentH: lastContentHeight || untracked(columnHeight),
+        viewportH: lastViewportHeight || untracked(viewportHeight),
+        followMode: untracked(followMode),
+        detail: reason,
+      });
+    }
+    scrollRef.scrollTo({ y, animated: false });
   };
 
   const releaseFollowAtCurrentBottom = () => {
     pendingUserUpIntent = true;
     pendingScrollToEnd = false;
+    resetSnapGuards();
     if (untracked(followMode)) {
-      const currentY = Math.max(lastOffsetY, untracked(maxScrollOffset));
+      const estimatedMax = Math.max(
+        untracked(maxScrollOffset),
+        Math.max(0, lastContentHeight - lastViewportHeight),
+      );
+      const currentY = Math.max(lastOffsetY, estimatedMax);
       lastOffsetY = currentY;
       scrollOffsetY.set(currentY);
       followMode.set(false);
@@ -1042,16 +1177,26 @@ export function createTimelineFollowController(
     },
     onUserWheel(deltaY) {
       if (deltaY < 0) {
-        if (untracked(maxScrollOffset) > 0) {
+        lastDownWheelAt = -Infinity;
+        const hasScrollable =
+          Math.max(
+            untracked(maxScrollOffset),
+            Math.max(0, lastContentHeight - lastViewportHeight),
+          ) > 0;
+        if (hasScrollable) {
+          // Immediately release followMode & mark upward intent so the very first tick is never snapped back to bottom.
           releaseFollowAtCurrentBottom();
         }
       } else if (deltaY > 0) {
         pendingUserUpIntent = false;
+        lastDownWheelAt = now();
       }
     },
     onUserDragStart() {
       userDragging = true;
       pendingScrollToEnd = false;
+      lastDownWheelAt = -Infinity;
+      resetSnapGuards();
     },
     onUserDragEnd() {
       userDragging = false;
@@ -1063,7 +1208,12 @@ export function createTimelineFollowController(
     },
     onViewportLayout(nextViewportHeight, isVisible) {
       if (!isVisible || nextViewportHeight <= 0) return;
-      if (lastLayoutViewportHeight > 0 && Math.abs(nextViewportHeight - lastLayoutViewportHeight) < 1) {
+      const tNow = now();
+      const threshold = tNow < focusSettleUntilMs ? 4 : 1;
+      if (
+        lastLayoutViewportHeight > 0 &&
+        Math.abs(nextViewportHeight - lastLayoutViewportHeight) < threshold
+      ) {
         return;
       }
       lastLayoutViewportHeight = nextViewportHeight;
@@ -1071,30 +1221,82 @@ export function createTimelineFollowController(
       if (Math.abs(nextViewportHeight - prevH) >= 0.5) {
         viewportHeight.set(nextViewportHeight);
       }
+      if (isChatScrollDiagEnabled()) {
+        recordChatScrollDiag({
+          ts: tNow,
+          convKey: convKeyOf(),
+          event: "viewportLayout",
+          viewportH: nextViewportHeight,
+          contentH: lastContentHeight,
+          offsetY: lastOffsetY,
+          followMode: untracked(followMode),
+        });
+      }
       if (untracked(followMode)) {
-        scrollToBottomNative();
+        resetSnapGuards();
+        scrollToBottomNative("viewportLayout");
       }
     },
     onContentLayout(nextColumnHeight, isVisible) {
       if (nextColumnHeight <= 0) return;
       const prevH = untracked(columnHeight);
-      if (Math.abs(nextColumnHeight - prevH) < 1) return;
+      const tNow = now();
+      const delta = nextColumnHeight - prevH;
+      const threshold = tNow < focusSettleUntilMs ? 4 : 1;
+      if (Math.abs(delta) < threshold) return;
+
+      // Detect rapid A <-> B alternating micro-bounce on columnHeight (e.g. ±2..12px repaint oscillation
+      // on Alt+Tab restore) so it cannot self-excite `scrollToEnd` every frame.
+      const isReverseMicroBounce =
+        prevContentLayoutH > 0 &&
+        tNow - prevContentLayoutAt < 250 &&
+        Math.sign(delta) !== 0 &&
+        Math.sign(delta) === -Math.sign(prevContentLayoutDelta) &&
+        Math.abs(nextColumnHeight - prevContentLayoutH) <= 2 &&
+        Math.abs(delta) <= 24;
+      prevContentLayoutH = prevH;
+      prevContentLayoutDelta = delta;
+      prevContentLayoutAt = tNow;
+
       columnHeight.set(nextColumnHeight);
+      if (isChatScrollDiagEnabled()) {
+        recordChatScrollDiag({
+          ts: tNow,
+          convKey: convKeyOf(),
+          event: isReverseMicroBounce ? "dampened" : "contentLayout",
+          contentH: nextColumnHeight,
+          viewportH: untracked(viewportHeight),
+          offsetY: lastOffsetY,
+          followMode: untracked(followMode),
+          detail: isReverseMicroBounce ? `contentBounce:${delta}` : undefined,
+        });
+      }
+
       const anchor = pendingPrependAnchor;
       if (anchor && nextColumnHeight > anchor.prevColumnHeight) {
+        // When we have a captured head-row anchor (`anchorMsgId`), defer compensation until that
+        // row's own `onLayout` fires later in the same layout pass so height changes BELOW the
+        // viewport can never corrupt the prepend scroll offset. Otherwise fall back to column delta.
+        if (anchor.anchorMsgId !== undefined) {
+          return;
+        }
         pendingPrependAnchor = null;
         const deltaH = nextColumnHeight - anchor.prevColumnHeight;
         const targetY = Math.max(0, anchor.prevScrollOffsetY + deltaH);
         lastOffsetY = targetY;
         scrollOffsetY.set(targetY);
         if (isVisible) {
-          scrollRef?.scrollTo({ y: targetY, animated: false });
+          scrollToNative(targetY, "prependAnchor");
         }
+        return;
+      }
+      if (isReverseMicroBounce) {
         return;
       }
       if (untracked(followMode)) {
         if (isVisible) {
-          scrollToBottomNative();
+          resetSnapGuards();
+          scrollToBottomNative("contentLayout");
         } else {
           dirtyWhileHidden = true;
         }
@@ -1104,6 +1306,7 @@ export function createTimelineFollowController(
       if (!isVisible || e.viewportHeight <= 0 || e.contentHeight <= 0) {
         return { autoExpandUpward: false };
       }
+      const tNow = now();
       const prevOffsetY = lastOffsetY;
       const prevContentH = lastContentHeight;
       const prevViewportH = lastViewportHeight;
@@ -1121,45 +1324,147 @@ export function createTimelineFollowController(
       const distance = Math.max(0, e.contentHeight - (e.offsetY + e.viewportHeight));
       const wasFollowing = untracked(followMode);
 
+      if (isChatScrollDiagEnabled()) {
+        recordChatScrollDiag({
+          ts: tNow,
+          convKey: convKeyOf(),
+          event: "scroll",
+          offsetY: e.offsetY,
+          contentH: e.contentHeight,
+          viewportH: e.viewportHeight,
+          distance,
+          followMode: wasFollowing,
+        });
+      }
+
       if (wasFollowing) {
-        if (distance <= 3) {
-          pendingUserUpIntent = false;
+        // Explicit user upward intent takes priority over everything — never snap back to bottom!
+        if (pendingUserUpIntent) {
           pendingScrollToEnd = false;
+          resetSnapGuards();
+          followMode.set(false);
+          return {
+            autoExpandUpward: e.offsetY <= autoExpandTopThreshold && e.offsetY < prevOffsetY,
+          };
+        }
+        if (distance <= 4) {
+          pendingScrollToEnd = false;
+          resetSnapGuards();
           return { autoExpandUpward: false };
         }
+        const geomEps = tNow < focusSettleUntilMs ? 4 : 1.5;
         const geomChanged =
           prevContentH === 0 ||
-          Math.abs(e.contentHeight - prevContentH) > 1 ||
-          Math.abs(e.viewportHeight - prevViewportH) > 1;
+          Math.abs(e.contentHeight - prevContentH) >= geomEps ||
+          Math.abs(e.viewportHeight - prevViewportH) >= geomEps;
         const movedUpward = prevOffsetY > 0 && e.offsetY < prevOffsetY - 4;
         // Only unpin on genuine user upward intent (wheel / drag / stable-layout upward jump past threshold).
         const isUserUpScroll =
-          pendingUserUpIntent ||
           (userDragging && movedUpward) ||
           (!geomChanged && movedUpward && distance > stickThreshold);
 
         if (isUserUpScroll) {
           pendingUserUpIntent = false;
           pendingScrollToEnd = false;
+          resetSnapGuards();
           followMode.set(false);
           return {
             autoExpandUpward: e.offsetY <= autoExpandTopThreshold && e.offsetY < prevOffsetY,
           };
         }
 
-        // Still pinned (content/viewport changed or native scroll lagged behind bottom): let native scrollToEnd handle it.
-        if (geomChanged || (!pendingScrollToEnd && distance > 3)) {
-          scrollToBottomNative();
+        // Let an active downward native `smoothWheel` glide reach the bottom naturally without
+        // firing a jarring `scrollToEnd({ animated: false })` hard-snap mid-glide.
+        const inDownWheelGlide =
+          tNow - lastDownWheelAt < 240 &&
+          e.offsetY >= prevOffsetY - 1 &&
+          e.contentHeight <= prevContentH + 1.5 &&
+          e.viewportHeight >= prevViewportH - 1.5;
+        if (inDownWheelGlide) {
+          return { autoExpandUpward: false };
         }
-        if (distance <= stickThreshold) {
-          pendingUserUpIntent = false;
+
+        // During post-Alt+Tab focus settle, suppress non-growth micro-snaps so WM_ACTIVATE repaints
+        // never kick off an `onScroll -> scrollToEnd` loop.
+        if (tNow < focusSettleUntilMs && !geomChanged && distance <= stickThreshold) {
+          if (isChatScrollDiagEnabled()) {
+            recordChatScrollDiag({
+              ts: tNow,
+              convKey: convKeyOf(),
+              event: "dampened",
+              offsetY: e.offsetY,
+              contentH: e.contentHeight,
+              viewportH: e.viewportHeight,
+              distance,
+              followMode: true,
+              detail: "focusSettle",
+            });
+          }
+          return { autoExpandUpward: false };
+        }
+
+        // Convergence check: if we already called `scrollToEnd` for this exact geometry (within ±2px)
+        // and native `<Scroll>` did not advance `offsetY` closer to the bottom, it is already clamped
+        // at its physical maximum (e.g. fractional DPI floor) — do not loop `scrollToEnd`.
+        const sameSnappedGeom =
+          lastSnapContentH > 0 &&
+          Math.abs(e.contentHeight - lastSnapContentH) < 2 &&
+          Math.abs(e.viewportHeight - lastSnapViewportH) < 2 &&
+          lastSnapOffsetY >= 0 &&
+          e.offsetY <= lastSnapOffsetY + 1;
+        if (sameSnappedGeom) {
+          pendingScrollToEnd = false;
+          if (isChatScrollDiagEnabled()) {
+            recordChatScrollDiag({
+              ts: tNow,
+              convKey: convKeyOf(),
+              event: "dampened",
+              offsetY: e.offsetY,
+              contentH: e.contentHeight,
+              viewportH: e.viewportHeight,
+              distance,
+              followMode: true,
+              detail: "clampedMax",
+            });
+          }
+          return { autoExpandUpward: false };
+        }
+
+        // Burst circuit breaker: cap rapid `onScroll`-driven `scrollToEnd` loops when geometry oscillates.
+        if (geomChanged || (!pendingScrollToEnd && distance > 4)) {
+          if (tNow - onScrollSnapWindowStart > 250) {
+            onScrollSnapWindowStart = tNow;
+            onScrollSnapBurst = 0;
+          }
+          if (onScrollSnapBurst >= 4 && distance <= stickThreshold) {
+            pendingScrollToEnd = false;
+            if (isChatScrollDiagEnabled()) {
+              recordChatScrollDiag({
+                ts: tNow,
+                convKey: convKeyOf(),
+                event: "dampened",
+                offsetY: e.offsetY,
+                contentH: e.contentHeight,
+                viewportH: e.viewportHeight,
+                distance,
+                followMode: true,
+                detail: "burstCap",
+              });
+            }
+            return { autoExpandUpward: false };
+          }
+          onScrollSnapBurst += 1;
+          lastSnapContentH = e.contentHeight;
+          lastSnapViewportH = e.viewportHeight;
+          lastSnapOffsetY = e.offsetY;
+          scrollToBottomNative(geomChanged ? "onScroll:geomChanged" : "onScroll:lag");
         }
         return { autoExpandUpward: false };
       }
 
-      // Currently unpinned (reading history): re-pin only when reader scrolls back to bottom.
-      if (distance <= stickThreshold && e.offsetY >= prevOffsetY - 1) {
-        pendingUserUpIntent = false;
+      // Currently unpinned (reading history): never re-pin while upward wheel intent is still active.
+      if (!pendingUserUpIntent && distance <= stickThreshold && e.offsetY >= prevOffsetY - 1) {
+        resetSnapGuards();
         followMode.set(true);
         return { autoExpandUpward: false };
       }
@@ -1171,10 +1476,12 @@ export function createTimelineFollowController(
     pinToBottom(isVisible) {
       pendingPrependAnchor = null;
       pendingUserUpIntent = false;
+      lastDownWheelAt = -Infinity;
+      resetSnapGuards();
       followMode.set(true);
       if (isVisible) {
         dirtyWhileHidden = false;
-        scrollToBottomNative();
+        scrollToBottomNative("pinToBottom");
       } else {
         dirtyWhileHidden = true;
       }
@@ -1182,17 +1489,21 @@ export function createTimelineFollowController(
     unpin(targetOffsetY) {
       pendingUserUpIntent = false;
       pendingScrollToEnd = false;
+      lastDownWheelAt = -Infinity;
+      resetSnapGuards();
       followMode.set(false);
       if (targetOffsetY !== undefined) {
         lastOffsetY = targetOffsetY;
         scrollOffsetY.set(targetOffsetY);
-        scrollRef?.scrollTo({ y: targetOffsetY, animated: false });
+        scrollToNative(targetOffsetY, "unpin");
       }
     },
     unpinInPlace() {
       pendingPrependAnchor = null;
       pendingUserUpIntent = false;
       pendingScrollToEnd = false;
+      lastDownWheelAt = -Infinity;
+      resetSnapGuards();
       if (untracked(followMode)) {
         const currentY = untracked(maxScrollOffset);
         if (currentY > lastOffsetY) {
@@ -1202,14 +1513,62 @@ export function createTimelineFollowController(
       }
       followMode.set(false);
     },
-    capturePrependAnchor() {
+    capturePrependAnchor(anchor) {
       pendingScrollToEnd = false;
+      lastDownWheelAt = -Infinity;
+      resetSnapGuards();
       pendingPrependAnchor = {
         prevColumnHeight: untracked(columnHeight),
         prevScrollOffsetY: lastOffsetY,
+        ...(anchor && Number.isFinite(anchor.prevY)
+          ? { anchorMsgId: anchor.msgId, anchorPrevY: anchor.prevY }
+          : {}),
       };
       pendingUserUpIntent = false;
       followMode.set(false);
+    },
+    onAnchorRowLayout(msgId, nextY, isVisible) {
+      const anchor = pendingPrependAnchor;
+      if (!anchor || anchor.anchorMsgId !== msgId || anchor.anchorPrevY === undefined) {
+        return false;
+      }
+      const deltaH = nextY - anchor.anchorPrevY;
+      if (deltaH <= 0) return false;
+      pendingPrependAnchor = null;
+      const targetY = Math.max(0, anchor.prevScrollOffsetY + deltaH);
+      lastOffsetY = targetY;
+      scrollOffsetY.set(targetY);
+      if (isVisible) {
+        scrollToNative(targetY, `prependAnchorRow:${Math.round(deltaH)}`);
+      }
+      return true;
+    },
+    flushPendingPrependAnchor(isVisible) {
+      const anchor = pendingPrependAnchor;
+      if (!anchor) return;
+      const curColH = untracked(columnHeight);
+      if (curColH <= anchor.prevColumnHeight) return;
+      pendingPrependAnchor = null;
+      const deltaH = curColH - anchor.prevColumnHeight;
+      const targetY = Math.max(0, anchor.prevScrollOffsetY + deltaH);
+      lastOffsetY = targetY;
+      scrollOffsetY.set(targetY);
+      if (isVisible) {
+        scrollToNative(targetY, "prependAnchorFallback");
+      }
+    },
+    compensateAboveViewportDelta(deltaH, isVisible) {
+      if (!Number.isFinite(deltaH) || Math.abs(deltaH) < 1) return 0;
+      if (untracked(followMode)) return 0;
+      if (pendingPrependAnchor) return 0;
+      const nextY = Math.max(0, lastOffsetY + deltaH);
+      if (Math.abs(nextY - lastOffsetY) < 0.5) return 0;
+      lastOffsetY = nextY;
+      scrollOffsetY.set(nextY);
+      if (isVisible) {
+        scrollToNative(nextY, `compensate:${Math.round(deltaH)}`);
+      }
+      return deltaH;
     },
     resetForConversation(saved, isVisible = true) {
       pendingPrependAnchor = null;
@@ -1218,17 +1577,22 @@ export function createTimelineFollowController(
       pendingScrollToEnd = false;
       dirtyWhileHidden = false;
       lastContentHeight = 0;
+      lastDownWheelAt = -Infinity;
+      focusSettleUntilMs = -Infinity;
+      prevContentLayoutH = 0;
+      prevContentLayoutDelta = 0;
+      resetSnapGuards();
       if (saved && !saved.stickToBottom) {
         lastOffsetY = saved.offsetY;
         scrollOffsetY.set(saved.offsetY);
         followMode.set(false);
         if (isVisible) {
-          scrollRef?.scrollTo({ y: saved.offsetY, animated: false });
+          scrollToNative(saved.offsetY, "resetRestore");
         }
       } else {
         followMode.set(true);
         if (isVisible) {
-          scrollToBottomNative();
+          scrollToBottomNative("resetPinned");
         } else {
           dirtyWhileHidden = true;
           lastOffsetY = 0;
@@ -1237,18 +1601,60 @@ export function createTimelineFollowController(
       }
     },
     onVisibilityChange(visible) {
+      if (isChatScrollDiagEnabled()) {
+        recordChatScrollDiag({
+          ts: now(),
+          convKey: convKeyOf(),
+          event: "visibility",
+          offsetY: lastOffsetY,
+          contentH: lastContentHeight,
+          viewportH: lastViewportHeight,
+          followMode: untracked(followMode),
+          detail: visible ? "shown" : "hidden",
+        });
+      }
       if (!visible) {
         userDragging = false;
         pendingUserUpIntent = false;
         pendingScrollToEnd = false;
+        lastDownWheelAt = -Infinity;
+        resetSnapGuards();
         return;
       }
       // Stacked keep-alive preserves scroll offset natively. If pinned, sync once ONLY if
       // content grew while hidden (avoids redundant native commits on warm returns).
       if (untracked(followMode) && dirtyWhileHidden) {
         dirtyWhileHidden = false;
-        scrollToBottomNative();
+        resetSnapGuards();
+        scrollToBottomNative("visibilityRestore");
       }
+    },
+    onWindowFocusChange(focused) {
+      const tNow = now();
+      if (isChatScrollDiagEnabled()) {
+        recordChatScrollDiag({
+          ts: tNow,
+          convKey: convKeyOf(),
+          event: "focus",
+          offsetY: lastOffsetY,
+          contentH: lastContentHeight,
+          viewportH: lastViewportHeight,
+          followMode: untracked(followMode),
+          detail: focused ? "focused" : "blurred",
+        });
+      }
+      if (!focused) {
+        userDragging = false;
+        pendingScrollToEnd = false;
+        lastDownWheelAt = -Infinity;
+        resetSnapGuards();
+        return;
+      }
+      // Alt+Tab / OS focus return: arm a brief settle window so Win32 WM_ACTIVATE / DWM
+      // sub-pixel layout/scroll echoes never trigger a self-excited `scrollToEnd` loop.
+      pendingScrollToEnd = false;
+      resetSnapGuards();
+      focusSettleUntilMs = tNow + 200;
     },
     snapshot() {
       return {
@@ -1882,6 +2288,13 @@ export function fuzzyBotMatch(query: string, target: string): boolean {
 }
 
 function routeCapsuleText(loc: Locale, rt: AnnaRouteTarget): string {
+  if (rt.kind === "subagent") {
+    const worker = rt.workerCode || rt.botName;
+    const code = rt.cardCode || "";
+    const key =
+      rt.mode === "rework" ? "direct.capsuleSubagentRework" : "direct.capsuleSubagentSteer";
+    return t(loc, key, { worker, code });
+  }
   if (rt.kind === "followup") {
     const title = rt.context?.title ?? "";
     return t(loc, "direct.capsuleFollowup", {
@@ -1909,7 +2322,7 @@ export function buildClipboardImageAttachment(
   };
 }
 
-function uriOrPathToAttachment(raw: string): ChatAttachment {
+export function uriOrPathToAttachment(raw: string): ChatAttachment {
   const isFileUri = raw.startsWith("file://");
   let localPath = raw;
   if (isFileUri) {
@@ -2412,6 +2825,8 @@ interface ChatStreamPaneProps {
   minimapHost?: ChatMinimapHost;
   /** Optional SideChat controller for assistant bubble writeback status. */
   sidechat?: SidechatController;
+  /** True when an optional scene backdrop image is currently rendered behind the stream. */
+  sceneBackdropActive?: () => boolean;
 }
 
 const IDLE_HISTORY_STATE = { loaded: true, loading: false, hasMore: false, oldestSeqId: null } as const;
@@ -2468,6 +2883,9 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     return resolveProjectAccent(boundAgentProject().accentIndex, props.themeMode());
   };
 
+  const getConversationImages = () =>
+    collectConversationLightboxImages(untracked(allMessages), untracked(activeBasePath));
+
   // Tail-windowed rendering:
   // - `"global"` mounts `INITIAL_RENDER_WINDOW` (50) once at boot and stays kept-alive forever.
   // - `"agent"` mounts a lightweight `FIRST_SCREEN_RENDER_WINDOW` (14) synchronously on cold/agent switch
@@ -2499,10 +2917,22 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     return sameMessageListRef(prev, next) ? prev! : next;
   });
 
+  let isFollowingNow = () => true;
   const messagesToRender = computed<ChatMessage[]>((prev) => {
     const all = allMessages();
     const limit = renderWindowSize();
-    const next = all.length <= limit ? all : all.slice(all.length - limit);
+    let start = all.length <= limit ? 0 : all.length - limit;
+    // C-258: While reading history (`followMode === false`), tail appends must NEVER transiently
+    // evict `prev[0]` before the `renderWindowSize` effect runs (which would flip
+    // `currentLayoutEpoch`, clear `rowLayouts`, and remount all virtualized rows).
+    if (start > 0 && prev && prev.length > 0 && !isFollowingNow()) {
+      const prevHeadId = prev[0]!.id;
+      const headIdx = all.findIndex((m) => m.id === prevHeadId);
+      if (headIdx >= 0 && headIdx < start) {
+        start = headIdx;
+      }
+    }
+    const next = start === 0 ? all : all.slice(start);
     return sameMessageListRef(prev, next) ? prev! : next;
   });
 
@@ -2563,15 +2993,17 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     if (paneLevel === "global") return store.chatLiveToolsFor("global");
     return EMPTY_LIVE_TOOLS;
   });
+  const liveToolsTriggerRef = signal<ViewRef | null>(null);
   const liveToolsExpanded = signal(false);
   let lastExpandedTurnId = "";
   effect(() => {
     const generating = isChatGenerating();
+    const visible = isPaneVisible();
     const tid = paneStreamingTurnId();
     const count = liveTools().length;
     const turnSwitched = Boolean(tid && lastExpandedTurnId && tid !== lastExpandedTurnId);
     if (tid) lastExpandedTurnId = tid;
-    if (!generating || count === 0 || turnSwitched) {
+    if (!generating || !visible || count === 0 || turnSwitched) {
       untracked(() => {
         if (liveToolsExpanded()) liveToolsExpanded.set(false);
       });
@@ -2704,7 +3136,9 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     stickThresholdPx: STICK_THRESHOLD_PX,
     jumpButtonThresholdPx: 80,
     autoExpandTopThresholdPx: 80,
+    getConvKey: () => untracked(conversationKey),
   });
+  isFollowingNow = () => untracked(follow.followMode);
 
   cleanup(() => {
     follow.dispose();
@@ -2808,10 +3242,18 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
   const settledRenderWindow =
     paneLevel === "agent" ? AGENT_SETTLED_RENDER_WINDOW : INITIAL_RENDER_WINDOW;
 
+  const captureHeadPrependAnchor = () => {
+    const msgs = untracked(messagesToRender);
+    const headId = msgs[0]?.id;
+    const headRect = headId ? untracked(rowLayouts).rects[headId] : undefined;
+    follow.capturePrependAnchor(
+      headId && headRect ? { msgId: headId, prevY: headRect.y } : undefined,
+    );
+  };
   const expandLocalRenderWindow = () => {
     if (!untracked(hasHiddenLocalMessages)) return false;
     cancelProgressiveHydration();
-    follow.capturePrependAnchor();
+    captureHeadPrependAnchor();
     renderWindowSize.update((n) => Math.max(settledRenderWindow, n) + RENDER_WINDOW_STEP);
     return true;
   };
@@ -2819,7 +3261,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     if (expandLocalRenderWindow()) return;
     if (paneHistoryState().loading) return;
     cancelProgressiveHydration();
-    follow.capturePrependAnchor();
+    captureHeadPrependAnchor();
     renderWindowSize.update((n) => Math.max(n, untracked(allMessages).length) + RENDER_WINDOW_STEP);
     void store.loadChatOlderHistoryFor(paneLevel);
   };
@@ -2864,6 +3306,19 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
   const handleWheel = (e: WheelEvent) => {
     if (isContextMenuOpen()) closeContextMenu();
     if (!untracked(isPaneVisible)) return;
+    if (isChatScrollDiagEnabled()) {
+      recordChatScrollDiag({
+        convKey: untracked(conversationKey),
+        event: "wheel",
+        deltaY: e.delta.y,
+        deltaMode: e.deltaMode,
+        offsetY: follow.getLastOffsetY(),
+        followMode: untracked(follow.followMode),
+      });
+    }
+    // Pure observer on `<Scroll {...glideScroll()} onWheel={handleWheel}>`:
+    // Unpins followMode immediately on upward wheel while letting nsh's native Rust 120Hz
+    // `smoothWheel` engine perform all mouse-wheel gliding, notch folding, and 1:1 trackpad scroll.
     follow.onUserWheel(e.delta.y);
   };
   const handleScrollKeyDown = (e: KeyEvent) => {
@@ -2884,6 +3339,20 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
   props.registerPinToBottom(jumpToBottom);
   cleanup(() => props.registerPinToBottom(null));
 
+  // OS window blur/focus hygiene (Alt+Tab from external apps): arm focus settle window without
+  // firing redundant `scrollToEnd` calls when window focus toggles on unchanged geometry.
+  let wasWinFocused = untracked(isDesktopWindowFocused);
+  effect(() => {
+    const focused = isDesktopWindowFocused();
+    if (focused === wasWinFocused) return;
+    wasWinFocused = focused;
+    untracked(() => {
+      if (isPaneVisible()) {
+        follow.onWindowFocusChange(focused);
+      }
+    });
+  });
+
   // Stacked keep-alive visibility sync:
   // - Leaving this pane snapshots its scroll state without disturbing native `<Scroll>` offset.
   // - Deferred hidden-window trim releases off-screen Markdown subtrees after the slide settles
@@ -2898,7 +3367,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       const curKey = conversationKey();
       if (!visible) {
         cancelProgressiveHydration();
-        pendingMeasureAfterMount.clear();
+        clearAllPendingMeasures();
         saveScrollSnapshot(curKey);
         follow.onVisibilityChange(false);
         const hiddenCap = paneLevel === "agent" ? HOT_AGENT_HIDDEN_WINDOW : INITIAL_RENDER_WINDOW;
@@ -2979,6 +3448,8 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
   const virtColumnHeight = signal(0);
   let pendingVirtViewportHeight: number | null = null;
   let pendingVirtColumnHeight: number | null = null;
+  let pendingAboveViewportDeltaH = 0;
+  const pendingDeltaBaseH = new Map<string, number>();
   let geomFlushScheduled = false;
   let geomFlushTimer: ReturnType<typeof setTimeout> | undefined;
   let geomDisposed = false;
@@ -3017,8 +3488,11 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     }
     const nextVh = pendingVirtViewportHeight;
     const nextColH = pendingVirtColumnHeight;
+    const aboveDeltaH = pendingAboveViewportDeltaH;
     pendingVirtViewportHeight = null;
     pendingVirtColumnHeight = null;
+    pendingAboveViewportDeltaH = 0;
+    pendingDeltaBaseH.clear();
     batch(() => {
       if (
         nextVh !== null &&
@@ -3036,8 +3510,19 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       }
       rowLayoutBatcher.flush();
     });
+    follow.flushPendingPrependAnchor(untracked(isPaneVisible));
+    if (aboveDeltaH !== 0 && !untracked(follow.followMode)) {
+      follow.compensateAboveViewportDelta(
+        aboveDeltaH,
+        untracked(isPaneVisible),
+      );
+    }
   };
 
+  // C-258: nsh's QuickJS host drains microtasks after EACH individual `onLayout` callback
+  // (`parent -> microtask -> child1 -> microtask -> ...`), so `queueMicrotask` still flushed
+  // `virtColumnHeight` before child row `onLayout`s arrived. Scheduling on a 0ms macrotask
+  // guarantees ALL `onLayout` callbacks of the native layout pass complete before ONE atomic batch.
   const scheduleLayoutGeometryFlush = () => {
     if (geomDisposed) return;
     if (Date.now() < widthResizeUntilMs) {
@@ -3050,7 +3535,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     }
     if (geomFlushScheduled) return;
     geomFlushScheduled = true;
-    queueMicrotask(flushLayoutGeometry);
+    geomFlushTimer = setTimeout(flushLayoutGeometry, 0);
   };
 
   const deferPendingRowBatchDuringWidthResize = () => {
@@ -3128,9 +3613,24 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
   // post-mount `onLayout`. While non-empty, `virtualizedRowIds` refuses to newly virtualize any
   // row so intra-tick updates never bounce a newly mounted row before its real height commits.
   const pendingMeasureAfterMount = new Set<string>();
+  const pendingMeasureTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearPendingMeasureTimer = (id: string) => {
+    const timer = pendingMeasureTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      pendingMeasureTimers.delete(id);
+    }
+  };
+  const clearAllPendingMeasures = () => {
+    pendingMeasureAfterMount.clear();
+    for (const timer of pendingMeasureTimers.values()) clearTimeout(timer);
+    pendingMeasureTimers.clear();
+  };
+  cleanup(clearAllPendingMeasures);
 
   const recordRowLayout = (id: string, y: number, h: number, isPlaceholder = false) => {
     if (!untracked(isPaneVisible) || h <= 0) return;
+    follow.onAnchorRowLayout(id, y, true);
     const convKey = untracked(conversationKey);
     const curEpoch = untracked(currentLayoutEpoch);
     const curLayouts = untracked(rowLayouts);
@@ -3147,6 +3647,36 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       getConvRowHeightEntry(sessionCache, convKey, lastViewportWidth).firstRowY = y;
     }
     if (!isPlaceholder) {
+      // C-258: `<TextView>` with embedded custom views (`CodeBlockCard` / numbered lists) performs
+      // a two-pass layout on un-virtualize: Pass 1 reports height without embedded blocks (~237px),
+      // Pass 2 (~16ms later) reports the real settled height (~450px). Guard `sessionCache` against
+      // Pass-1 shrink clobbering while `id` is freshly un-virtualizing at the exact same viewport
+      // width so fast wheel scrolling never freezes rows as half-height placeholders.
+      const heightEntry = sessionCache.rowHeightByConv.get(convKey);
+      const sameWidthCachedH =
+        heightEntry &&
+        (lastViewportWidth <= 0 ||
+          heightEntry.width <= 0 ||
+          Math.abs(heightEntry.width - lastViewportWidth) <= 4)
+          ? (heightEntry.heights.get(id) ?? 0)
+          : 0;
+      const isPass1UnderMeasure =
+        pendingMeasureAfterMount.has(id) &&
+        sameWidthCachedH > 0 &&
+        h < sameWidthCachedH - 24;
+      if (isPass1UnderMeasure) {
+        if (!pendingMeasureTimers.has(id)) {
+          pendingMeasureTimers.set(
+            id,
+            setTimeout(() => {
+              pendingMeasureTimers.delete(id);
+              pendingMeasureAfterMount.delete(id);
+            }, 120),
+          );
+        }
+        return;
+      }
+      clearPendingMeasureTimer(id);
       pendingMeasureAfterMount.delete(id);
       setConvRowHeight(sessionCache, convKey, lastViewportWidth, id, h);
     } else if (pendingMeasureAfterMount.has(id)) {
@@ -3155,6 +3685,36 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
 
     const heightDelta = curRect ? h - curRect.h : 0;
     const heightChanged = curRect !== undefined && Math.abs(heightDelta) > 4;
+
+    // When reading history (followMode === false), accumulate height changes from remounted/expanded
+    // rows ABOVE the current viewport so flushLayoutGeometry compensates scrollOffsetY atomically.
+    // Use `<Scroll>`-space `y0 = CONTENT_PAD_TOP + y` and require `|deltaH| >= 6` so sub-pixel
+    // rounding noise never interrupts an active native `smoothWheel` glide.
+    if (
+      !isPlaceholder &&
+      !untracked(follow.followMode) &&
+      Date.now() >= widthResizeUntilMs
+    ) {
+      const baseH = pendingDeltaBaseH.get(id) ?? curRect?.h ?? 0;
+      const curTop = untracked(follow.scrollOffsetY);
+      const y0 = CONTENT_PAD_TOP + y;
+      const isAboveViewport = y0 < curTop - 2;
+      if (isAboveViewport) {
+        if (baseH > 0) {
+          const deltaH = h - baseH;
+          if (Math.abs(deltaH) >= 6 && Math.abs(deltaH) < 4000) {
+            pendingAboveViewportDeltaH += deltaH;
+            pendingDeltaBaseH.set(id, h);
+            scheduleLayoutGeometryFlush();
+          }
+        } else {
+          // Record Pass-1 height of newly mounted/prepended rows above the viewport so any
+          // same-cycle Pass-2 `<TextView>` expansion (e.g. embedded code blocks settling) is
+          // compensated atomically instead of shifting the reader's anchor downward.
+          pendingDeltaBaseH.set(id, h);
+        }
+      }
+    }
 
     if (curRect && Math.abs(curRect.y - y) <= 16 && !heightChanged) {
       return;
@@ -3230,7 +3790,7 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       cancelPendingRowBatch();
       rowLayoutBatcher.clear();
       pendingVirtColumnHeight = null;
-      pendingMeasureAfterMount.clear();
+      clearAllPendingMeasures();
 
       const all = allMessages();
       const total = all.length;
@@ -3274,6 +3834,8 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
           rowLayouts.set({ epoch: nextEpoch, rects: {} });
           virtColumnHeight.set(0);
         }
+        pendingAboveViewportDeltaH = 0;
+        pendingDeltaBaseH.clear();
         prevAllMessagesCount = total;
         follow.resetForConversation(savedScroll, isPaneVisible());
       });
@@ -3408,7 +3970,6 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     if (paneLevel === "global") void store.allPendingDecisions();
     void (pacedStreamingText().length > 0);
     void paneIsStreaming();
-    void liveToolsExpanded();
     if (paneLevel === "global") {
       void store.annaRouteReceipt();
     } else {
@@ -3503,9 +4064,9 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     return out;
   });
 
-  // Wide hysteresis overscan band (120px exit vs 320px enter = 200px deadband) paired with
-  // frame-atomic geometry flushing makes virtualization boundary oscillation impossible.
-  const VIRTUALIZE_ENTER_OVERSCAN_PX = 320;
+  // Wide hysteresis overscan band (120px exit vs 360px enter = 240px deadband) paired with
+  // macrotask frame-atomic geometry flushing makes virtualization boundary oscillation impossible.
+  const VIRTUALIZE_ENTER_OVERSCAN_PX = 360;
   const VIRTUALIZE_EXIT_OVERSCAN_PX = 120;
   const VIRTUALIZE_KEEP_TAIL = 2;
 
@@ -3526,15 +4087,15 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
     const curEpoch = currentLayoutEpoch();
     const epochLayouts = rowLayouts();
     const seeded = seededEpochState();
-    const sameConvPinnedShift =
+    const sameConvWindowExpand =
       convKey === prevVirtConvKey &&
       msgs.length >= prevVirtMsgCount &&
       msgs.length > VIRTUALIZE_KEEP_TAIL &&
-      follow.followMode();
+      (follow.followMode() || msgs.length > prevVirtMsgCount);
     if (convKey !== prevVirtConvKey) {
       prevVirtConvKey = convKey;
       prevVirtMsgCount = msgs.length;
-      pendingMeasureAfterMount.clear();
+      clearAllPendingMeasures();
     } else if (msgs.length !== prevVirtMsgCount) {
       prevVirtMsgCount = msgs.length;
     }
@@ -3543,14 +4104,17 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       const activeIds = new Set<string>();
       for (let i = 0; i < msgs.length; i += 1) activeIds.add(msgs[i]!.id);
       for (const id of Array.from(pendingMeasureAfterMount)) {
-        if (!activeIds.has(id)) pendingMeasureAfterMount.delete(id);
+        if (!activeIds.has(id)) {
+          clearPendingMeasureTimer(id);
+          pendingMeasureAfterMount.delete(id);
+        }
       }
     }
 
     const hasLiveEpoch = epochLayouts.epoch === curEpoch;
     const hasSeededEpoch = !hasLiveEpoch && seeded.epoch === curEpoch && seeded.totalH > 0;
     if (!hasLiveEpoch && !hasSeededEpoch) {
-      if (sameConvPinnedShift && prev && prev.size > 0) {
+      if (sameConvWindowExpand && prev && prev.size > 0) {
         const preserved = new Set<string>();
         const cutoff = msgs.length - VIRTUALIZE_KEEP_TAIL;
         for (let i = 0; i < cutoff; i += 1) {
@@ -3625,6 +4189,16 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
         }
       }
       if (identical) return prev;
+    }
+    if (isChatScrollDiagEnabled()) {
+      recordChatScrollDiag({
+        convKey,
+        event: "virtualize",
+        contentH: untracked(virtColumnHeight),
+        viewportH: vh,
+        followMode: untracked(follow.followMode),
+        detail: `size:${out.size}`,
+      });
     }
     return out;
   });
@@ -3835,8 +4409,12 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
                           subAgentMeta={activeSubAgentMeta}
                           showSubAgentWaiting={showSubAgentWaiting}
                           onPreviewAttachment={(att) =>
-                            void store.previewAttachment(att, resolveMessageSourceMeta(store, msg(), paneLevel))
+                            void store.previewAttachment(att, {
+                              ...resolveMessageSourceMeta(store, msg(), paneLevel),
+                              gallery: getConversationImages(),
+                            })
                           }
+                          conversationImages={getConversationImages}
                           onQuote={props.onQuote}
                           onBeforeExpandToggle={handleInPlaceExpandToggle}
                           sidechat={props.sidechat}
@@ -3977,20 +4555,29 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
                     turnId={paneStreamingTurnId}
                     isVisible={isPaneVisible}
                     expanded={liveToolsExpanded}
+                    triggerRef={(el) => liveToolsTriggerRef.set(el)}
                     onToggleExpand={() => {
-                      animateNextLayout(LAYOUT_FAST_TRANSITION);
                       liveToolsExpanded.update((v) => !v);
                     }}
                     palette={props.palette}
                   />
                 </If>
               </View>
-              <If when={liveToolsExpanded() && liveTools().length > 0}>
-                <StreamingToolsExpandedPanel
-                  testID={activeId("chat-streaming-tools-expanded")}
-                  tools={liveTools}
-                  palette={props.palette}
-                />
+              <If when={liveToolsExpanded() && liveTools().length > 0 && isPaneVisible() && liveToolsTriggerRef() !== null}>
+                <Overlay
+                  anchor={liveToolsTriggerRef()}
+                  placement="top"
+                  align="end"
+                  offset={6}
+                  onPressOutside={() => liveToolsExpanded.set(false)}
+                  onCancel={() => liveToolsExpanded.set(false)}
+                >
+                  <StreamingToolsExpandedPanel
+                    testID={activeId("chat-streaming-tools-expanded")}
+                    tools={liveTools}
+                    palette={props.palette}
+                  />
+                </Overlay>
               </If>
               <If when={isPaneVisible() && pacedStreamingText().length > 0}>
                 <MarkdownMessage
@@ -4019,18 +4606,20 @@ function ChatStreamPane(props: ChatStreamPaneProps) {
       </Scroll>
 
       {/* Soft top fade transition (aligned to ANNA card top for global ANNA; 4px below breadcrumb Header for Agents) */}
-      <View
-        testID={activeId("chat-scroll-top-fade")}
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          height: CHAT_TOP_FADE_HEIGHT,
-          backgroundImage: buildChatTopFadeGradient(props.palette().bgBase),
-          pointerEvents: "none",
-        }}
-      />
+      <If when={!props.sceneBackdropActive?.()}>
+        <View
+          testID={activeId("chat-scroll-top-fade")}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: CHAT_TOP_FADE_HEIGHT,
+            backgroundImage: buildChatTopFadeGradient(props.palette().bgBase),
+            pointerEvents: "none",
+          }}
+        />
+      </If>
 
       {/* Fallback standalone message tick rail (when ChatView is mounted outside CenterStage without minimapHost) */}
       <If when={!props.minimapHost && minimapTicks().length > 0 && follow.viewportHeight() > 0}>
@@ -4105,6 +4694,7 @@ function AgentSlotPool(props: {
   registerPinToBottom: (fn: (() => void) | null) => void;
   minimapHost?: ChatMinimapHost;
   sidechat?: SidechatController;
+  sceneBackdropActive?: () => boolean;
 }) {
   const { store } = props;
   let lruSeq = 0;
@@ -4557,7 +5147,9 @@ function AgentSlotPool(props: {
                   height: freezeH ? frozenHeight : "auto",
                   flexDirection: "column",
                   // Opaque + clipped: matches SlidingTabContent's Tier-1 motion_cache contract (no borderRadius -> 0 PushLayer).
-                  backgroundColor: props.palette().bgBase,
+                  backgroundColor: props.sceneBackdropActive?.()
+                    ? "transparent"
+                    : props.palette().bgBase,
                   overflow: "hidden",
                   visibility: hidden ? "hidden" : "visible",
                   opacity: hidden ? 0 : 1,
@@ -4585,6 +5177,7 @@ function AgentSlotPool(props: {
                   }}
                   minimapHost={childMinimapHost}
                   sidechat={props.sidechat}
+                  sceneBackdropActive={props.sceneBackdropActive}
                 />
               </SlidingSlotActiveContext.Provider>
             </View>
@@ -4631,12 +5224,15 @@ export function ChatView(props: ChatViewProps) {
   cleanup(() => inputSync.dispose());
   const pendingAttachments = signal<ChatAttachment[]>([]);
   const pendingQuotes = signal<ChatQuoteItem[]>([]);
+  const pendingVisualReviews = signal<ComposerVisualReviewCapsuleItem[]>([]);
   const attachmentError = signal<string | null>(null);
   const explicitMentions = signal<string[]>([]);
   const directToWorker = () => store.directToWorker();
   const composerFocused = signal(false);
-  const pickerOpen = signal<"none" | "model" | "sendMode" | "cliQuickSwitch">("none");
+  const pickerOpen = signal<"none" | "model" | "mode" | "sendMode" | "cliQuickSwitch" | "pluginContext">("none");
   const modelTriggerRef = signal<ViewRef | null>(null);
+  const modeTriggerRef = signal<ViewRef | null>(null);
+  const pluginContextTriggerRef = signal<ViewRef | null>(null);
   const quickSwitchTriggerRef = signal<ViewRef | null>(null);
   const sendModeTriggerRef = signal<ViewRef | null>(null);
   const composerAnchorRef = signal<ViewRef | null>(null);
@@ -4703,6 +5299,7 @@ export function ChatView(props: ChatViewProps) {
     text: string,
     quotes: readonly ChatQuoteItem[],
     attachments: readonly ChatAttachment[],
+    visualReviews: readonly ComposerVisualReviewCapsuleItem[],
     immediate: boolean,
   ) => {
     if (!key) return;
@@ -4713,7 +5310,7 @@ export function ChatView(props: ChatViewProps) {
     } else {
       draftMemoryAttachments.delete(key);
     }
-    const entry = normalizeComposerDraftEntry(text, quotes, attachments);
+    const entry = normalizeComposerDraftEntry(text, quotes, attachments, visualReviews);
     const prev = draftsCache[key];
     if (!entry) {
       if (prev) {
@@ -4743,11 +5340,13 @@ export function ChatView(props: ChatViewProps) {
           localPathToAttachment(a.path, Boolean(a.isDir)),
         );
         pendingAttachments.set([...pathAtts, ...memAtts]);
+        pendingVisualReviews.set((saved?.visualReviews ?? []).map((v) => ({ ...v })));
         setComposerSelection(nextText.length, nextText.length);
       } else {
         if (untracked(draft) !== "") inputSync.setProgrammatic("");
         if (untracked(pendingQuotes).length > 0) pendingQuotes.set([]);
         if (untracked(pendingAttachments).length > 0) pendingAttachments.set([]);
+        if (untracked(pendingVisualReviews).length > 0) pendingVisualReviews.set([]);
         setComposerSelection(0, 0);
       }
       if (untracked(attachmentError) !== null) attachmentError.set(null);
@@ -4778,7 +5377,8 @@ export function ChatView(props: ChatViewProps) {
       draftsCache[curKey] &&
       untracked(draft).length === 0 &&
       untracked(pendingQuotes).length === 0 &&
-      untracked(pendingAttachments).length === 0
+      untracked(pendingAttachments).length === 0 &&
+      untracked(pendingVisualReviews).length === 0
     ) {
       applyRestoredDraft(curKey);
     }
@@ -4860,7 +5460,12 @@ export function ChatView(props: ChatViewProps) {
   // ANNA console direct mail: `>` / `》` at position 0 → Bot picker → capsule; never intercepts
   // anything else (Esc, or text matching no bot, closes the picker and leaves the text as is).
   // ---------------------------------------------------------------------------
-  const routeTarget = () => (store.talkLevel() === "global" ? store.annaRouteTarget() : null);
+  const routeTarget = () => {
+    const rt = store.annaRouteTarget();
+    if (!rt) return null;
+    if (rt.kind === "subagent") return rt;
+    return store.talkLevel() === "global" ? rt : null;
+  };
   const directTrigger = computed<{ query: string } | null>(() => {
     if (store.talkLevel() !== "global" || store.annaRouteTarget() || directDismissed()) return null;
     const text = draft();
@@ -4914,6 +5519,20 @@ export function ChatView(props: ChatViewProps) {
     queueMicrotask(() => composerInputRef?.setSelection(nextVal.length, nextVal.length));
   };
 
+  // Pressing Esc dismisses an active temporary routing capsule (e.g. `@C-xxx` direct Worker steer/rework)
+  // whenever no inline popup is open and the chat pane is visible.
+  effect(() => {
+    if (!routeTarget() || composerPopupOpen() || !isChatVisible()) return;
+    return keymap.bind(
+      {
+        escape: () => {
+          store.setAnnaRouteTarget(null);
+        },
+      },
+      { when: "always", overFocused: true },
+    );
+  });
+
   // First/last line boundary arrow jumps:
   // Dynamically bind only the arrow keys that currently sit on a document boundary so middle
   // lines, popups (`/`, `@`, `>`, model/character drawers), and IME composition stay 100% native.
@@ -4961,15 +5580,31 @@ export function ChatView(props: ChatViewProps) {
     pendingAttachments.update((cur) => [...cur, ...items]);
   };
 
-  // FileTreePane「添加到会话」/ in-app drag and OS file drops land here. A path already
-  // pending is not added twice.
+  // FileTreePane「添加到会话」/ in-app drag, OS file drops, and image right-click「发送到会话」
+  // land here. A path or identical image URL/dataUrl already pending is not added twice.
   const appendPathAttachments = (items: ChatAttachment[]) => {
-    const have = new Set(
-      pendingAttachments()
+    const existing = pendingAttachments();
+    const havePaths = new Set(
+      existing
         .map((a) => a.path?.toLowerCase())
         .filter((p): p is string => Boolean(p)),
     );
-    appendAttachments(items.filter((a) => !a.path || !have.has(a.path.toLowerCase())));
+    const haveSources = new Set(
+      existing
+        .flatMap((a) => [a.previewUrl, a.dataUrl])
+        .filter((u): u is string => Boolean(u)),
+    );
+    appendAttachments(
+      items.filter((a) => {
+        if (a.path && havePaths.has(a.path.toLowerCase())) return false;
+        if (!a.path && a.previewUrl && haveSources.has(a.previewUrl)) return false;
+        if (!a.path && !a.previewUrl && a.dataUrl && haveSources.has(a.dataUrl)) return false;
+        if (a.path) havePaths.add(a.path.toLowerCase());
+        if (a.previewUrl) haveSources.add(a.previewUrl);
+        if (a.dataUrl) haveSources.add(a.dataUrl);
+        return true;
+      }),
+    );
   };
   const osFileDragOver = signal(false);
   const composerDropActive = () => composerDropHover() || osFileDragOver();
@@ -4985,6 +5620,9 @@ export function ChatView(props: ChatViewProps) {
         width: m.bounds.size.width,
         height: m.bounds.size.height,
       };
+    },
+    focus: () => {
+      composerInputRef?.focus();
     },
   });
   cleanup(unregisterComposer);
@@ -5293,11 +5931,34 @@ export function ChatView(props: ChatViewProps) {
     return others.length > 0 ? others : enabled;
   });
 
-  // Automatically close CLI/Model pickers if a turn starts running
+  // Automatically close CLI/Model/Mode pickers if a turn starts running
   effect(() => {
     if (isSessionRunning()) {
       untracked(() => {
-        if (pickerOpen() === "model" || pickerOpen() === "cliQuickSwitch") {
+        if (pickerOpen() === "model" || pickerOpen() === "mode" || pickerOpen() === "cliQuickSwitch") {
+          pickerOpen.set("none");
+        }
+      });
+    }
+  });
+
+  // Automatically close the mode picker when the active CLI has no work modes
+  effect(() => {
+    if (store.activeSessionWorkModes().length === 0) {
+      untracked(() => {
+        if (pickerOpen() === "mode") {
+          pickerOpen.set("none");
+        }
+      });
+    }
+  });
+
+  // Automatically close the plugin context picker when reachable plugins drop to <= 1
+  effect(() => {
+    const count = props.sidechat?.availableAnchors().length ?? 0;
+    if (count <= 1) {
+      untracked(() => {
+        if (pickerOpen() === "pluginContext") {
           pickerOpen.set("none");
         }
       });
@@ -5348,10 +6009,11 @@ export function ChatView(props: ChatViewProps) {
         draftMemoryAttachments.clear();
         if (untracked(pendingQuotes).length > 0) pendingQuotes.set([]);
         if (untracked(pendingAttachments).length > 0) pendingAttachments.set([]);
+        if (untracked(pendingVisualReviews).length > 0) pendingVisualReviews.set([]);
       } else {
         const key = activeDraftKey ?? untracked(draftKey);
         if (key) {
-          const entry = normalizeComposerDraftEntry(next, [], []);
+          const entry = normalizeComposerDraftEntry(next, [], [], []);
           if (entry) draftsCache[key] = entry;
           else delete draftsCache[key];
         }
@@ -5361,7 +6023,10 @@ export function ChatView(props: ChatViewProps) {
   });
 
   const hasComposerInput = () =>
-    draft().trim().length > 0 || pendingAttachments().length > 0 || pendingQuotes().length > 0;
+    draft().trim().length > 0 ||
+    pendingAttachments().length > 0 ||
+    pendingQuotes().length > 0 ||
+    pendingVisualReviews().length > 0;
 
   const EMPTY_VISIBLE_CHAT_QUEUE: ChatQueueItem[] = [];
   const visibleChatQueue = computed<ChatQueueItem[]>((prev) => {
@@ -5409,6 +6074,7 @@ export function ChatView(props: ChatViewProps) {
     inputSync.setProgrammatic("");
     pendingAttachments.set([]);
     pendingQuotes.set([]);
+    pendingVisualReviews.set([]);
     attachmentError.set(null);
     explicitMentions.set([]);
     inlinePopupDismissed.set(false);
@@ -5458,9 +6124,26 @@ export function ChatView(props: ChatViewProps) {
   });
 
   // ---------------------------------------------------------------------------
-  // Web / `nsh` Independent Visual Pin Annotator modal & `visualReview.submitted` loop
+  // Web / `nsh` Visual Review V2 Composer Capsule staging loop (modal lives in CenterStage rail)
   // ---------------------------------------------------------------------------
-  const visualReviewModalOpen = signal(false);
+  const removeVisualReviewCapsule = (capsuleId: string) => {
+    pendingVisualReviews.update((cur) => cur.filter((c) => c.id !== capsuleId));
+  };
+
+  const expandVisualReviewCapsuleToDraft = (capsuleId: string) => {
+    const target = untracked(pendingVisualReviews).find((c) => c.id === capsuleId);
+    if (!target) return;
+    const curText = untracked(draft);
+    const nextText =
+      curText.trim().length === 0
+        ? target.summaryMd
+        : `${curText.trimEnd()}\n\n${target.summaryMd}`;
+    pendingVisualReviews.update((cur) => cur.filter((c) => c.id !== capsuleId));
+    inputSync.setProgrammatic(nextText);
+    setComposerSelection(nextText.length, nextText.length);
+    composerInputRef?.focus();
+    queueMicrotask(() => composerInputRef?.setSelection(nextText.length, nextText.length));
+  };
 
   effect(() => {
     const convKey = store.activeSideThreadParentKey() ?? "anna:global";
@@ -5470,182 +6153,52 @@ export function ChatView(props: ChatViewProps) {
     untracked(() => {
       const drained = store.consumeVisualReviewSubmissions(convKey);
       if (drained.length === 0) return;
-      let nextText = draft();
       let nextAtts = pendingAttachments();
+      const nextCapsules = [...pendingVisualReviews()];
+      const seenSubIds = new Set(nextCapsules.map((c) => c.submissionId));
       for (const sub of drained) {
-        const merged = buildVisualReviewComposerPayload(sub, nextText, nextAtts);
-        nextText = merged.text;
-        nextAtts = merged.attachments;
+        if (!seenSubIds.has(sub.submissionId)) {
+          seenSubIds.add(sub.submissionId);
+          nextCapsules.push(submissionToComposerVisualReviewCapsule(sub));
+        }
+        nextAtts = extractVisualReviewAttachments(sub, nextAtts);
       }
-      inputSync.setProgrammatic(nextText);
+      pendingVisualReviews.set(nextCapsules);
       pendingAttachments.set(nextAtts);
       inlinePopupDismissed.set(true);
-      setComposerSelection(nextText.length, nextText.length);
       composerInputRef?.focus();
-      queueMicrotask(() => composerInputRef?.setSelection(nextText.length, nextText.length));
-      if (visualReviewModalOpen()) {
-        visualReviewModalOpen.set(false);
+      if (store.visualReviewModalOpen()) {
+        store.setVisualReviewModalOpen(false);
       }
     });
   });
 
   // ---------------------------------------------------------------------------
-  // Ephemeral `/side` floating drawer pure-chat (Composer-anchored, zero sidebar impact)
+  // Ephemeral `/side` pure-chat (docked in RightPane `side_chat`, C-248)
   // ---------------------------------------------------------------------------
-  const sideDrawerModeByParent = signal<Record<string, SideThreadDrawerMode>>({});
-  let focusSideDrawerInput: (() => void) | null = null;
-
-  const setSideDrawerMode = (mode: SideThreadDrawerMode, parentKey?: string | null) => {
-    const key = parentKey ?? untracked(store.activeSideThreadParentKey);
-    if (!key) return;
-    sideDrawerModeByParent.update((cur) =>
-      cur[key] === mode ? cur : { ...cur, [key]: mode },
-    );
-  };
-
-  const sideDrawerMode = computed<SideThreadDrawerMode>(() => {
-    const key = store.activeSideThreadParentKey();
-    if (!key) return "closed";
-    const threads = store.activeSideThreads();
-    const stored = sideDrawerModeByParent()[key];
-    if (threads.length === 0) {
-      return stored === "expanded" ? "expanded" : "closed";
-    }
-    return stored && stored !== "closed" ? stored : "minimized";
-  });
-
-  const scheduleFocusSideInput = () => {
-    queueMicrotask(() => {
-      focusSideDrawerInput?.();
-    });
-  };
-
-  const handleMinimizeSideDrawer = () => {
-    const key = untracked(store.activeSideThreadParentKey);
-    if (!key) return;
-    const hasThreads = untracked(store.activeSideThreads).length > 0;
-    setSideDrawerMode(hasThreads ? "minimized" : "closed", key);
-  };
-
-  const handleExpandSideDrawer = () => {
-    const key = untracked(store.activeSideThreadParentKey);
-    if (!key) return;
-    setSideDrawerMode("expanded", key);
-    scheduleFocusSideInput();
-  };
-
-  const handleToggleSideDrawerFromComposer = async () => {
-    const key = untracked(store.activeSideThreadParentKey);
-    if (!key) return;
-    const curMode = untracked(sideDrawerMode);
-    const threads = untracked(store.activeSideThreads);
-    if (curMode === "expanded") {
-      setSideDrawerMode(threads.length > 0 ? "minimized" : "closed", key);
-      return;
-    }
-    setSideDrawerMode("expanded", key);
-    if (threads.length === 0) {
-      const created = await store.createSideThread({ parentConversationKey: key });
-      if (!created && untracked(store.activeSideThreads).length === 0) {
-        setSideDrawerMode("closed", key);
-        return;
-      }
-    }
-    scheduleFocusSideInput();
-  };
-
-  const handleCreateSideThread = async (override?: SideThreadModelOverride | null) => {
-    const key = untracked(store.activeSideThreadParentKey);
-    if (!key) return;
-    setSideDrawerMode("expanded", key);
-    await store.createSideThread({
-      parentConversationKey: key,
-      ...(override ? { cliDriver: override.cliDriver, modelId: override.modelId } : {}),
-    });
-    scheduleFocusSideInput();
-  };
-
-  const handleCloseSideThread = async (threadId: string) => {
-    const key = untracked(store.activeSideThreadParentKey);
-    await store.closeSideThread(threadId);
-    if (key && untracked(store.activeSideThreads).length === 0) {
-      setSideDrawerMode("closed", key);
-    }
-  };
-
-  const handleSlashSideCommand = async (query: string, quotes: readonly ChatQuoteItem[]) => {
-    const key = untracked(store.activeSideThreadParentKey);
-    if (!key) return;
-    const quoteText =
-      quotes.length > 0
-        ? quotes
-            .map((q) => q.text.trim())
-            .filter(Boolean)
-            .join("\n\n")
-        : undefined;
+  const handleSlashSideCommand = (
+    query: string,
+    quotes: readonly ChatQuoteItem[],
+    atts: readonly ChatAttachment[],
+  ) => {
     resetComposer();
-    setSideDrawerMode("expanded", key);
-
-    const existingActive = untracked(store.activeSideThread);
-    let target =
-      existingActive && existingActive.messages.length === 0 && existingActive.status === "idle"
-        ? existingActive
-        : null;
-    if (!target) {
-      target = await store.createSideThread({ parentConversationKey: key });
-    }
-    if (!target) {
-      if (untracked(store.activeSideThreads).length === 0) {
-        setSideDrawerMode("closed", key);
-      }
-      return;
-    }
-    if (query.trim().length > 0) {
-      await store.sendSideThreadMessage({
-        threadId: target.id,
-        text: query,
-        ...(quoteText ? { quoteText } : {}),
-        includeParentContext: false,
-      });
-    }
-    scheduleFocusSideInput();
+    void store.openSideChatFromSlash(query, quotes, atts);
   };
-
-  const handleBringBackSideQuote = (text: string, senderLabel: string) => {
-    addQuoteToChat(text, senderLabel);
-    handleMinimizeSideDrawer();
-  };
-
-  // Esc collapses expanded `/side` drawer into its Composer-top pill (scoped strictly while expanded)
-  effect(() => {
-    if (!isChatVisible() || sideDrawerMode() !== "expanded") return;
-    try {
-      return keymap.bind(
-        {
-          escape: () => {
-            if (untracked(composerPopupOpen)) return;
-            handleMinimizeSideDrawer();
-          },
-        },
-        { when: "always", overFocused: true },
-      );
-    } catch {
-      return undefined;
-    }
-  });
 
   // Enter / send never stops a running turn: while one runs, the message is queued behind it
   // (deliveryMode "queue"); only the separate ■ button stops.
   const dispatchComposedMessage = () => {
     const quotes = pendingQuotes();
+    const vrCapsules = pendingVisualReviews();
     const rawDraft = draft();
+    const atts = pendingAttachments();
     const sideCmd = parseSlashSideCommand(rawDraft);
-    if (sideCmd.matched && pendingAttachments().length === 0) {
-      void handleSlashSideCommand(sideCmd.query, quotes);
+    if (sideCmd.matched && vrCapsules.length === 0) {
+      handleSlashSideCommand(sideCmd.query, quotes, atts);
       return;
     }
-    const composedText = composeMessageWithQuotes(quotes, rawDraft);
-    const atts = pendingAttachments();
+    const quoteMergedText = composeMessageWithQuotes(quotes, rawDraft);
+    const composedText = composeMessageWithVisualReviews(vrCapsules, quoteMergedText);
     if (!composedText.trim() && atts.length === 0) return;
 
     const activeRoute = routeTarget();
@@ -5704,7 +6257,7 @@ export function ChatView(props: ChatViewProps) {
   };
 
   const handleSend = () => {
-    if (parseSlashSideCommand(untracked(draft)).matched && untracked(pendingAttachments).length === 0) {
+    if (parseSlashSideCommand(untracked(draft)).matched) {
       dispatchComposedMessage();
       return;
     }
@@ -5732,9 +6285,18 @@ export function ChatView(props: ChatViewProps) {
 
   const composerPlaceholder = () => {
     const loc = store.locale();
+    const rt = routeTarget();
+    if (rt?.kind === "subagent") {
+      return t(
+        loc,
+        rt.mode === "rework"
+          ? "composer.placeholderSubagentRework"
+          : "composer.placeholderSubagentSteer",
+        { worker: rt.workerCode || rt.botName, code: rt.cardCode || "" },
+      );
+    }
     const level = store.talkLevel();
     if (level === "global") {
-      const rt = routeTarget();
       if (rt) return t(loc, "composer.placeholderRouted", { name: rt.botName });
       return t(loc, "composer.placeholderGlobal");
     }
@@ -5777,6 +6339,7 @@ export function ChatView(props: ChatViewProps) {
         untracked(draft),
         untracked(pendingQuotes),
         untracked(pendingAttachments),
+        untracked(pendingVisualReviews),
         true,
       );
     }
@@ -5789,7 +6352,7 @@ export function ChatView(props: ChatViewProps) {
       if (key !== "global") store.setAnnaRouteTarget(null);
       store.clearAnnaRouteReceipt();
       store.clearWorkerRouteReceipt();
-      if (pickerOpen() === "sendMode") pickerOpen.set("none");
+      if (pickerOpen() === "sendMode" || pickerOpen() === "mode") pickerOpen.set("none");
 
       const nextDraftKey = draftKey();
       if (activeDraftKey !== null && activeDraftKey !== nextDraftKey) {
@@ -5798,6 +6361,7 @@ export function ChatView(props: ChatViewProps) {
           draft(),
           pendingQuotes(),
           pendingAttachments(),
+          pendingVisualReviews(),
           true,
         );
         activeDraftKey = nextDraftKey;
@@ -5823,28 +6387,57 @@ export function ChatView(props: ChatViewProps) {
     });
   });
 
-  // Auto-persist draft text, quote capsules, and path attachments with 250ms debounce
+  // Auto-persist draft text, quote capsules, visual review capsules, and path attachments with 250ms debounce
   effect(() => {
     const text = draft();
     const quotes = pendingQuotes();
     const atts = pendingAttachments();
+    const vrs = pendingVisualReviews();
     if (draftRestoring) return;
     untracked(() => {
       const key = activeDraftKey ?? draftKey();
       if (!key) return;
-      if (!dirtyDraftKeys.has(key) && text.length === 0 && quotes.length === 0 && atts.length === 0) {
+      if (
+        !dirtyDraftKeys.has(key) &&
+        text.length === 0 &&
+        quotes.length === 0 &&
+        atts.length === 0 &&
+        vrs.length === 0
+      ) {
         return;
       }
-      syncDraftCacheFor(key, text, quotes, atts, false);
+      syncDraftCacheFor(key, text, quotes, atts, vrs, false);
     });
   });
 
+  const activeSceneMode = computed<SceneBackdropMode>(() => {
+    const level = store.talkLevel();
+    const hasMessages =
+      level === "global"
+        ? store.globalState().messages.some((m) => !isHandoffDeliveryChatMessage(m))
+        : store.activeAgent().directMessages.some((m) => !isHandoffDeliveryChatMessage(m));
+    return hasMessages || store.isStreaming() ? "chat" : "home";
+  });
+  const sceneBackdropOn = computed(() =>
+    isSceneBackdropActive(store.sceneBackdrop(), activeSceneMode()),
+  );
+
   return (
     <View style={{ flex: 1, minHeight: 0, flexDirection: "column", position: "relative" }}>
+      {/* Optional full-bleed scene backdrop behind stream + composer (zero nodes when disabled) */}
+      <SceneBackdropLayer
+        config={store.sceneBackdrop}
+        mode={activeSceneMode}
+        themeMode={props.themeMode}
+        testID="scene-backdrop-layer"
+        zIndex={0}
+      />
       {/* Horizontal tab-like sliding pane: ANNA main chat (`global`, kept alive) ↔ K=2 LRU Sub-Agent pool (`agent`) */}
       <SlidingTabContent
         controller={levelSlider}
-        slotBackgroundColor={() => props.palette().bgBase}
+        slotBackgroundColor={() =>
+          sceneBackdropOn() ? "transparent" : props.palette().bgBase
+        }
         testID="chat-level-slide-body"
         slotTestID={(id) => `chat-level-slot-${id}`}
         renderContent={(id) =>
@@ -5865,6 +6458,7 @@ export function ChatView(props: ChatViewProps) {
               }}
               minimapHost={props.minimapHost}
               sidechat={props.sidechat}
+              sceneBackdropActive={sceneBackdropOn}
             />
           ) : (
             <AgentSlotPool
@@ -5882,10 +6476,275 @@ export function ChatView(props: ChatViewProps) {
               }}
               minimapHost={props.minimapHost}
               sidechat={props.sidechat}
+              sceneBackdropActive={sceneBackdropOn}
             />
           )
         }
       />
+
+      {/* On-demand Plugin Context Picker (only when multiple live sidechat plugins are reachable) */}
+      <If when={pickerOpen() === "pluginContext" && (props.sidechat?.availableAnchors().length ?? 0) > 1}>
+        <Overlay
+          anchor={pluginContextTriggerRef()}
+          placement="top"
+          align="start"
+          offset={6}
+          onPressOutside={() => pickerOpen.set("none")}
+          onCancel={() => pickerOpen.set("none")}
+        >
+          <View
+            testID="composer-sidechat-picker"
+            style={{
+              width: 248,
+              ...floatingSurfaceStyle(props.palette(), "popover"),
+              borderRadius: props.palette().radius.md,
+              padding: 4,
+              gap: 2,
+            }}
+          >
+            <View
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+                borderBottomWidth: 1,
+                borderBottomColor: props.palette().lineSubtle,
+                marginBottom: 2,
+              }}
+            >
+              <Text
+                style={{
+                  fontFamily: FONT_SANS,
+                  fontSize: fs(11),
+                  fontWeight: "600",
+                  color: props.palette().textSecondary,
+                }}
+              >
+                {t(store.locale(), "sidechat.pickerTitle")}
+              </Text>
+            </View>
+            <Each of={props.sidechat?.availableAnchors() ?? []} key={(a) => a.pluginId}>
+              {(anchorAcc) => {
+                const isSelected = () =>
+                  props.sidechat?.attachedPluginId() === anchorAcc().pluginId;
+                const surfaceLabel = () =>
+                  t(
+                    store.locale(),
+                    anchorAcc().windowMode === "window"
+                      ? "sidechat.surfaceWindow"
+                      : "sidechat.surfaceDocked",
+                  );
+                return (
+                  <View
+                    role="button"
+                    testID={`composer-sidechat-pick-${anchorAcc().pluginId}`}
+                    accessibilityState={{ selected: isSelected() }}
+                    onPress={() => {
+                      props.sidechat?.togglePluginAttachment(anchorAcc().pluginId);
+                      pickerOpen.set("none");
+                    }}
+                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                    style={{
+                      ...HOVER_TRANSITION,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: props.palette().radius.sm,
+                      backgroundColor: isSelected() ? props.palette().bgActive : "transparent",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <If
+                      when={anchorAcc().icon}
+                      else={
+                        <SolarIcon
+                          name="widget"
+                          size={13}
+                          color={
+                            isSelected()
+                              ? props.palette().textPrimary
+                              : props.palette().textSecondary
+                          }
+                        />
+                      }
+                    >
+                      {(iconAcc) => (
+                        <PluginIcon
+                          icon={iconAcc()}
+                          size={13}
+                          color={
+                            isSelected()
+                              ? props.palette().textPrimary
+                              : props.palette().textSecondary
+                          }
+                          themeMode={props.themeMode()}
+                          directory={anchorAcc().directory}
+                        />
+                      )}
+                    </If>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(12),
+                          fontWeight: isSelected() ? "600" : "500",
+                          color: props.palette().textPrimary,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {anchorAcc().name}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        fontFamily: FONT_MONO,
+                        fontSize: fs(10),
+                        color: props.palette().textMuted,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {surfaceLabel()}
+                    </Text>
+                    <If when={isSelected()}>
+                      <SolarIcon name="check" size={12} color={props.palette().green} />
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </Overlay>
+      </If>
+
+      {/* Floating CLI Work Mode Picker (dynamically adapted to current CLI's native modes) */}
+      <If when={pickerOpen() === "mode" && store.activeSessionWorkModes().length > 0}>
+        <Overlay
+          anchor={modeTriggerRef()}
+          placement="top"
+          align="start"
+          offset={6}
+          onPressOutside={() => pickerOpen.set("none")}
+          onCancel={() => pickerOpen.set("none")}
+        >
+          <View
+            testID="composer-mode-picker-panel"
+            style={{
+              width: 244,
+              ...floatingSurfaceStyle(props.palette(), "popover"),
+              borderRadius: props.palette().radius.md,
+              padding: 4,
+              gap: 2,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+                borderBottomWidth: 1,
+                borderBottomColor: props.palette().lineSubtle,
+                marginBottom: 2,
+              }}
+            >
+              <Text
+                style={{
+                  fontFamily: FONT_SANS,
+                  fontSize: fs(10.5),
+                  fontWeight: "600",
+                  letterSpacing: 0.4,
+                  color: props.palette().textSecondary,
+                }}
+              >
+                {t(store.locale(), "composer.modePickerTitle")}
+              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <ProviderLogo id={currentModel().cli} size={11} />
+                <Text
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(10.5),
+                    color: props.palette().textMuted,
+                  }}
+                >
+                  {CLI_DISPLAY_NAME[currentModel().cli] ?? currentModel().cli}
+                </Text>
+              </View>
+            </View>
+            <Each of={store.activeSessionWorkModes()} key={(m) => m.id}>
+              {(modeAcc) => {
+                const isSelected = () => store.activeSessionWorkMode() === modeAcc().id;
+                const label = () =>
+                  store.locale() === "zh"
+                    ? (modeAcc().labelZh ?? modeAcc().label)
+                    : modeAcc().label;
+                const desc = () =>
+                  store.locale() === "zh"
+                    ? (modeAcc().descriptionZh ?? modeAcc().description ?? "")
+                    : (modeAcc().description ?? "");
+                return (
+                  <View
+                    role="button"
+                    testID={`composer-mode-opt-${modeAcc().id}`}
+                    accessibilityState={{ selected: isSelected() }}
+                    onPress={() => {
+                      const nextId = modeAcc().id;
+                      pickerOpen.set("none");
+                      void store.setSessionWorkMode(nextId);
+                    }}
+                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                    style={{
+                      ...HOVER_TRANSITION,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: props.palette().radius.sm,
+                      backgroundColor: isSelected() ? props.palette().bgActive : "transparent",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                      <Text
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(12),
+                          fontWeight: isSelected() ? "600" : "500",
+                          color: isSelected()
+                            ? props.palette().textPrimary
+                            : props.palette().textSecondary,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {label()}
+                      </Text>
+                      <If when={desc().length > 0}>
+                        <Text
+                          style={{
+                            fontFamily: FONT_SANS,
+                            fontSize: fs(10.5),
+                            color: props.palette().textMuted,
+                            numberOfLines: 2,
+                          }}
+                        >
+                          {desc()}
+                        </Text>
+                      </If>
+                    </View>
+                    <If when={isSelected()}>
+                      <SolarIcon name="check" size={12} color={props.palette().accent} />
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </Overlay>
+      </If>
 
       {/* =================================================================
           FLOATING ANCHORED OVERLAY: MODEL PICKER (Above Trigger, Left-Aligned,
@@ -6258,14 +7117,14 @@ export function ChatView(props: ChatViewProps) {
       </If>
 
       {/* =================================================================
-          CENTERED COMPOSER — 0px RAISED SURFACE, CENTERED maxWidth: 800, ZERO UNDERLINES
+          ORCA-STYLE COMPOSER — 0px RAISED SURFACE, CENTERED maxWidth: 800, ZERO UNDERLINES
           ================================================================= */}
       <View
         style={{
           paddingHorizontal: 20,
           paddingBottom: 14,
           paddingTop: 6,
-          backgroundColor: props.palette().bgBase,
+          backgroundColor: sceneBackdropOn() ? "transparent" : props.palette().bgBase,
           alignItems: "center",
         }}
       >
@@ -6631,9 +7490,15 @@ export function ChatView(props: ChatViewProps) {
           </Overlay>
         </If>
 
-        {/* Local-only receipt of a routed send (`>` direct mail / briefing 追问): never part of
+        {/* Local-only receipt of a routed send (`>` direct mail / briefing 追问 / `@C-xxx` 0-token direct Worker steer): never part of
             ANNA's history, gone on the next send or conversation switch. */}
-        <If when={store.talkLevel() === "global" ? store.annaRouteReceipt() : null}>
+        <If
+          when={
+            store.annaRouteReceipt()?.kind === "subagent" || store.talkLevel() === "global"
+              ? store.annaRouteReceipt()
+              : null
+          }
+        >
           {(rc) => (
             <View
               testID="composer-route-receipt"
@@ -6656,9 +7521,19 @@ export function ChatView(props: ChatViewProps) {
                   flexShrink: 1,
                 }}
               >
-                {rc().status === "failed"
-                  ? t(store.locale(), "direct.receiptFailed", { name: rc().botName })
-                  : t(store.locale(), "direct.receiptSent", { name: rc().botName })}
+                {rc().kind === "subagent"
+                  ? rc().status === "failed"
+                    ? t(store.locale(), "direct.receiptSubagentFailed", {
+                        name: rc().botName,
+                        code: rc().cardCode || "",
+                      })
+                    : t(store.locale(), "direct.receiptSubagentSent", {
+                        name: rc().botName,
+                        code: rc().cardCode || "",
+                      })
+                  : rc().status === "failed"
+                    ? t(store.locale(), "direct.receiptFailed", { name: rc().botName })
+                    : t(store.locale(), "direct.receiptSent", { name: rc().botName })}
               </Text>
               <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), color: props.palette().textFaint }}>
                 {formatReceiptTime(rc().at)}
@@ -6962,43 +7837,19 @@ export function ChatView(props: ChatViewProps) {
           )}
         </If>
 
-        {/* Ephemeral `/side` floating pure-chat drawer & minimized pill directly above Composer */}
-        <If when={sideDrawerMode() !== "closed"}>
-          <SideThreadDrawer
-            store={store}
-            mode={sideDrawerMode}
-            threads={store.activeSideThreads}
-            activeThread={store.activeSideThread}
-            activeStream={store.activeSideThreadStream}
-            error={store.activeSideThreadError}
-            palette={props.palette}
-            themeMode={props.themeMode}
-            locale={store.locale}
-            basePath={() => store.activeProject().path || undefined}
-            visible={isChatVisible}
-            onSelectThread={(id) => store.selectSideThread(id)}
-            onCreateThread={(ov) => void handleCreateSideThread(ov)}
-            onSend={(payload) => void store.sendSideThreadMessage(payload)}
-            onSelectModel={(threadId, ov) => void store.setSideThreadModelOverride(threadId, ov)}
-            activeModelOverride={store.activeSideThreadModelOverride}
-            onCancel={(id) => void store.cancelSideThread(id)}
-            onCloseThread={(id) => void handleCloseSideThread(id)}
-            onMinimize={handleMinimizeSideDrawer}
-            onExpand={handleExpandSideDrawer}
-            onBringBack={handleBringBackSideQuote}
-            onDismissError={() => store.clearSideThreadError()}
-            registerFocusInput={(fn) => {
-              focusSideDrawerInput = fn;
-            }}
-          />
-        </If>
-
         {/* Queued messages of this conversation, directly above the Composer */}
         <If when={visibleChatQueue().length > 0}>
           <QueueStrip
             items={() => visibleChatQueue()}
             palette={props.palette}
             locale={store.locale}
+            steerMode={() => store.activeConversationSteerMode()}
+            notice={() => {
+              const n = store.queueActionNotice();
+              const activeKey = store.activeQueueKey();
+              return n && activeKey && n.conversationKey === activeKey ? n : null;
+            }}
+            onDismissNotice={() => store.clearQueueActionNotice()}
             onSteer={(id) => store.promoteQueueItem(id)}
             onEdit={editQueuedItem}
             onCancel={(id) => store.cancelQueueItem(id)}
@@ -7008,7 +7859,7 @@ export function ChatView(props: ChatViewProps) {
 
         <View
           ref={(el) => composerAnchorRef.set(el)}
-          testID="anna-composer-panel"
+          testID="orca-composer-panel"
           onFileDragEnter={(e) => {
             if (!hasAnnaPluginDrop(e)) osFileDragOver.set(true);
           }}
@@ -7022,8 +7873,9 @@ export function ChatView(props: ChatViewProps) {
           style={{
             width: "100%",
             maxWidth: 800,
-            backgroundColor:
-              props.palette().mode === "light"
+            backgroundColor: sceneBackdropOn()
+              ? resolveSceneBackdropComposerBg(props.palette())
+              : props.palette().mode === "light"
                 ? props.palette().bgFloatingPane
                 : props.palette().bgElevated,
             borderWidth: 1,
@@ -7056,60 +7908,103 @@ export function ChatView(props: ChatViewProps) {
               }}
             />
           </If>
-          {/* Top-left routing capsule: ANNA's composer is bound to a bot (ANNA receives nothing) */}
+          {/* Top-left routing capsule: ANNA's composer is bound to a project or direct Worker card (0 ANNA tokens for subagent) */}
           <If when={routeTarget()}>
-            {(rt) => (
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  paddingHorizontal: 12,
-                  paddingTop: 9,
-                }}
-              >
+            {(rt) => {
+              const isSubagentRoute = () => rt().kind === "subagent";
+              return (
                 <View
-                  testID="composer-route-capsule"
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
-                    flexShrink: 1,
-                    minWidth: 0,
-                    backgroundColor: props.palette().bgSurface,
-                    borderWidth: 1,
-                    borderColor: props.palette().lineDefault,
-                    borderRadius: props.palette().radius.sm,
-                    overflow: "hidden",
+                    paddingHorizontal: 12,
+                    paddingTop: 9,
                   }}
                 >
-                  <Text
+                  <View
+                    testID="composer-route-capsule"
                     style={{
-                      fontFamily: FONT_SANS,
-                      fontSize: fs(12),
-                      color: props.palette().textPrimary,
-                      paddingHorizontal: 7,
-                      paddingVertical: 4,
-                      numberOfLines: 1,
+                      flexDirection: "row",
+                      alignItems: "center",
                       flexShrink: 1,
+                      minWidth: 0,
+                      backgroundColor: isSubagentRoute()
+                        ? props.palette().accentTint
+                        : props.palette().bgSurface,
+                      borderWidth: 1,
+                      borderColor: isSubagentRoute()
+                        ? props.palette().accentBar
+                        : props.palette().lineDefault,
+                      borderRadius: props.palette().radius.sm,
+                      overflow: "hidden",
                     }}
                   >
-                    {routeCapsuleText(store.locale(), rt())}
-                  </Text>
-                  <View
-                    role="button"
-                    testID="composer-route-capsule-clear"
-                    accessibilityLabel={t(store.locale(), "direct.capsuleClearA11y")}
-                    onPress={() => store.setAnnaRouteTarget(null)}
-                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                    style={{ ...HOVER_TRANSITION, paddingHorizontal: 5, paddingVertical: 4, cursor: "pointer" }}
-                  >
-                    <SolarIcon name="close" size={10} color={props.palette().textSecondary} />
+                    <If when={isSubagentRoute()}>
+                      <View style={{ paddingLeft: 7, justifyContent: "center" }}>
+                        <SolarIcon
+                          name={rt().mode === "rework" ? "refresh" : "forward"}
+                          size={11}
+                          color={props.palette().accentText}
+                        />
+                      </View>
+                    </If>
+                    <Text
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(12),
+                        fontWeight: isSubagentRoute() ? "600" : "400",
+                        color: isSubagentRoute()
+                          ? props.palette().accentText
+                          : props.palette().textPrimary,
+                        paddingHorizontal: 7,
+                        paddingVertical: 4,
+                        numberOfLines: 1,
+                        flexShrink: 1,
+                      }}
+                    >
+                      {routeCapsuleText(store.locale(), rt())}
+                    </Text>
+                    <If when={isSubagentRoute()}>
+                      <Text
+                        style={{
+                          fontFamily: FONT_MONO,
+                          fontSize: fs(10),
+                          color: props.palette().textMuted,
+                          paddingRight: 2,
+                        }}
+                      >
+                        Esc
+                      </Text>
+                    </If>
+                    <View
+                      role="button"
+                      testID="composer-route-capsule-clear"
+                      accessibilityLabel={
+                        isSubagentRoute()
+                          ? t(store.locale(), "direct.capsuleSubagentClearA11y")
+                          : t(store.locale(), "direct.capsuleClearA11y")
+                      }
+                      onPress={() => store.setAnnaRouteTarget(null)}
+                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                      style={{ ...HOVER_TRANSITION, paddingHorizontal: 5, paddingVertical: 4, cursor: "pointer" }}
+                    >
+                      <SolarIcon
+                        name="close"
+                        size={10}
+                        color={
+                          isSubagentRoute()
+                            ? props.palette().accentText
+                            : props.palette().textSecondary
+                        }
+                      />
+                    </View>
                   </View>
                 </View>
-              </View>
-            )}
+              );
+            }}
           </If>
 
-          {/* Active RightPane SideChat Plugin Context Capsule (click body to toggle attach/detach, × to dismiss) */}
+          {/* Opt-in SideChat Plugin Context Capsule (shown only after explicit user attachment; click body to pause/resume, × to detach) */}
           <If when={props.sidechat?.activeAnchor() ?? null}>
             {(anchorAcc) => {
               const isAttached = () => props.sidechat?.attached() ?? false;
@@ -7150,12 +8045,10 @@ export function ChatView(props: ChatViewProps) {
                       flexShrink: 1,
                       minWidth: 0,
                       maxWidth: "100%",
-                      backgroundColor: isAttached()
-                        ? props.palette().accentTint
-                        : props.palette().bgSurface,
+                      backgroundColor: props.palette().bgSurface,
                       borderWidth: 1,
                       borderColor: isAttached()
-                        ? props.palette().accentBar
+                        ? props.palette().lineStrong
                         : props.palette().lineDefault,
                       borderRadius: props.palette().radius.sm,
                     }}
@@ -7184,11 +8077,11 @@ export function ChatView(props: ChatViewProps) {
                     >
                       <View
                         style={{
-                          width: 5,
-                          height: 5,
+                          width: 6,
+                          height: 6,
                           borderRadius: props.palette().radius.pill,
                           backgroundColor: isAttached()
-                            ? props.palette().accentBar
+                            ? props.palette().green
                             : props.palette().textFaint,
                           flexShrink: 0,
                         }}
@@ -7201,8 +8094,8 @@ export function ChatView(props: ChatViewProps) {
                             size={12}
                             color={
                               isAttached()
-                                ? props.palette().accentText
-                                : props.palette().textFaint
+                                ? props.palette().textPrimary
+                                : props.palette().textMuted
                             }
                           />
                         }
@@ -7213,8 +8106,8 @@ export function ChatView(props: ChatViewProps) {
                             size={12}
                             color={
                               isAttached()
-                                ? props.palette().accentText
-                                : props.palette().textFaint
+                                ? props.palette().textPrimary
+                                : props.palette().textMuted
                             }
                             themeMode={props.themeMode()}
                             directory={anchorAcc().directory}
@@ -7225,7 +8118,7 @@ export function ChatView(props: ChatViewProps) {
                         testID="composer-sidechat-capsule-label"
                         style={{
                           fontFamily: FONT_SANS,
-                          fontSize: fs(11),
+                          fontSize: fs(11.5),
                           fontWeight: isAttached() ? "600" : "400",
                           color: isAttached()
                             ? props.palette().textPrimary
@@ -7240,9 +8133,9 @@ export function ChatView(props: ChatViewProps) {
                         testID="composer-sidechat-capsule-state"
                         style={{
                           fontFamily: FONT_MONO,
-                          fontSize: fs(11),
+                          fontSize: fs(10.5),
                           color: isAttached()
-                            ? props.palette().accentText
+                            ? props.palette().textSecondary
                             : props.palette().textFaint,
                           flexShrink: 0,
                         }}
@@ -7258,7 +8151,7 @@ export function ChatView(props: ChatViewProps) {
                         (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
                         props.sidechat?.dismiss();
                       }}
-                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                      hoverStyle={{ backgroundColor: props.palette().redTint }}
                       style={{
                         ...HOVER_TRANSITION,
                         paddingHorizontal: 5,
@@ -7271,13 +8164,44 @@ export function ChatView(props: ChatViewProps) {
                       <SolarIcon
                         name="close"
                         size={10}
-                        color={isAttached() ? props.palette().accentText : props.palette().textSecondary}
+                        color={props.palette().textMuted}
                       />
                     </View>
                   </View>
                 </View>
               );
             }}
+          </If>
+
+          {/* Staged Visual Review Capsules Strip (Above Composer Input — hover/click for Markdown preview) */}
+          <If when={pendingVisualReviews().length > 0}>
+            <View
+              testID="composer-visual-review-bar"
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 12,
+                paddingTop: 9,
+                paddingBottom: 2,
+              }}
+            >
+              <Each of={pendingVisualReviews()} key={(c) => c.id}>
+                {(capAcc) => (
+                  <ComposerVisualReviewCapsule
+                    item={capAcc}
+                    store={store}
+                    palette={props.palette}
+                    themeMode={props.themeMode}
+                    locale={store.locale}
+                    basePath={() => store.activeProject().path || undefined}
+                    onRemove={removeVisualReviewCapsule}
+                    onExpandToDraft={expandVisualReviewCapsuleToDraft}
+                  />
+                )}
+              </Each>
+            </View>
           </If>
 
           {/* Compact Quote Capsules Strip (Above Composer Input — sent as Markdown blockquotes `> ...`) */}
@@ -7600,9 +8524,18 @@ export function ChatView(props: ChatViewProps) {
                 style={{
                   ...HOVER_TRANSITION,
                   width: 26,
-                  height: 24,
+                  height: 26,
                   flexShrink: 0,
                   borderRadius: props.palette().radius.sm,
+                  borderWidth: 1,
+                  borderColor:
+                    pendingAttachments().length > 0
+                      ? props.palette().lineDefault
+                      : "transparent",
+                  backgroundColor:
+                    pendingAttachments().length > 0
+                      ? props.palette().bgSurface
+                      : "transparent",
                   alignItems: "center",
                   justifyContent: "center",
                   cursor: "pointer",
@@ -7646,9 +8579,14 @@ export function ChatView(props: ChatViewProps) {
                 style={{
                   ...HOVER_TRANSITION,
                   width: 26,
-                  height: 24,
+                  height: 26,
                   flexShrink: 0,
                   borderRadius: props.palette().radius.sm,
+                  borderWidth: 1,
+                  borderColor:
+                    inlineTrigger()?.kind === "mention"
+                      ? props.palette().lineDefault
+                      : "transparent",
                   backgroundColor:
                     inlineTrigger()?.kind === "mention" ? props.palette().bgActive : "transparent",
                   alignItems: "center",
@@ -7667,147 +8605,113 @@ export function ChatView(props: ChatViewProps) {
                 />
               </View>
 
-              {/* Ephemeral `/side` Floating Pure-Chat Drawer Trigger Button */}
-              <View
-                role="button"
-                testID="composer-side-btn"
-                accessibilityLabel={t(store.locale(), "sideThread.entryA11y")}
-                tooltip={
-                  <Tooltip
-                    placement="top"
-                    offset={6}
-                    delay={260}
-                    style={{
-                      ...floatingSurfaceStyle(props.palette()),
-                      borderRadius: props.palette().radius.sm,
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
-                    }}
-                  >
-                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textPrimary }}>
-                      {t(store.locale(), "sideThread.entryTooltip")}
-                    </Text>
-                  </Tooltip>
-                }
-                onPress={() => void handleToggleSideDrawerFromComposer()}
-                hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                style={{
-                  ...HOVER_TRANSITION,
-                  height: 24,
-                  paddingHorizontal: 6,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  flexShrink: 0,
-                  borderRadius: props.palette().radius.sm,
-                  backgroundColor:
-                    sideDrawerMode() === "expanded"
-                      ? props.palette().bgActive
-                      : store.activeSideThreads().length > 0
-                        ? props.palette().accentTint
-                        : "transparent",
-                  cursor: "pointer",
+              {/* Opt-in Live Plugin Context Trigger (docked & independent window plugins; never auto-pops) */}
+              <If when={(props.sidechat?.availableAnchors().length ?? 0) > 0}>
+                {() => {
+                  const avail = () => props.sidechat?.availableAnchors() ?? [];
+                  const active = () => props.sidechat?.activeAnchor() ?? null;
+                  const isAttached = () => Boolean(active());
+                  const triggerLabel = () => {
+                    const list = avail();
+                    const cur = active();
+                    if (list.length > 1) {
+                      return t(store.locale(), "sidechat.triggerPickA11y", { count: list.length });
+                    }
+                    const target = cur ?? list[0];
+                    if (!target) return t(store.locale(), "sidechat.pickerTitle");
+                    return t(
+                      store.locale(),
+                      cur ? "sidechat.triggerAttachedA11y" : "sidechat.triggerAttachA11y",
+                      { name: target.name },
+                    );
+                  };
+                  return (
+                    <View
+                      ref={(el) => pluginContextTriggerRef.set(el)}
+                      role="button"
+                      testID="composer-sidechat-trigger-btn"
+                      accessibilityLabel={triggerLabel()}
+                      accessibilityState={{
+                        selected: isAttached(),
+                        expanded: pickerOpen() === "pluginContext",
+                      }}
+                      tooltip={
+                        <Tooltip
+                          placement="top"
+                          offset={6}
+                          delay={260}
+                          style={{
+                            ...floatingSurfaceStyle(props.palette()),
+                            borderRadius: props.palette().radius.sm,
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontFamily: FONT_SANS,
+                              fontSize: fs(12),
+                              color: props.palette().textPrimary,
+                            }}
+                          >
+                            {triggerLabel()}
+                          </Text>
+                        </Tooltip>
+                      }
+                      onPress={() => {
+                        const list = untracked(avail);
+                        if (list.length > 1) {
+                          pickerOpen.update((cur) =>
+                            cur === "pluginContext" ? "none" : "pluginContext",
+                          );
+                          return;
+                        }
+                        props.sidechat?.togglePluginAttachment();
+                      }}
+                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        width: 26,
+                        height: 26,
+                        flexShrink: 0,
+                        borderRadius: props.palette().radius.sm,
+                        borderWidth: 1,
+                        borderColor:
+                          pickerOpen() === "pluginContext" || isAttached()
+                            ? props.palette().lineStrong
+                            : "transparent",
+                        backgroundColor:
+                          pickerOpen() === "pluginContext" || isAttached()
+                            ? props.palette().bgActive
+                            : "transparent",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <SolarIcon
+                        name="widget"
+                        size={14}
+                        color={
+                          pickerOpen() === "pluginContext" || isAttached()
+                            ? props.palette().textPrimary
+                            : props.palette().textSecondary
+                        }
+                      />
+                    </View>
+                  );
                 }}
-              >
-                <SolarIcon
-                  name="chat"
-                  size={12}
-                  color={
-                    sideDrawerMode() === "expanded" || store.activeSideThreads().length > 0
-                      ? props.palette().accentText
-                      : props.palette().textSecondary
-                  }
-                />
-                <Text
-                  style={{
-                    fontFamily: FONT_MONO,
-                    fontSize: fs(11),
-                    fontWeight:
-                      sideDrawerMode() === "expanded" || store.activeSideThreads().length > 0
-                        ? "600"
-                        : "400",
-                    color:
-                      sideDrawerMode() === "expanded" || store.activeSideThreads().length > 0
-                        ? props.palette().accentText
-                        : props.palette().textSecondary,
-                  }}
-                >
-                  {t(store.locale(), "sideThread.entryLabel")}
-                </Text>
-              </View>
+              </If>
 
-              {/* Web / `nsh` Independent Visual Pin Annotator Trigger Button */}
               <View
-                role="button"
-                testID="composer-visual-review-btn"
-                accessibilityLabel={t(store.locale(), "visualReview.entryA11y")}
-                tooltip={
-                  <Tooltip
-                    placement="top"
-                    offset={6}
-                    delay={260}
-                    style={{
-                      ...floatingSurfaceStyle(props.palette()),
-                      borderRadius: props.palette().radius.sm,
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
-                    }}
-                  >
-                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textPrimary }}>
-                      {t(store.locale(), "visualReview.entryTooltip")}
-                    </Text>
-                  </Tooltip>
-                }
-                onPress={() => {
-                  visualReviewModalOpen.update((v) => !v);
-                }}
-                hoverStyle={{ backgroundColor: props.palette().bgHover }}
                 style={{
-                  ...HOVER_TRANSITION,
-                  height: 24,
-                  paddingHorizontal: 6,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
+                  width: 1,
+                  height: 14,
+                  backgroundColor: props.palette().lineSubtle,
+                  marginHorizontal: 1,
                   flexShrink: 0,
-                  borderRadius: props.palette().radius.sm,
-                  backgroundColor:
-                    visualReviewModalOpen()
-                      ? props.palette().bgActive
-                      : store.activeVisualReviewSessions().length > 0
-                        ? props.palette().accentTint
-                        : "transparent",
-                  cursor: "pointer",
                 }}
-              >
-                <SolarIcon
-                  name="pin"
-                  size={12}
-                  color={
-                    visualReviewModalOpen() || store.activeVisualReviewSessions().length > 0
-                      ? props.palette().accentText
-                      : props.palette().textSecondary
-                  }
-                />
-                <Text
-                  style={{
-                    fontFamily: FONT_SANS,
-                    fontSize: fs(11),
-                    fontWeight:
-                      visualReviewModalOpen() || store.activeVisualReviewSessions().length > 0
-                        ? "600"
-                        : "400",
-                    color:
-                      visualReviewModalOpen() || store.activeVisualReviewSessions().length > 0
-                        ? props.palette().accentText
-                        : props.palette().textSecondary,
-                  }}
-                >
-                  {store.activeVisualReviewSessions().length > 0
-                    ? `${t(store.locale(), "visualReview.entryLabel")} (${store.activeVisualReviewSessions().length})`
-                    : t(store.locale(), "visualReview.entryLabel")}
-                </Text>
-              </View>
+              />
 
               {/* Model Picker Trigger (with Original-Color Provider Logo & Anchor Ref) */}
               <View
@@ -7824,12 +8728,13 @@ export function ChatView(props: ChatViewProps) {
                 }}
                 hoverStyle={isSessionRunning() ? undefined : { backgroundColor: props.palette().bgHover }}
                 style={{
+                  ...HOVER_TRANSITION,
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 6,
                   flexShrink: 0,
+                  height: 26,
                   paddingHorizontal: 7,
-                  paddingVertical: 4,
                   borderRadius: props.palette().radius.sm,
                   backgroundColor:
                     pickerOpen() === "model" ? props.palette().bgActive : "transparent",
@@ -7872,6 +8777,119 @@ export function ChatView(props: ChatViewProps) {
                   {t(store.locale(), "cliSwitch.runningLockTag")}
                 </Text>
               </View>
+
+              {/* Dynamic CLI Work Mode Switcher (strictly hidden for CLIs without native modes) */}
+              <If when={store.activeSessionWorkModes().length > 0}>
+                {() => {
+                  const activeModeOpt = () => {
+                    const list = store.activeSessionWorkModes();
+                    const curId = store.activeSessionWorkMode();
+                    return list.find((m) => m.id === curId) ?? list[0]!;
+                  };
+                  const activeModeLabel = () => {
+                    const opt = activeModeOpt();
+                    return store.locale() === "zh" ? (opt.labelZh ?? opt.label) : opt.label;
+                  };
+                  const isNonDefaultMode = () => {
+                    const list = store.activeSessionWorkModes();
+                    const curId = store.activeSessionWorkMode();
+                    return Boolean(curId && list.length > 0 && curId !== list[0]!.id);
+                  };
+                  return (
+                    <View
+                      ref={(el) => modeTriggerRef.set(el)}
+                      role="button"
+                      testID="composer-mode-picker-btn"
+                      accessibilityLabel={t(store.locale(), "composer.modePickerA11y")}
+                      accessibilityState={{ disabled: isSessionRunning() }}
+                      tooltip={
+                        <Tooltip
+                          placement="top"
+                          offset={6}
+                          delay={260}
+                          style={{
+                            ...floatingSurfaceStyle(props.palette()),
+                            borderRadius: props.palette().radius.sm,
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontFamily: FONT_SANS,
+                              fontSize: fs(12),
+                              color: props.palette().textPrimary,
+                            }}
+                          >
+                            {t(store.locale(), "composer.modePickerTooltip", { mode: activeModeLabel() })}
+                          </Text>
+                        </Tooltip>
+                      }
+                      onPress={() => {
+                        if (isSessionRunning()) {
+                          void store.switchSessionCli(currentModel());
+                          return;
+                        }
+                        pickerOpen.update((cur) => (cur === "mode" ? "none" : "mode"));
+                      }}
+                      hoverStyle={isSessionRunning() ? undefined : { backgroundColor: props.palette().bgHover }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        flexShrink: 0,
+                        height: 26,
+                        paddingHorizontal: 7,
+                        borderRadius: props.palette().radius.sm,
+                        borderWidth: 1,
+                        borderColor:
+                          pickerOpen() === "mode"
+                            ? props.palette().lineStrong
+                            : isNonDefaultMode()
+                              ? props.palette().lineDefault
+                              : "transparent",
+                        backgroundColor:
+                          pickerOpen() === "mode"
+                            ? props.palette().bgActive
+                            : isNonDefaultMode()
+                              ? props.palette().bgSurface
+                              : "transparent",
+                        opacity: isSessionRunning() ? 0.55 : 1,
+                        cursor: isSessionRunning() ? "default" : "pointer",
+                      }}
+                    >
+                      <SolarIcon
+                        name="tuning"
+                        size={12}
+                        color={
+                          pickerOpen() === "mode" || isNonDefaultMode()
+                            ? props.palette().textPrimary
+                            : props.palette().textMuted
+                        }
+                      />
+                      <Text
+                        testID="composer-mode-picker-label"
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(11.5),
+                          fontWeight: pickerOpen() === "mode" || isNonDefaultMode() ? "600" : "500",
+                          color:
+                            pickerOpen() === "mode" || isNonDefaultMode()
+                              ? props.palette().textPrimary
+                              : props.palette().textSecondary,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {activeModeLabel()}
+                      </Text>
+                      <View style={{ display: isSessionRunning() ? "none" : "flex" }}>
+                        <SolarIcon name="chevron-down" size={11} color={props.palette().textMuted} />
+                      </View>
+                    </View>
+                  );
+                }}
+              </If>
 
               {/* Official CLI Context Window Usage Percentage (hidden smoothly when unreported) */}
               <If when={Boolean(composerContextUsage())}>
@@ -7982,7 +9000,8 @@ export function ChatView(props: ChatViewProps) {
                   testID={store.talkLevel() === "global" ? "chat-send-btn" : undefined}
                   accessibilityLabel={
                     store.isStreaming()
-                      ? store.settings().defaultBusySendMode === "steer"
+                      ? store.settings().defaultBusySendMode === "steer" &&
+                        store.activeConversationSteerMode().mode === "interrupt_steer"
                         ? t(store.locale(), "composer.sendSteer")
                         : t(store.locale(), "composer.sendQueued")
                       : t(store.locale(), "composer.send")
@@ -8120,16 +9139,6 @@ export function ChatView(props: ChatViewProps) {
           </View>
         </View>
       </View>
-
-      {/* Lazy-mounted Visual Review Annotator launcher modal (0 hidden nodes when closed) */}
-      <If when={visualReviewModalOpen()}>
-        <VisualReviewModal
-          store={store}
-          palette={props.palette}
-          locale={store.locale}
-          onClose={() => visualReviewModalOpen.set(false)}
-        />
-      </If>
     </View>
   );
 }
@@ -8535,7 +9544,7 @@ function useResilientAttachmentSrc(
   return { src, exhausted, onError };
 }
 
-function AttachmentChip(props: {
+export function AttachmentChip(props: {
   att: () => ChatAttachment;
   store?: AnnaStore;
   palette: () => NordPalette;
@@ -8547,6 +9556,7 @@ function AttachmentChip(props: {
   removeA11y?: string;
   onPreview: () => void;
   onRemove?: () => void;
+  onContextMenu?: (e: ContextMenuEvent) => void;
 }) {
   const loader = useResilientAttachmentSrc(props.att, props.store);
   const thumbSrc = () => (loader.exhausted() ? "" : loader.src());
@@ -8639,6 +9649,7 @@ function AttachmentChip(props: {
         testID={props.chipTestID}
         tooltip={hoverThumbnail()}
         onPress={props.onPreview}
+        onContextMenu={props.onContextMenu}
         hoverStyle={{
           backgroundColor: props.palette().bgHover,
           borderColor: props.palette().lineStrong,
@@ -8724,6 +9735,46 @@ function MessageScreenshotBubble(props: {
   palette: () => NordPalette;
   onPreview: () => void;
 }) {
+  const handleContextMenu = (e: ContextMenuEvent) => {
+    const a = props.att();
+    const loc = props.store?.locale() ?? "zh";
+    const entries: ContextMenuEntry[] = [
+      {
+        testID: "ctx-img-preview",
+        label: t(loc, "md.ctxPreviewImage"),
+        icon: "image",
+        onSelect: props.onPreview,
+      },
+      {
+        testID: "ctx-img-send-to-chat",
+        label: t(loc, "md.ctxSendImageToChat"),
+        icon: "send",
+        onSelect: () => {
+          addImageToComposer({
+            path: a.path,
+            previewUrl: a.previewUrl,
+            dataUrl: a.dataUrl,
+            name: a.name,
+            mimeType: a.mimeType,
+            sizeBytes: a.sizeBytes,
+          });
+        },
+      },
+    ];
+    if (a.path) {
+      entries.push(
+        { type: "separator", id: "sep-img-bubble-path" },
+        {
+          testID: "ctx-file-copy-path",
+          label: t(loc, "md.ctxCopyPath"),
+          icon: "file-text",
+          onSelect: () => void Clipboard.writeText(a.path!),
+        },
+      );
+    }
+    openContextMenu(entries, { x: e.pagePosition.x, y: e.pagePosition.y });
+  };
+
   return (
     <AttachmentChip
       att={props.att}
@@ -8733,6 +9784,7 @@ function MessageScreenshotBubble(props: {
       chipTestID={`msg-img-bubble-${props.att().id}`}
       thumbTestID={`msg-img-thumb-${props.att().id}`}
       onPreview={props.onPreview}
+      onContextMenu={handleContextMenu}
     />
   );
 }
@@ -8824,7 +9876,15 @@ function detectCliIdFromText(raw: string): CliDriverId | undefined {
   if (lower.startsWith("claude")) return "claude";
   if (lower.startsWith("antigravity") || lower.startsWith("agy")) return "antigravity";
   if (lower.startsWith("codex")) return "codex";
+  if (lower.startsWith("devin")) return "devin";
+  if (lower.startsWith("gemini")) return "gemini";
+  if (lower.startsWith("grok")) return "grok";
+  if (lower.startsWith("kimi")) return "kimi";
+  if (lower.startsWith("minimax") || lower.startsWith("mcode")) return "minimax";
+  if (lower.startsWith("omp") || lower.startsWith("oh my pi") || lower.startsWith("oh-my-pi")) return "omp";
   if (lower.startsWith("opencode")) return "opencode";
+  if (lower === "pi" || lower.startsWith("pi ")) return "pi";
+  if (lower.startsWith("qwen")) return "qwen";
   return undefined;
 }
 
@@ -8850,7 +9910,22 @@ function detectCliIdFromModelId(modelId?: string): CliDriverId | undefined {
   const m = (modelId ?? "").trim().toLowerCase();
   if (!m) return undefined;
   if (m.startsWith("claude")) return "claude";
-  if (m.startsWith("gemini")) return "antigravity";
+  if (
+    m.startsWith("gemini-4") ||
+    m.startsWith("gemini-3") ||
+    m.startsWith("gemini-helium") ||
+    m.startsWith("gemini-neon") ||
+    m.startsWith("gemini-carbon") ||
+    m.startsWith("gemini-hydrogen")
+  ) {
+    return "antigravity";
+  }
+  if (m.startsWith("gemini")) return "gemini";
+  if (m.startsWith("grok")) return "grok";
+  if (m.startsWith("swe-") || m.startsWith("devin")) return "devin";
+  if (m.startsWith("qwen")) return "qwen";
+  if (m.startsWith("kimi") || m.startsWith("moonshot")) return "kimi";
+  if (m.startsWith("minimax") || m.startsWith("abab")) return "minimax";
   if (m.startsWith("gpt") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.includes("codex")) {
     return "codex";
   }
@@ -8866,7 +9941,7 @@ function detectCliIdFromModelId(modelId?: string): CliDriverId | undefined {
  * `thinking`) so changing a bot's model or thinking effort never mutates past message headers.
  */
 export function formatMessageHeaderDisplay(
-  msg: Pick<ChatMessage, "kind" | "sender" | "subtag" | "cliId" | "modelId" | "thinking">,
+  msg: Pick<ChatMessage, "kind" | "sender" | "subtag" | "cliId" | "modelId" | "thinking" | "forwardedFrom">,
   fallback: MessageHeaderFallback = {},
 ): MessageHeaderDisplay {
   if (msg.kind === "human") {
@@ -8905,6 +9980,12 @@ export function formatMessageHeaderDisplay(
       return { sender: `SYSTEM · ${trimmed}`, metaText: rawSubtag };
     }
     return { sender: `SYSTEM · ${trimmed}`, metaText: rawSubtag };
+  }
+
+  // Forwarded messages render their own structured attribution bar inside ForwardedMessageCard;
+  // never display the internal `forwarded_message` subtag as a model badge in the message header.
+  if (rawSubtag.toLowerCase() === "forwarded_message") {
+    return { sender, metaText: "" };
   }
 
   // Keep special lifecycle/dispatch action tags intact without attaching a model badge.
@@ -9003,6 +10084,7 @@ function MessageRow(props: {
   subAgentMeta: () => SubAgent | null;
   showSubAgentWaiting: () => boolean;
   onPreviewAttachment: (att: ChatAttachment) => void;
+  conversationImages?: () => readonly ImageLightboxItem[];
   onQuote: (snippet: string, sender: string) => void;
   onBeforeExpandToggle?: () => void;
   sidechat?: SidechatController;
@@ -9165,11 +10247,35 @@ function MessageRow(props: {
       <If
         when={isHuman()}
         else={
-          <If when={effectiveBodyText().length > 0}>
-            <View style={{ marginTop: 4 }}>
-              <MarkdownMessage
-                testID={`chat-msg-md-${props.msg().id}`}
+          <If
+            when={props.store.featureFlags().v2ForwardCard ? props.msg().forwardedFrom : undefined}
+            else={
+              <If when={effectiveBodyText().length > 0}>
+                <View style={{ marginTop: 4 }}>
+                  <MarkdownMessage
+                    testID={`chat-msg-md-${props.msg().id}`}
+                    markdown={effectiveBodyText}
+                    store={props.store}
+                    palette={props.palette}
+                    themeMode={props.themeMode}
+                    locale={props.locale}
+                    basePath={props.basePath}
+                    sourceProjectId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceProjectId}
+                    sourceAgentId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceAgentId}
+                    conversationImages={props.conversationImages}
+                    onSelectionChange={(sel) => selectionTracker.update(sel)}
+                    onQuoteText={(snippet) => props.onQuote(snippet, senderLabel())}
+                  />
+                </View>
+              </If>
+            }
+          >
+            {(fwdAcc) => (
+              <ForwardedMessageCard
+                msg={props.msg}
+                forwardedFrom={fwdAcc}
                 markdown={effectiveBodyText}
+                senderLabel={senderLabel}
                 store={props.store}
                 palette={props.palette}
                 themeMode={props.themeMode}
@@ -9177,10 +10283,12 @@ function MessageRow(props: {
                 basePath={props.basePath}
                 sourceProjectId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceProjectId}
                 sourceAgentId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceAgentId}
+                conversationImages={props.conversationImages}
                 onSelectionChange={(sel) => selectionTracker.update(sel)}
-                onQuoteText={(snippet) => props.onQuote(snippet, senderLabel())}
+                onQuote={props.onQuote}
+                onBeforeExpandToggle={props.onBeforeExpandToggle}
               />
-            </View>
+            )}
           </If>
         }
       >
@@ -9214,6 +10322,7 @@ function MessageRow(props: {
               basePath={props.basePath}
               sourceProjectId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceProjectId}
               sourceAgentId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceAgentId}
+              conversationImages={props.conversationImages}
               onSelectionChange={(sel) => selectionTracker.update(sel)}
               onQuoteText={(snippet) => props.onQuote(snippet, senderLabel())}
             />
@@ -9301,6 +10410,7 @@ function MessageRow(props: {
           subAgentMeta={props.subAgentMeta}
           showSubAgentWaiting={props.showSubAgentWaiting}
           onPreviewAttachment={props.onPreviewAttachment}
+          conversationImages={props.conversationImages}
           onQuote={props.onQuote}
           onBeforeExpandToggle={props.onBeforeExpandToggle}
         />
@@ -9420,6 +10530,7 @@ function CrossSessionMessageBubble(props: {
   subAgentMeta: () => SubAgent | null;
   showSubAgentWaiting: () => boolean;
   onPreviewAttachment: (att: ChatAttachment) => void;
+  conversationImages?: () => readonly ImageLightboxItem[];
   onQuote: (snippet: string, sender: string) => void;
   onBeforeExpandToggle?: () => void;
 }) {
@@ -9665,6 +10776,7 @@ function CrossSessionMessageBubble(props: {
                 basePath={props.basePath}
                 sourceProjectId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceProjectId}
                 sourceAgentId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceAgentId}
+                conversationImages={props.conversationImages}
                 onSelectionChange={(sel) => selectionTracker.update(sel)}
                 onQuoteText={(snippet) => props.onQuote(snippet, props.senderLabel())}
               />
@@ -9853,6 +10965,7 @@ function CrossSessionMessageBubble(props: {
                 basePath={props.basePath}
                 sourceProjectId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceProjectId}
                 sourceAgentId={() => resolveMessageSourceMeta(props.store, props.msg(), props.paneLevel).sourceAgentId}
+                conversationImages={props.conversationImages}
                 onSelectionChange={(sel) => selectionTracker.update(sel)}
                 onQuoteText={(snippet) => props.onQuote(snippet, props.senderLabel())}
               />
@@ -10027,6 +11140,9 @@ function QueueStrip(props: {
   items: () => ChatQueueItem[];
   palette: () => NordPalette;
   locale: () => Locale;
+  steerMode?: () => ConversationSteerMode;
+  notice?: () => QueueActionNotice | null;
+  onDismissNotice?: () => void;
   onSteer: (queueId: string) => void;
   onEdit: (item: ChatQueueItem) => void;
   onCancel: (queueId: string) => void;
@@ -10036,6 +11152,9 @@ function QueueStrip(props: {
 }) {
   const shown = () => props.items().slice(0, QUEUE_STRIP_ROWS);
   const more = () => Math.max(0, props.items().length - QUEUE_STRIP_ROWS);
+  const effectiveSteerMode = (): ConversationSteerMode =>
+    props.steerMode?.() ?? { mode: "interrupt_steer", reason: null };
+  const activeNotice = () => props.notice?.() ?? null;
   const action = { ...HOVER_TRANSITION, paddingHorizontal: 6, paddingVertical: 2, cursor: "pointer" } as const;
   const retryThresholdMs = () => props.steerRetryMs ?? STEER_RETRY_HINT_MS;
   const syncThresholdMs = () => props.steerSyncMs ?? STEER_SYNC_FALLBACK_MS;
@@ -10147,6 +11266,8 @@ function QueueStrip(props: {
         {(itAccessor) => {
           const it = () => itAccessor();
           const steering = () => it().mode === "steer";
+          const prioritized = () => !steering() && it().prioritized === true;
+          const isPriorityNextOnly = () => effectiveSteerMode().mode === "priority_next";
           const steerStuck = () => {
             if (!steering()) return false;
             const startedAt = steeringSince.get(it().id);
@@ -10209,18 +11330,55 @@ function QueueStrip(props: {
                   </If>
                 }
               >
-                <View
-                  role="button"
-                  testID={`chat-queue-steer-${it().id}`}
-                  accessibilityLabel={t(props.locale(), "queue.steerA11y")}
-                  onPress={() => props.onSteer(it().id)}
-                  hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                  style={{ ...action, borderRadius: props.palette().radius.sm }}
+                <If
+                  when={!prioritized()}
+                  else={
+                    <View
+                      testID={`chat-queue-prioritized-${it().id}`}
+                      accessibilityLabel={t(props.locale(), "queue.prioritizedNextA11y")}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 3,
+                        paddingHorizontal: 6,
+                        paddingVertical: 1,
+                        borderRadius: props.palette().radius.sm,
+                        backgroundColor: props.palette().amberTint,
+                      }}
+                    >
+                      <SolarIcon name="clock" size={10} color={props.palette().amberText} />
+                      <Text
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(11),
+                          fontWeight: "600",
+                          color: props.palette().amberText,
+                        }}
+                      >
+                        {t(props.locale(), "queue.prioritizedNext")}
+                      </Text>
+                    </View>
+                  }
                 >
-                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textSecondary }}>
-                    {t(props.locale(), "queue.steer")}
-                  </Text>
-                </View>
+                  <View
+                    role="button"
+                    testID={`chat-queue-steer-${it().id}`}
+                    accessibilityLabel={
+                      isPriorityNextOnly()
+                        ? t(props.locale(), "queue.prioritizeNextA11y")
+                        : t(props.locale(), "queue.steerA11y")
+                    }
+                    onPress={() => props.onSteer(it().id)}
+                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                    style={{ ...action, borderRadius: props.palette().radius.sm }}
+                  >
+                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: props.palette().textSecondary }}>
+                      {isPriorityNextOnly()
+                        ? t(props.locale(), "queue.prioritizeNext")
+                        : t(props.locale(), "queue.steer")}
+                    </Text>
+                  </View>
+                </If>
               </If>
               <View
                 role="button"
@@ -10251,6 +11409,46 @@ function QueueStrip(props: {
           );
         }}
       </Each>
+      <If when={activeNotice()}>
+        {(noticeAcc) => (
+          <View
+            testID="chat-queue-notice"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              marginTop: 2,
+              paddingHorizontal: 8,
+              paddingVertical: 4,
+              borderRadius: props.palette().radius.sm,
+              backgroundColor: props.palette().amberTint,
+            }}
+          >
+            <Text
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(11),
+                color: props.palette().amberText,
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              {noticeAcc().message}
+            </Text>
+            <View
+              role="button"
+              testID="chat-queue-notice-dismiss"
+              accessibilityLabel={t(props.locale(), "common.close")}
+              onPress={() => props.onDismissNotice?.()}
+              hoverStyle={{ opacity: 0.75 }}
+              style={{ padding: 2, cursor: "pointer", flexShrink: 0 }}
+            >
+              <SolarIcon name="close" size={10} color={props.palette().amberText} />
+            </View>
+          </View>
+        )}
+      </If>
     </View>
   );
 }
@@ -11239,7 +12437,7 @@ export function HandoffDeliveryCard(props: {
                   cursor: "pointer",
                 }}
               >
-                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), fontWeight: "600", color: props.palette().accentFg }}>
+                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), fontWeight: "600", color: "#FFFFFF" }}>
                   {t(props.locale(), "v2.handoffBtnMerge")}
                 </Text>
               </View>

@@ -92,9 +92,10 @@ describe("T119 (C-172): Concurrent steer at Auto-Wake / turn-end boundary never 
         queued: ChatQueueItemDTO | null;
         deferredToQueue?: boolean;
       };
-      // Must cleanly downgrade to priority queue (not stuck on mode="steer")
-      expect(steerRes.deferredToQueue).toBe(true);
-      expect(steerRes.queued?.mode).toBe("queue");
+      // Auto-Wake soft-shield keeps the item at priority 0 (`mode: "steer"`) without downgrading via `reason=replying`,
+      // and protects background Auto-Wake acceptance from soft abort until it settles (or explicit force-promote).
+      expect(steerRes.deferredToQueue).toBeUndefined();
+      expect(steerRes.queued?.mode).toBe("steer");
 
       // Release Auto-Wake simultaneously
       releaseAutoWake!();

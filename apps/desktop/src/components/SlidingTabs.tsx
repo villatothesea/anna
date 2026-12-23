@@ -599,6 +599,13 @@ export function createSlidingTabs<T extends SlidingTabDef>(
   };
 }
 
+export interface SlidingTabExtraItem<Id extends string = string> {
+  id: string;
+  beforeTabId?: Id;
+  afterTabId?: Id;
+  render: () => JSX.Element;
+}
+
 export interface SlidingTabStripProps<T extends SlidingTabDef> {
   controller: SlidingTabsController<T>;
   /** Underline color (follow the existing active-tab indicator color when `variant` is `"underline"`). */
@@ -611,6 +618,8 @@ export interface SlidingTabStripProps<T extends SlidingTabDef> {
   indicatorStyle?: StyleProp<ViewStyle>;
   /** Inner content of a tab item. */
   renderTab: (tab: () => T, active: () => boolean) => JSX.Element;
+  /** Optional non-tab action items interleaved at exact positions along the same strip axis (keeps direct-child geometry for FLIP measurement). */
+  extraItems?: ReadonlyArray<SlidingTabExtraItem<T["id"]>>;
   /** Optional hover tooltip per tab item (used for pure-icon strips). */
   tabTooltip?: (tab: () => T) => JSX.Element;
   /** Optional accessibility label per tab item. */
@@ -644,6 +653,28 @@ export function SlidingTabStrip<T extends SlidingTabDef>(props: SlidingTabStripP
   const ctrl = props.controller;
   const isPill = props.variant === "pill";
   const isVertical = props.axis === "vertical";
+  const hasExtras = Boolean(props.extraItems && props.extraItems.length > 0);
+  type StripEntry =
+    | { kind: "tab"; key: string; tab: T }
+    | { kind: "extra"; key: string; render: () => JSX.Element };
+  const mergedEntries = computed<StripEntry[]>(() => {
+    const extras = props.extraItems ?? [];
+    const out: StripEntry[] = [];
+    for (const tab of ctrl.tabs()) {
+      for (const ex of extras) {
+        if (ex.beforeTabId === tab.id) {
+          out.push({ kind: "extra", key: `extra:${ex.id}`, render: ex.render });
+        }
+      }
+      out.push({ kind: "tab", key: `tab:${tab.id}`, tab });
+      for (const ex of extras) {
+        if (ex.afterTabId === tab.id) {
+          out.push({ kind: "extra", key: `extra:${ex.id}`, render: ex.render });
+        }
+      }
+    }
+    return out;
+  });
   return (
     <View
       testID={props.testID}
@@ -664,45 +695,91 @@ export function SlidingTabStrip<T extends SlidingTabDef>(props: SlidingTabStripP
           ]}
         />
       </If>
-      <Each of={ctrl.tabs()} key={(tab) => tab.id}>
-        {(tab) => {
-          const active = () => ctrl.current() === tab().id;
-          return (
-            <View
-              role="tab"
-              accessibilityLabel={props.tabAccessibilityLabel?.(tab)}
-              accessibilityState={{ selected: active() }}
-              tooltip={props.tabTooltip?.(tab)}
-              testID={tab().testID}
-              onPress={() => ctrl.select(tab().id)}
-              onLayout={(e) => ctrl.measureTab(tab().id, e.bounds)}
-              hoverStyle={isPill && active() ? undefined : props.itemHoverStyle}
-              style={[
-                { cursor: "pointer", position: isPill ? "relative" : undefined },
-                props.itemStyle?.(tab(), active()),
-              ]}
-            >
-              <If when={isPill && active() && ctrl.indicator() === null}>
-                <View
-                  testID={props.indicatorTestID}
-                  style={[
-                    {
-                      position: "absolute",
-                      top: 0,
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      pointerEvents: "none",
-                    },
-                    props.indicatorStyle,
-                  ]}
-                />
-              </If>
-              {props.renderTab(tab, active)}
-            </View>
-          );
-        }}
-      </Each>
+      {hasExtras ? (
+        <Each of={mergedEntries()} key={(entry) => entry.key}>
+          {(entry) => {
+            if (entry().kind === "extra") {
+              return (entry() as { kind: "extra"; key: string; render: () => JSX.Element }).render();
+            }
+            const tab = () => (entry() as { kind: "tab"; key: string; tab: T }).tab;
+            const active = () => ctrl.current() === tab().id;
+            return (
+              <View
+                role="tab"
+                accessibilityLabel={props.tabAccessibilityLabel?.(tab)}
+                accessibilityState={{ selected: active() }}
+                tooltip={props.tabTooltip?.(tab)}
+                testID={tab().testID}
+                onPress={() => ctrl.select(tab().id)}
+                onLayout={(e) => ctrl.measureTab(tab().id, e.bounds)}
+                hoverStyle={isPill && active() ? undefined : props.itemHoverStyle}
+                style={[
+                  { cursor: "pointer", position: isPill ? "relative" : undefined },
+                  props.itemStyle?.(tab(), active()),
+                ]}
+              >
+                <If when={isPill && active() && ctrl.indicator() === null}>
+                  <View
+                    testID={props.indicatorTestID}
+                    style={[
+                      {
+                        position: "absolute",
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        pointerEvents: "none",
+                      },
+                      props.indicatorStyle,
+                    ]}
+                  />
+                </If>
+                {props.renderTab(tab, active)}
+              </View>
+            );
+          }}
+        </Each>
+      ) : (
+        <Each of={ctrl.tabs()} key={(tab) => tab.id}>
+          {(tab) => {
+            const active = () => ctrl.current() === tab().id;
+            return (
+              <View
+                role="tab"
+                accessibilityLabel={props.tabAccessibilityLabel?.(tab)}
+                accessibilityState={{ selected: active() }}
+                tooltip={props.tabTooltip?.(tab)}
+                testID={tab().testID}
+                onPress={() => ctrl.select(tab().id)}
+                onLayout={(e) => ctrl.measureTab(tab().id, e.bounds)}
+                hoverStyle={isPill && active() ? undefined : props.itemHoverStyle}
+                style={[
+                  { cursor: "pointer", position: isPill ? "relative" : undefined },
+                  props.itemStyle?.(tab(), active()),
+                ]}
+              >
+                <If when={isPill && active() && ctrl.indicator() === null}>
+                  <View
+                    testID={props.indicatorTestID}
+                    style={[
+                      {
+                        position: "absolute",
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        pointerEvents: "none",
+                      },
+                      props.indicatorStyle,
+                    ]}
+                  />
+                </If>
+                {props.renderTab(tab, active)}
+              </View>
+            );
+          }}
+        </Each>
+      )}
       <If when={!isPill}>
         <View
           testID={props.indicatorTestID}

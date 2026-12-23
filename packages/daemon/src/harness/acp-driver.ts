@@ -27,12 +27,18 @@ import { ANNA_MCP_SERVER_NAME, RESERVED_ANNA_MCP_SERVER_NAMES } from "../mcp/ser
 import { AcpAgentProcess, AcpSessionPool, type AcpTurnSink, type PermissionOutcome } from "./acp-session-pool.ts";
 import { composeTurnInput, shortHash } from "./turn-input.ts";
 import { extractCommandPreviewFromToolCall } from "../orchestrator/risk-preview.ts";
+import {
+  evaluateAcpReadOnlyPermission,
+  type AcpReadOnlyToolCallLike,
+} from "./readonly-guard.ts";
 import { acpUsage, resolveTurnCostUsd, sumUsage } from "./usage.ts";
 import {
   findConfigOption,
+  resolveModeOption,
   resolveModelOption,
   resolveThinkingOption,
   type AcpConfigOptionLike,
+  type AcpSessionModesLike,
 } from "./acp-config.ts";
 
 const CANCEL_GRACE_MS = 1_000;
@@ -318,12 +324,30 @@ function acpConfigKey(req: AgentTurnRequest, acpArgs: string[], permissionMode: 
     permissionMode,
     req.modelId ?? "",
     req.thinkingLevel ?? "",
+    req.workMode ?? "",
     mcpOrigin,
     envHash,
     req.fastshConfigHash ?? "",
     extraMcpHash,
     req.annaMcpServerName ?? ANNA_MCP_SERVER_NAME,
   ]);
+}
+
+/**
+ * Applies MiniMax Code's Work Mode framing for `mcode acp` sessions (since `mcode acp` exposes
+ * `"default"` & `"plan"` via `session/set_mode`, while Coding vs Work prompt mode is distinguished
+ * in MiniMax Code's workflow guidance).
+ */
+export function applyMinimaxWorkModePrompt(
+  cli: AgentTurnRequest["cli"],
+  workMode: string | null | undefined,
+  permissionMode: string | undefined,
+  promptText: string,
+): string {
+  if (cli !== "minimax") return promptText;
+  if (permissionMode === "readOnly") return promptText;
+  if ((workMode ?? "").trim().toLowerCase() !== "work") return promptText;
+  return `<work_mode name="work">\nMiniMax Work Mode active: prioritize knowledge work, research synthesis, structured documents, and clear deliverables; avoid unnecessary code edits unless explicitly requested.\n</work_mode>\n\n${promptText}`;
 }
 
 export class AcpStdioDriver {
@@ -881,6 +905,31 @@ export class AcpStdioDriver {
     const inProgressToolCalls = new Set<string>();
     const inProgressAnnaMcpTools = new Set<string>();
     const toolTitleById = new Map<string, string>();
+    const toolCallMetaById = new Map<string, AcpReadOnlyToolCallLike>();
+    const mergeToolCallMeta = (
+      id: string,
+      patch: Record<string, unknown>,
+    ): AcpReadOnlyToolCallLike => {
+      const prev = id ? toolCallMetaById.get(id) : undefined;
+      const merged: AcpReadOnlyToolCallLike = {
+        toolCallId: id || prev?.toolCallId || null,
+        kind: typeof patch.kind === "string" ? patch.kind : (prev?.kind ?? null),
+        name: typeof patch.name === "string" ? patch.name : (prev?.name ?? null),
+        title: typeof patch.title === "string" ? patch.title : (prev?.title ?? null),
+        rawInput:
+          patch.rawInput !== undefined
+            ? patch.rawInput
+            : patch.args !== undefined
+              ? patch.args
+              : prev?.rawInput,
+        locations: Array.isArray(patch.locations)
+          ? (patch.locations as Array<{ path?: string | null }>)
+          : (prev?.locations ?? null),
+        content: patch.content !== undefined ? patch.content : prev?.content,
+      };
+      if (id) toolCallMetaById.set(id, merged);
+      return merged;
+    };
     let completedToolCallsCount = 0;
     let brokenMcpToolReason: string | null = null;
     let annaMcpExpected = false;
@@ -1064,7 +1113,25 @@ export class AcpStdioDriver {
             return allowOpt ? { outcome: { outcome: "selected", optionId: allowOpt.optionId } } : deny();
           }
           if (permissionMode === "readOnly") {
-            req.onEvent({ type: "log", log: makeLog("warn", `read-only: denied ${title}`) });
+            const toolCallObj = (params.toolCall ?? {}) as Record<string, unknown>;
+            const tcId = typeof toolCallObj.toolCallId === "string" ? toolCallObj.toolCallId : "";
+            const mergedToolCall = mergeToolCallMeta(tcId, toolCallObj);
+            const decision = evaluateAcpReadOnlyPermission({
+              toolCall: mergedToolCall,
+              options: params.options,
+              cwd: req.cwd,
+            });
+            if (decision.allowed) {
+              req.onEvent({
+                type: "log",
+                log: makeLog("acp", `read-only: allowed (${decision.reason}) ${title}`.slice(0, 240)),
+              });
+              return allowOpt ? { outcome: { outcome: "selected", optionId: allowOpt.optionId } } : deny();
+            }
+            req.onEvent({
+              type: "log",
+              log: makeLog("warn", `read-only: denied (${decision.reason}) ${title}`.slice(0, 240)),
+            });
             return deny();
           }
           let approved = false;
@@ -1141,7 +1208,10 @@ export class AcpStdioDriver {
             const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
             const title = typeof update.title === "string" ? update.title : "tool";
             const status = typeof update.status === "string" ? update.status : "in_progress";
-            if (id) toolTitleById.set(id, title);
+            if (id) {
+              toolTitleById.set(id, title);
+              mergeToolCallMeta(id, update);
+            }
             if (id && !isTerminalToolStatus(status)) {
               inProgressToolCalls.add(id);
               if (isAnnaToolTitle(title)) inProgressAnnaMcpTools.add(id);
@@ -1161,6 +1231,7 @@ export class AcpStdioDriver {
             clearPostReplyIdleTimer();
             const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
             const status = typeof update.status === "string" ? update.status : "";
+            if (id) mergeToolCallMeta(id, update);
             const title =
               typeof update.title === "string"
                 ? update.title
@@ -1285,6 +1356,11 @@ export class AcpStdioDriver {
         agent.lease?.markHandshakeStart?.();
 
         let configOptions: AcpConfigOptionLike[] | null = null;
+        let sessionModels: {
+          currentModelId?: string | null;
+          availableModels?: Array<{ modelId?: string; name?: string }>;
+        } | null = null;
+        let sessionModes: AcpSessionModesLike | null = null;
         const resumeId = req.forkFromSid ? null : req.externalSid;
         if (req.forkFromSid) {
           req.onEvent({ type: "log", log: makeLog("warn", "ACP fork not supported here; starting a new session") });
@@ -1299,10 +1375,19 @@ export class AcpStdioDriver {
                 cwd: req.cwd,
                 mcpServers,
               }),
-            )) as { configOptions?: AcpConfigOptionLike[] | null };
+            )) as {
+              configOptions?: AcpConfigOptionLike[] | null;
+              models?: {
+                currentModelId?: string | null;
+                availableModels?: Array<{ modelId?: string; name?: string }>;
+              } | null;
+              modes?: AcpSessionModesLike | null;
+            };
             agent.sessionId = resumeId;
             resumedId = resumeId;
             configOptions = loaded?.configOptions ?? null;
+            sessionModels = loaded?.models ?? null;
+            sessionModes = loaded?.modes ?? null;
             req.onEvent({ type: "log", log: makeLog("acp", `session/load ${resumeId}`) });
           } catch (err) {
             if (err instanceof AbortedTurn || aborted) throw new AbortedTurn();
@@ -1324,15 +1409,34 @@ export class AcpStdioDriver {
           )) as {
             sessionId: string;
             configOptions?: AcpConfigOptionLike[] | null;
+            models?: {
+              currentModelId?: string | null;
+              availableModels?: Array<{ modelId?: string; name?: string }>;
+            } | null;
+            modes?: AcpSessionModesLike | null;
           };
           agent.sessionId = created.sessionId;
           configOptions = created.configOptions ?? null;
+          sessionModels = created.models ?? null;
+          sessionModes = created.modes ?? null;
           startedNewSession = true;
         }
         req.onEvent({ type: "session_id", sessionId: agent.sessionId });
         if (aborted) throw new AbortedTurn();
 
-        await raceWithCancel(this.applyModelConfig(agentApi, req, agent.sessionId, configOptions));
+        const appliedModel = await raceWithCancel(
+          this.applyModelConfig(
+            agentApi,
+            req,
+            agent.sessionId,
+            configOptions,
+            sessionModels,
+            sessionModes,
+            permissionMode,
+          ),
+        );
+        agent.effectiveModelId = appliedModel.effectiveModelId;
+        agent.effectiveThinkingLevel = appliedModel.effectiveThinkingLevel;
         if (aborted) throw new AbortedTurn();
       } else {
         annaMcpExpected = expectedAnnaServers.length > 0 && agent.caps.mcpCapabilities?.http === true;
@@ -1354,9 +1458,10 @@ export class AcpStdioDriver {
       sink.phase = "prompt";
       let res: { stopReason?: string; usage?: unknown };
       try {
+        const promptText = applyMinimaxWorkModePrompt(req.cli, req.workMode, permissionMode, composed.text);
         const promptPromise = agentApi.request("session/prompt", {
           sessionId,
-          prompt: [{ type: "text", text: composed.text }],
+          prompt: [{ type: "text", text: promptText }],
         }) as Promise<{ stopReason?: string; usage?: unknown }>;
         promptPromise.catch(() => {});
         res = await raceWithCancel(promptPromise);
@@ -1595,7 +1700,7 @@ export class AcpStdioDriver {
 
     const effectiveCostUsd = resolveTurnCostUsd({
       cli: req.cli,
-      modelId: req.modelId,
+      modelId: agent.effectiveModelId ?? req.modelId,
       usage,
       pricingTable: req.cliPricing,
     });
@@ -1610,6 +1715,8 @@ export class AcpStdioDriver {
         startedNewSession,
         usedPreamble,
         usage,
+        effectiveModelId: agent.effectiveModelId,
+        effectiveThinkingLevel: agent.effectiveThinkingLevel,
         ...(errorText ? { streamError: errorText } : {}),
       },
       streamedText: streamed.trim(),
@@ -1620,15 +1727,43 @@ export class AcpStdioDriver {
     };
   }
 
-  /** Applies ANNA's (modelId, thinkingLevel) via stable `session/set_config_option`; never fatal. */
+  /**
+   * Applies ANNA's (workMode/readOnly, modelId, thinkingLevel) via stable `session/set_config_option` /
+   * `session/set_mode` / legacy `session/set_model`; never fatal, and returns the HONEST effective
+   * model/thinking actually active on the ACP session (never claiming an unoffered or rejected `req.modelId`).
+   */
   private async applyModelConfig(
     agent: { request: (method: string, params?: unknown) => Promise<unknown> },
     req: AgentTurnRequest,
     sessionId: string,
     initial: AcpConfigOptionLike[] | null,
-  ): Promise<void> {
-    if (!req.modelId && !req.thinkingLevel) return;
+    sessionModels?: {
+      currentModelId?: string | null;
+      availableModels?: Array<{ modelId?: string; name?: string }>;
+    } | null,
+    sessionModes?: AcpSessionModesLike | null,
+    permissionMode?: string,
+  ): Promise<{
+    effectiveModelId: string | null;
+    effectiveThinkingLevel: import("@anna/shared").ThinkingLevel | null;
+  }> {
     let configOptions = initial;
+    const readOptionString = (opt: AcpConfigOptionLike | null): string | null => {
+      if (!opt || opt.currentValue === undefined || opt.currentValue === null) return null;
+      const s = String(opt.currentValue).trim();
+      return s || null;
+    };
+    const normalizeThought = (raw: unknown): import("@anna/shared").ThinkingLevel | null => {
+      if (raw === undefined || raw === null) return null;
+      const v = String(raw).trim().toLowerCase();
+      if (!v) return null;
+      if (v === "none" || v === "off") return "off";
+      if (v === "low" || v === "minimal") return "low";
+      if (v === "medium") return "medium";
+      if (v === "high") return "high";
+      if (v === "xhigh" || v === "extra" || v === "max") return "extra";
+      return null;
+    };
     const setOption = async (configId: string, value: string): Promise<boolean> => {
       try {
         const res = (await agent.request("session/set_config_option", { sessionId, configId, value })) as {
@@ -1642,23 +1777,108 @@ export class AcpStdioDriver {
       }
     };
 
-    const modelOpt = findConfigOption(configOptions, "model");
-    const model = resolveModelOption(modelOpt, req.modelId);
-    if (model.warning) req.onEvent({ type: "log", log: makeLog("warn", model.warning) });
-    if (model.value && modelOpt && modelOpt.currentValue !== model.value) {
-      await setOption(modelOpt.id, model.value);
+    // Apply requested work mode (readOnly always enforces "plan" mode).
+    const desiredMode = permissionMode === "readOnly" ? "plan" : (req.workMode?.trim() || null);
+    if (desiredMode) {
+      const modeOpt = findConfigOption(configOptions, "mode");
+      const modeRes = resolveModeOption(modeOpt, sessionModes, desiredMode, req.cli);
+      if (modeRes.transport === "config_option") {
+        if (modeRes.currentValue !== modeRes.value) {
+          await setOption(modeRes.configId, modeRes.value);
+        }
+      } else if (modeRes.transport === "set_mode") {
+        if (modeRes.currentModeId !== modeRes.modeId) {
+          try {
+            await agent.request("session/set_mode", { sessionId, modeId: modeRes.modeId });
+          } catch (err) {
+            req.onEvent({
+              type: "log",
+              log: makeLog("warn", `session/set_mode=${modeRes.modeId} failed: ${errMsg(err)}`),
+            });
+          }
+        }
+      } else if (modeRes.warning && permissionMode !== "readOnly") {
+        req.onEvent({ type: "log", log: makeLog("warn", modeRes.warning) });
+      }
     }
 
-    const level = req.thinkingLevel ?? model.impliedThinking;
+    const initialModelOpt = findConfigOption(configOptions, "model");
+    const initialThoughtOpt = findConfigOption(configOptions, "thought_level");
+    let effectiveModelId: string | null =
+      readOptionString(initialModelOpt) ?? (sessionModels?.currentModelId?.trim() || null);
+    let effectiveThinkingLevel: import("@anna/shared").ThinkingLevel | null = normalizeThought(
+      initialThoughtOpt?.currentValue,
+    );
+
+    if (!req.modelId && !req.thinkingLevel) {
+      return { effectiveModelId, effectiveThinkingLevel };
+    }
+
+    const modelOpt = initialModelOpt;
+    let impliedThinking: import("@anna/shared").ThinkingLevel | null = null;
+    if (modelOpt) {
+      const model = resolveModelOption(modelOpt, req.modelId);
+      impliedThinking = model.impliedThinking;
+      if (model.warning) req.onEvent({ type: "log", log: makeLog("warn", model.warning) });
+      if (model.value && modelOpt.currentValue !== model.value) {
+        const applied = await setOption(modelOpt.id, model.value);
+        const refreshed = readOptionString(findConfigOption(configOptions, "model"));
+        effectiveModelId = applied ? (refreshed ?? model.value) : refreshed;
+      } else {
+        effectiveModelId = readOptionString(modelOpt);
+      }
+    } else if (req.modelId?.trim() && Array.isArray(sessionModels?.availableModels) && sessionModels.availableModels.length > 0) {
+      // Fallback for ACP agents that expose `models.availableModels` + `session/set_model` without a `configOptions` model entry.
+      const syntheticOpt: AcpConfigOptionLike = {
+        id: "model",
+        category: "model",
+        currentValue: sessionModels.currentModelId ?? undefined,
+        options: sessionModels.availableModels
+          .filter((m) => typeof m.modelId === "string" && m.modelId.trim())
+          .map((m) => ({ value: m.modelId!.trim(), name: m.name?.trim() || m.modelId!.trim() })),
+      };
+      const model = resolveModelOption(syntheticOpt, req.modelId);
+      impliedThinking = model.impliedThinking;
+      if (model.warning) req.onEvent({ type: "log", log: makeLog("warn", model.warning) });
+      if (model.value && sessionModels.currentModelId !== model.value) {
+        try {
+          await agent.request("session/set_model", { sessionId, modelId: model.value });
+          effectiveModelId = model.value;
+        } catch (err) {
+          req.onEvent({ type: "log", log: makeLog("warn", `session/set_model=${model.value} failed: ${errMsg(err)}`) });
+          effectiveModelId = sessionModels.currentModelId?.trim() || null;
+        }
+      } else if (model.value) {
+        effectiveModelId = model.value;
+      } else {
+        effectiveModelId = sessionModels.currentModelId?.trim() || null;
+      }
+    } else if (req.modelId?.trim()) {
+      req.onEvent({
+        type: "log",
+        log: makeLog("warn", `agent exposes no model option; keeping default (wanted ${req.modelId.trim()})`),
+      });
+      effectiveModelId = sessionModels?.currentModelId?.trim() || null;
+    }
+
+    const level = req.thinkingLevel ?? impliedThinking;
     // Re-read after the model switch: thinking levels are per-model (some models expose none).
     const thoughtOpt = findConfigOption(configOptions, "thought_level");
     const thinking = resolveThinkingOption(thoughtOpt, level);
     if (thinking.warning) req.onEvent({ type: "log", log: makeLog("warn", thinking.warning) });
     if (thinking.value && thoughtOpt && thoughtOpt.currentValue !== thinking.value) {
-      await setOption(thoughtOpt.id, thinking.value);
+      const applied = await setOption(thoughtOpt.id, thinking.value);
+      const refreshedThought = normalizeThought(findConfigOption(configOptions, "thought_level")?.currentValue);
+      effectiveThinkingLevel = applied
+        ? (refreshedThought ?? normalizeThought(thinking.value) ?? level ?? null)
+        : refreshedThought;
+    } else {
+      effectiveThinkingLevel = normalizeThought(thoughtOpt?.currentValue);
     }
-    const cur = (cat: "model" | "thought_level") => String(findConfigOption(configOptions, cat)?.currentValue ?? "-");
-    req.onEvent({ type: "log", log: makeLog("acp", `model=${cur("model")} thinking=${cur("thought_level")}`) });
+    const curModelLog = effectiveModelId ?? "-";
+    const curThoughtLog = String(findConfigOption(configOptions, "thought_level")?.currentValue ?? "-");
+    req.onEvent({ type: "log", log: makeLog("acp", `model=${curModelLog} thinking=${curThoughtLog}`) });
+    return { effectiveModelId, effectiveThinkingLevel };
   }
 }
 

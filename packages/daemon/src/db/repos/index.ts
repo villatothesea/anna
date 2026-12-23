@@ -1,6 +1,7 @@
 import type { AnnaSqlite } from "../sqlite.ts";
 import { SettingsRepo } from "./settings.repo.ts";
 import { MemoryRepo } from "./memory.repo.ts";
+import { MemoryV2Repo } from "./memory-v2.repo.ts";
 import { ProjectRepo } from "./project.repo.ts";
 import { PlanRepo } from "./plan.repo.ts";
 import { ArenaRepo } from "./arena.repo.ts";
@@ -29,6 +30,7 @@ import { AgentProfileRepo } from "./agent-profile.repo.ts";
 export interface Repositories {
   settings: SettingsRepo;
   memory: MemoryRepo;
+  memoryV2: MemoryV2Repo;
   projects: ProjectRepo;
   plans: PlanRepo;
   arenas: ArenaRepo;
@@ -59,6 +61,7 @@ export function createRepositories(sqlite: AnnaSqlite): Repositories {
   return {
     settings: new SettingsRepo(sqlite),
     memory: new MemoryRepo(sqlite),
+    memoryV2: new MemoryV2Repo(sqlite),
     projects: new ProjectRepo(sqlite),
     plans: new PlanRepo(sqlite),
     arenas: new ArenaRepo(sqlite),
@@ -88,6 +91,7 @@ export function createRepositories(sqlite: AnnaSqlite): Repositories {
 
 export * from "./settings.repo.ts";
 export * from "./memory.repo.ts";
+export * from "./memory-v2.repo.ts";
 export * from "./project.repo.ts";
 export * from "./plan.repo.ts";
 export * from "./arena.repo.ts";

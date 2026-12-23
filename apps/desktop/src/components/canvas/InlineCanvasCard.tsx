@@ -5,6 +5,7 @@ import {
   computed,
   createAnimatedValue,
   effect,
+  keymap,
   Overlay,
   PanResponder,
   Scroll,
@@ -12,8 +13,9 @@ import {
   Text,
   untracked,
   View,
+  windowSize,
 } from "nsh";
-import type { CanvasRenderingContext2D, CanvasSize, WheelEvent } from "nsh";
+import type { CanvasRenderingContext2D, CanvasSize, PinchEvent, ViewRef, WheelEvent } from "nsh";
 import { t, type Locale } from "../../i18n";
 import { glideScroll } from "../../theme/glideScroll";
 import { HOVER_TRANSITION, isAppMotionReduced } from "../../theme/motion";
@@ -46,21 +48,95 @@ export interface InlineCanvasCardProps {
   code: string;
   language?: string;
   streaming?: boolean;
+  /** True while the fenced code block is still streaming without a closing fence. */
+  unclosed?: boolean;
   palette: () => NordPalette;
   locale: () => Locale;
   testID?: string;
 }
 
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 3.0;
+export const INLINE_CANVAS_MIN_ZOOM = 0.25;
+export const INLINE_CANVAS_MAX_ZOOM = 3.0;
 const ZOOM_STEP = 0.25;
+export const STREAMING_STABLE_BODY_HEIGHT = 240;
+/** Minimum readable baseline scale for inline Mermaid/Flow diagrams so dense charts never become ant-sized text. */
+export const MIN_INLINE_DIAGRAM_SCALE = 0.72;
+export const LIGHTBOX_VIEWPORT_RATIO = 0.92;
+export const LIGHTBOX_TOOLBAR_HEIGHT = 40;
+const LIGHTBOX_CANVAS_PADDING = 28;
 
-function clampZoom(z: number): number {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
+export function clampCanvasZoom(z: number): number {
+  if (!Number.isFinite(z)) return 1;
+  return Math.max(
+    INLINE_CANVAS_MIN_ZOOM,
+    Math.min(INLINE_CANVAS_MAX_ZOOM, Math.round(z * 100) / 100),
+  );
 }
 
-export function computeCanvasHeight(doc: SvgDocument, fullscreen: boolean): number {
-  if (fullscreen) return 560;
+/** Smooth exponential wheel zoom curve supporting both mouse wheel lines and trackpad points. */
+export function stepCanvasWheelZoom(
+  current: number,
+  wheelDeltaY: number,
+  deltaMode: "points" | "lines" = "lines",
+): number {
+  if (!Number.isFinite(wheelDeltaY) || Math.abs(wheelDeltaY) < 0.01) {
+    return clampCanvasZoom(current);
+  }
+  const factor =
+    deltaMode === "points"
+      ? Math.pow(1.0032, -wheelDeltaY)
+      : Math.pow(1.14, -Math.max(-6, Math.min(6, wheelDeltaY)));
+  return clampCanvasZoom(current * factor);
+}
+
+/** Computes ~92% viewport dimensions for the fullscreen diagram lightbox viewer. */
+export function computeLightboxDimensions(win: { width: number; height: number }): {
+  width: number;
+  height: number;
+  viewportHeight: number;
+} {
+  const w = win.width > 0 ? win.width : 1440;
+  const h = win.height > 0 ? win.height : 900;
+  const width = Math.max(360, Math.round(w * LIGHTBOX_VIEWPORT_RATIO));
+  const height = Math.max(300, Math.round(h * LIGHTBOX_VIEWPORT_RATIO));
+  const viewportHeight = Math.max(200, height - LIGHTBOX_TOOLBAR_HEIGHT);
+  return { width, height, viewportHeight };
+}
+
+/** Computes the ideal "Fit to Viewport" logical zoom scale (`scaleMode: "actual"`) for the lightbox. */
+export function computeLightboxFitZoom(
+  viewBox: { width: number; height: number },
+  viewport: { width: number; height: number },
+  padding = LIGHTBOX_CANVAS_PADDING,
+): number {
+  const availW = Math.max(1, viewport.width - padding * 2);
+  const availH = Math.max(1, viewport.height - padding * 2);
+  const rawFit = Math.min(
+    availW / Math.max(1, viewBox.width),
+    availH / Math.max(1, viewBox.height),
+  );
+  // Avoid over-magnifying small diagrams beyond 150% on initial fit while keeping full charts visible
+  return clampCanvasZoom(Math.min(1.5, rawFit));
+}
+
+function readSafeWindowSize(): { width: number; height: number } {
+  try {
+    const ws = windowSize();
+    if (ws && ws.width > 0 && ws.height > 0) return ws;
+  } catch {
+    // Headless unit tests calling pure helpers without a mounted window fall back cleanly
+  }
+  return { width: 1440, height: 900 };
+}
+
+export function computeCanvasHeight(
+  doc: SvgDocument,
+  fullscreen: boolean,
+  viewport?: { width: number; height: number },
+): number {
+  if (fullscreen) {
+    return computeLightboxDimensions(viewport ?? readSafeWindowSize()).viewportHeight;
+  }
   const aspect = doc.viewBox.height / Math.max(1, doc.viewBox.width);
   const ideal = Math.round(Math.max(240, Math.min(520, 740 * aspect + 32)));
   return ideal;
@@ -69,15 +145,28 @@ export function computeCanvasHeight(doc: SvgDocument, fullscreen: boolean): numb
 export function InlineCanvasCard(props: InlineCanvasCardProps) {
   const parentSlot = SlidingSlotActiveContext();
   const viewMode = signal<"graphic" | "source">("graphic");
+
+  // Inline viewport transform state
   const zoom = signal<number>(1);
   const panX = signal<number>(0);
   const panY = signal<number>(0);
+  const inlineDragging = signal<boolean>(false);
+
+  // Fullscreen lightbox independent transform state (~92% viewport viewer)
   const fullscreen = signal<boolean>(false);
+  const lbZoom = signal<number>(1);
+  const lbPanX = signal<number>(0);
+  const lbPanY = signal<number>(0);
+  const lbDragging = signal<boolean>(false);
+  const lbMeasuredSize = signal<{ width: number; height: number } | null>(null);
+
   const copied = signal<boolean>(false);
 
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTapAt = 0;
+  let lastLbTapAt = 0;
   let lastMeasuredGraphicHeight = 0;
+  let lbRootRef: ViewRef | null = null;
 
   // One native GPUI compositor phase value (0..1) shared by all GPU flow particles & pulse/spin/float animations
   const phase = createAnimatedValue(0);
@@ -95,7 +184,20 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
     stopPhase();
   });
 
+  const isVectorKind = props.kind !== "anna-ui";
+  const isDiagramKind = props.kind === "mermaid" || props.kind === "flow";
+
+  /**
+   * True when the fenced block is still actively streaming without a closing fence.
+   * For vector/diagram blocks, we defer layout compilation until the closing fence arrives so
+   * card height & zoom never oscillate token-by-token during streaming.
+   */
+  const isStreamingUnclosed = () =>
+    props.unclosed !== undefined ? Boolean(props.unclosed) : Boolean(props.streaming);
+
   const vectorParsed = computed(() => {
+    if (!isVectorKind) return null;
+    if (isStreamingUnclosed()) return null;
     if (props.kind === "svg") {
       const res = parseSvgDocument(props.code);
       return {
@@ -105,24 +207,19 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
         error: res.error,
       };
     }
-    if (props.kind === "mermaid" || props.kind === "flow") {
-      const res = compileDiagramToSvg(props.kind, props.code);
-      return {
-        ok: res.ok,
-        doc: res.doc,
-        title: res.title,
-        error: res.error,
-      };
-    }
-    return null;
+    const res = compileDiagramToSvg(props.kind === "flow" ? "flow" : "mermaid", props.code);
+    return {
+      ok: res.ok,
+      doc: res.doc,
+      title: res.title,
+      error: res.error,
+    };
   });
 
   const uiParsed = computed(() => {
     if (props.kind !== "anna-ui") return null;
     return parseUiPreviewSpec(props.code, Boolean(props.streaming));
   });
-
-  const isVectorKind = props.kind !== "anna-ui";
 
   const hasAnimation = computed(() => {
     const vp = vectorParsed();
@@ -155,6 +252,45 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
     });
   });
 
+  const lightboxDims = () => computeLightboxDimensions(windowSize());
+
+  const fitLightboxToViewport = () => {
+    const vp = untracked(vectorParsed);
+    const dims = lightboxDims();
+    const measured = untracked(lbMeasuredSize);
+    const viewSize = measured ?? { width: dims.width, height: dims.viewportHeight };
+    if (vp?.ok && vp.doc) {
+      lbZoom.set(computeLightboxFitZoom(vp.doc.viewBox, viewSize, LIGHTBOX_CANVAS_PADDING));
+    } else {
+      lbZoom.set(1);
+    }
+    lbPanX.set(0);
+    lbPanY.set(0);
+  };
+
+  const openFullscreen = () => {
+    lbDragging.set(false);
+    fitLightboxToViewport();
+    fullscreen.set(true);
+    queueMicrotask(() => lbRootRef?.focus());
+  };
+
+  const closeFullscreen = () => {
+    lbDragging.set(false);
+    fullscreen.set(false);
+  };
+
+  // Global Escape binding while lightbox is open so Esc always closes regardless of focus
+  effect(() => {
+    if (!fullscreen()) return;
+    const unbind = keymap.bind({
+      escape: () => closeFullscreen(),
+    });
+    cleanup(() => {
+      unbind();
+    });
+  });
+
   const typeLabel = () => {
     const loc = props.locale();
     if (props.kind === "svg") return t(loc, "canvas.typeSvg");
@@ -174,58 +310,142 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
     copyTimer = setTimeout(() => copied.set(false), 1200);
   };
 
-  const resetTransform = () => {
-    zoom.set(1);
-    panX.set(0);
-    panY.set(0);
+  const resetTransform = (isFullscreen: boolean) => {
+    if (isFullscreen) {
+      lbZoom.set(1);
+      lbPanX.set(0);
+      lbPanY.set(0);
+    } else {
+      zoom.set(1);
+      panX.set(0);
+      panY.set(0);
+    }
   };
 
-  const handleZoomStep = (delta: number) => {
-    zoom.update((z) => clampZoom(z + delta));
+  const handleZoomStep = (delta: number, isFullscreen: boolean) => {
+    if (isFullscreen) {
+      lbZoom.update((z) => clampCanvasZoom(z + delta));
+    } else {
+      zoom.update((z) => clampCanvasZoom(z + delta));
+    }
   };
 
-  const handleViewportWheel = (e: WheelEvent, directZoom: boolean) => {
+  /** Smooth pointer-anchored wheel zoom inside the fullscreen lightbox only (never hijacks chat scroll). */
+  const handleLightboxWheel = (e: WheelEvent) => {
     if (!isVectorKind) return;
     const dy = e.delta?.y ?? 0;
     if (Math.abs(dy) < 0.01) return;
-    if (!directZoom) return;
-    const step = dy < 0 ? 0.15 : -0.15;
-    zoom.update((z) => clampZoom(z + step));
+    const prevZ = untracked(lbZoom);
+    const nextZ = stepCanvasWheelZoom(prevZ, dy, e.deltaMode);
+    if (nextZ === prevZ) return;
+
+    const dims = lightboxDims();
+    const measured = untracked(lbMeasuredSize);
+    const vw = measured?.width ?? dims.width;
+    const vh = measured?.height ?? dims.viewportHeight;
+    const px = e.position?.x ?? vw / 2;
+    const py = e.position?.y ?? vh / 2;
+    const dx = px - vw / 2;
+    const dyCenter = py - vh / 2;
+    const ratio = nextZ / prevZ;
+    const prevPanX = untracked(lbPanX);
+    const prevPanY = untracked(lbPanY);
+
+    lbZoom.set(nextZ);
+    lbPanX.set(Math.round(dx - (dx - prevPanX) * ratio));
+    lbPanY.set(Math.round(dyCenter - (dyCenter - prevPanY) * ratio));
   };
 
-  const handleViewportPress = () => {
+  const handleLightboxPinch = (e: PinchEvent) => {
+    if (!isVectorKind) return;
+    if (!Number.isFinite(e.delta) || e.delta === 0) return;
+    lbZoom.update((cur) => clampCanvasZoom(cur * (1 + e.delta)));
+  };
+
+  const handleViewportTap = (isFullscreen: boolean) => {
     const now = Date.now();
+    if (isFullscreen) {
+      if (now - lastLbTapAt < 280) {
+        fitLightboxToViewport();
+        lastLbTapAt = 0;
+      } else {
+        lastLbTapAt = now;
+      }
+      return;
+    }
     if (now - lastTapAt < 280) {
-      resetTransform();
+      resetTransform(false);
       lastTapAt = 0;
     } else {
       lastTapAt = now;
     }
   };
 
-  let panStartX = 0;
-  let panStartY = 0;
-  const panHandlers = PanResponder.create({
+  let inlinePanStartX = 0;
+  let inlinePanStartY = 0;
+  const inlinePanHandlers = PanResponder.create({
     onStartShouldSetPanResponder: () => isVectorKind,
-    onMoveShouldSetPanResponder: (_e, g) => isVectorKind && (Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3),
+    onStartShouldSetPanResponderCapture: () => isVectorKind,
+    onMoveShouldSetPanResponder: (_e, g) => isVectorKind && (Math.abs(g.dx) > 2 || Math.abs(g.dy) > 2),
+    onMoveShouldSetPanResponderCapture: (_e, g) =>
+      isVectorKind && (Math.abs(g.dx) > 2 || Math.abs(g.dy) > 2),
+    onShouldBlockNativeResponder: () => true,
     onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: () => {
-      panStartX = untracked(panX);
-      panStartY = untracked(panY);
+      inlinePanStartX = untracked(panX);
+      inlinePanStartY = untracked(panY);
+      inlineDragging.set(true);
     },
     onPanResponderMove: (_e, g) => {
-      panX.set(Math.round(panStartX + g.dx));
-      panY.set(Math.round(panStartY + g.dy));
+      panX.set(Math.round(inlinePanStartX + g.dx));
+      panY.set(Math.round(inlinePanStartY + g.dy));
     },
     onPanResponderRelease: (_e, g) => {
+      inlineDragging.set(false);
       if (Math.abs(g.dx) <= 4 && Math.abs(g.dy) <= 4) {
-        handleViewportPress();
+        handleViewportTap(false);
       }
+    },
+    onPanResponderTerminate: () => {
+      inlineDragging.set(false);
+    },
+  }).panHandlers;
+
+  let lbPanStartX = 0;
+  let lbPanStartY = 0;
+  const lightboxPanHandlers = PanResponder.create({
+    onStartShouldSetPanResponder: () => isVectorKind,
+    onStartShouldSetPanResponderCapture: () => isVectorKind,
+    onMoveShouldSetPanResponder: (_e, g) => isVectorKind && (Math.abs(g.dx) > 1 || Math.abs(g.dy) > 1),
+    onMoveShouldSetPanResponderCapture: (_e, g) =>
+      isVectorKind && (Math.abs(g.dx) > 1 || Math.abs(g.dy) > 1),
+    onShouldBlockNativeResponder: () => true,
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => {
+      lbPanStartX = untracked(lbPanX);
+      lbPanStartY = untracked(lbPanY);
+      lbDragging.set(true);
+    },
+    onPanResponderMove: (_e, g) => {
+      lbPanX.set(Math.round(lbPanStartX + g.dx));
+      lbPanY.set(Math.round(lbPanStartY + g.dy));
+    },
+    onPanResponderRelease: (_e, g) => {
+      lbDragging.set(false);
+      if (Math.abs(g.dx) <= 4 && Math.abs(g.dy) <= 4) {
+        handleViewportTap(true);
+      }
+    },
+    onPanResponderTerminate: () => {
+      lbDragging.set(false);
     },
   }).panHandlers;
 
   const resolveSourceViewportHeight = (isFullscreen: boolean): number => {
-    if (isFullscreen) return 560;
+    if (isFullscreen) return lightboxDims().viewportHeight;
+    if (isVectorKind && isStreamingUnclosed()) {
+      return STREAMING_STABLE_BODY_HEIGHT;
+    }
     const vp = vectorParsed();
     if (isVectorKind && vp?.ok && vp.doc) {
       return computeCanvasHeight(vp.doc, false);
@@ -239,7 +459,7 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
         return Math.min(520, Math.max(180, specH));
       }
     }
-    return 240;
+    return STREAMING_STABLE_BODY_HEIGHT;
   };
 
   const renderSourceBlock = (isFullscreen: boolean, errorBanner?: string) => (
@@ -247,7 +467,7 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
       testID={isFullscreen ? "inline-canvas-lb-source-view" : "inline-canvas-source-view"}
       style={{
         width: "100%",
-        height: resolveSourceViewportHeight(isFullscreen),
+        ...(isFullscreen ? { flex: 1, minHeight: 0 } : { height: resolveSourceViewportHeight(false) }),
         flexDirection: "column",
         overflow: "hidden",
       }}
@@ -308,36 +528,112 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
     </View>
   );
 
-  const renderStreamingPlaceholder = () => (
-    <View
-      testID="inline-canvas-streaming-placeholder"
-      style={{
-        width: "100%",
-        minHeight: 110,
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 16,
-        gap: 6,
-        backgroundColor: props.palette().bgBase,
-      }}
-    >
-      <Text
+  const renderStreamingPlaceholder = (isFullscreen: boolean) => {
+    if (!isVectorKind) {
+      return (
+        <View
+          testID="inline-canvas-streaming-placeholder"
+          style={{
+            width: "100%",
+            minHeight: 110,
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+            gap: 6,
+            backgroundColor: props.palette().bgBase,
+          }}
+        >
+          <Text
+            style={{
+              fontFamily: FONT_SANS,
+              fontSize: fs(12),
+              color: props.palette().textMuted,
+            }}
+          >
+            {t(props.locale(), "canvas.renderingPreview")}
+          </Text>
+        </View>
+      );
+    }
+
+    const lineCount = props.code ? props.code.replace(/\r\n/g, "\n").split("\n").length : 0;
+    const p = props.palette();
+    return (
+      <View
+        testID="inline-canvas-streaming-placeholder"
         style={{
-          fontFamily: FONT_SANS,
-          fontSize: fs(12),
-          color: props.palette().textMuted,
+          width: "100%",
+          ...(isFullscreen ? { flex: 1, minHeight: 0 } : { height: STREAMING_STABLE_BODY_HEIGHT }),
+          flexDirection: "column",
+          backgroundColor: p.bgBase,
+          overflow: "hidden",
         }}
       >
-        {t(props.locale(), "canvas.renderingPreview")}
-      </Text>
-    </View>
-  );
+        <View
+          style={{
+            flexShrink: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+            backgroundColor: p.bgSurface,
+            borderBottomWidth: 1,
+            borderBottomColor: p.lineSubtle,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+            <SolarIcon name="refresh" size={12} color={p.accentText} />
+            <Text
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(11.5),
+                color: p.textSecondary,
+                numberOfLines: 1,
+              }}
+            >
+              {t(props.locale(), "canvas.streamingDiagram")}
+            </Text>
+          </View>
+          <Text
+            style={{
+              fontFamily: FONT_MONO,
+              fontSize: fs(10.5),
+              color: p.textMuted,
+              fontVariant: ["tabular-nums"],
+              flexShrink: 0,
+            }}
+          >
+            {`${lineCount}L`}
+          </Text>
+        </View>
+        <Scroll
+          {...glideScroll()}
+          testID="inline-canvas-streaming-source-scroll"
+          style={{ flex: 1, minHeight: 0, width: "100%" }}
+          contentStyle={{ paddingHorizontal: 12, paddingVertical: 8 }}
+        >
+          <Text
+            style={{
+              fontFamily: FONT_MONO,
+              fontSize: fs(11.5),
+              lineHeight: lh(17),
+              color: p.textMuted,
+            }}
+          >
+            {props.code || "..."}
+          </Text>
+        </Scroll>
+      </View>
+    );
+  };
 
   const renderGraphicBody = (isFullscreen: boolean) => {
     if (props.kind === "anna-ui") {
       const parsed = uiParsed();
       if (!parsed || parsed.status === "streaming") {
-        return renderStreamingPlaceholder();
+        return renderStreamingPlaceholder(isFullscreen);
       }
       if (parsed.status === "error" || !parsed.spec) {
         return renderSourceBlock(isFullscreen, parsed.error);
@@ -351,52 +647,110 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
               if (h > 0) lastMeasuredGraphicHeight = h;
             }
           }}
-          style={{ width: "100%" }}
+          style={{ width: "100%", ...(isFullscreen ? { flex: 1, minHeight: 0 } : {}) }}
         >
           <UiPreviewRenderer spec={() => spec} palette={props.palette} fullscreen={isFullscreen} />
         </View>
       );
     }
 
+    if (isStreamingUnclosed()) {
+      return renderStreamingPlaceholder(isFullscreen);
+    }
+
     const vp = vectorParsed();
     if (!vp || !vp.ok || !vp.doc) {
       if (props.streaming) {
-        return renderStreamingPlaceholder();
+        return renderStreamingPlaceholder(isFullscreen);
       }
       return renderSourceBlock(isFullscreen, vp?.error);
     }
 
     const doc = vp.doc;
-    const canvasHeight = computeCanvasHeight(doc, isFullscreen);
+    const inlineHeight = computeCanvasHeight(doc, false);
 
     return (
       <View
-        {...panHandlers}
+        {...(isFullscreen ? lightboxPanHandlers : inlinePanHandlers)}
         testID={isFullscreen ? "inline-canvas-lightbox-viewport" : "inline-canvas-viewport"}
-        onWheel={(e: WheelEvent) => handleViewportWheel(e, isFullscreen)}
+        accessibilityValue={{
+          text: `${isFullscreen ? lbPanX() : panX()},${isFullscreen ? lbPanY() : panY()}`,
+        }}
+        onWheel={isFullscreen ? handleLightboxWheel : undefined}
+        onPinch={isFullscreen ? handleLightboxPinch : undefined}
+        onLayout={
+          isFullscreen
+            ? (e) => {
+                const w = Math.round(e?.bounds?.size?.width ?? 0);
+                const h = Math.round(e?.bounds?.size?.height ?? 0);
+                if (w > 0 && h > 0) {
+                  const prev = untracked(lbMeasuredSize);
+                  if (!prev || prev.width !== w || prev.height !== h) {
+                    lbMeasuredSize.set({ width: w, height: h });
+                  }
+                }
+              }
+            : undefined
+        }
         style={{
           width: "100%",
-          height: canvasHeight,
+          ...(isFullscreen ? { flex: 1, minHeight: 0 } : { height: inlineHeight }),
           backgroundColor: props.palette().bgBase,
           overflow: "hidden",
-          cursor: "grab",
+          cursor: (isFullscreen ? lbDragging() : inlineDragging()) ? "grabbing" : "grab",
           userSelect: "none",
+          position: "relative",
         }}
       >
         <Canvas
           testID={isFullscreen ? "inline-canvas-lightbox-surface" : "inline-canvas-surface"}
-          style={{ width: "100%", height: canvasHeight, userSelect: "none" }}
+          style={{
+            width: "100%",
+            ...(isFullscreen ? { flex: 1, height: "100%" } : { height: inlineHeight }),
+            userSelect: "none",
+            pointerEvents: "none",
+          }}
           draw={(cx: CanvasRenderingContext2D, size: CanvasSize) => {
             drawSvgDocument(cx, size, doc, props.palette(), {
-              zoom: zoom(),
-              panX: panX(),
-              panY: panY(),
-              padding: isFullscreen ? 24 : 14,
+              zoom: isFullscreen ? lbZoom() : zoom(),
+              panX: isFullscreen ? lbPanX() : panX(),
+              panY: isFullscreen ? lbPanY() : panY(),
+              padding: isFullscreen ? LIGHTBOX_CANVAS_PADDING : 14,
+              scaleMode: isFullscreen ? "actual" : "fit",
+              minFitScale: !isFullscreen && isDiagramKind ? MIN_INLINE_DIAGRAM_SCALE : undefined,
+              alignOverflow: !isFullscreen && isDiagramKind ? "top-center" : "center",
               phase: hasAnimation() ? phase : null,
               reducedMotion: isAppMotionReduced(),
             });
           }}
         />
+        <If when={isFullscreen}>
+          <View
+            testID="inline-canvas-lightbox-hud"
+            style={{
+              position: "absolute",
+              bottom: 14,
+              right: 16,
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: props.palette().radius.sm,
+              backgroundColor: props.palette().bgHeader,
+              borderWidth: 1,
+              borderColor: props.palette().lineSubtle,
+              pointerEvents: "none",
+            }}
+          >
+            <Text
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(11),
+                color: props.palette().textMuted,
+              }}
+            >
+              {t(props.locale(), "canvas.lightboxHint")}
+            </Text>
+          </View>
+        </If>
       </View>
     );
   };
@@ -404,19 +758,25 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
   const renderToolbar = (isFullscreen: boolean) => {
     const p = () => props.palette();
     const loc = () => props.locale();
-    const showZoom = () => isVectorKind && viewMode() === "graphic" && Boolean(vectorParsed()?.ok);
+    const showZoom = () =>
+      isVectorKind &&
+      !isStreamingUnclosed() &&
+      viewMode() === "graphic" &&
+      Boolean(vectorParsed()?.ok);
+    const activeZoom = () => (isFullscreen ? lbZoom() : zoom());
 
     return (
       <View
         style={{
+          flexShrink: 0,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 8,
-          paddingHorizontal: 10,
-          paddingVertical: 5,
-          borderTopLeftRadius: Math.max(0, p().radius.md - 1),
-          borderTopRightRadius: Math.max(0, p().radius.md - 1),
+          paddingHorizontal: isFullscreen ? 14 : 10,
+          paddingVertical: isFullscreen ? 7 : 5,
+          borderTopLeftRadius: Math.max(0, (isFullscreen ? p().radius.lg : p().radius.md) - 1),
+          borderTopRightRadius: Math.max(0, (isFullscreen ? p().radius.lg : p().radius.md) - 1),
           backgroundColor: p().bgHeader,
           borderBottomWidth: 1,
           borderBottomColor: p().lineSubtle,
@@ -464,7 +824,7 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
           </If>
         </View>
 
-        {/* Right: Mode Toggle + Zoom + Copy + Fullscreen */}
+        {/* Right: Mode Toggle + Zoom + Fit + Copy + Fullscreen */}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
           {/* Graphic / Source Toggle */}
           <View
@@ -528,7 +888,7 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
             </View>
           </View>
 
-          {/* Zoom Controls (- / 100% / +) */}
+          {/* Zoom Controls (- / 100% / +) + Fit-to-Viewport in Fullscreen */}
           <If when={showZoom()}>
             <View
               style={{
@@ -544,9 +904,9 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
                 role="button"
                 testID={isFullscreen ? "inline-canvas-lb-zoom-out" : "inline-canvas-zoom-out"}
                 accessibilityLabel={t(loc(), "canvas.zoomOut")}
-                onPress={() => handleZoomStep(-ZOOM_STEP)}
+                onPress={() => handleZoomStep(-ZOOM_STEP, isFullscreen)}
                 hoverStyle={{ backgroundColor: p().bgHover }}
-                style={{ ...HOVER_TRANSITION, paddingHorizontal: 5, paddingVertical: 2, cursor: "pointer" }}
+                style={{ ...HOVER_TRANSITION, paddingHorizontal: 6, paddingVertical: 2, cursor: "pointer" }}
               >
                 <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: p().textSecondary }}>-</Text>
               </View>
@@ -554,24 +914,60 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
                 role="button"
                 testID={isFullscreen ? "inline-canvas-lb-zoom-reset" : "inline-canvas-zoom-reset"}
                 accessibilityLabel={t(loc(), "canvas.zoomReset")}
-                onPress={resetTransform}
+                onPress={() => resetTransform(isFullscreen)}
                 hoverStyle={{ backgroundColor: p().bgHover }}
-                style={{ ...HOVER_TRANSITION, paddingHorizontal: 5, paddingVertical: 2, cursor: "pointer" }}
+                style={{ ...HOVER_TRANSITION, paddingHorizontal: 6, paddingVertical: 2, cursor: "pointer" }}
               >
-                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(10.5), color: p().textPrimary }}>
-                  {`${Math.round(zoom() * 100)}%`}
+                <Text
+                  testID={isFullscreen ? "inline-canvas-lb-zoom-label" : "inline-canvas-zoom-label"}
+                  style={{
+                    fontFamily: FONT_MONO,
+                    fontSize: fs(10.5),
+                    color: p().textPrimary,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {`${Math.round(activeZoom() * 100)}%`}
                 </Text>
               </View>
               <View
                 role="button"
                 testID={isFullscreen ? "inline-canvas-lb-zoom-in" : "inline-canvas-zoom-in"}
                 accessibilityLabel={t(loc(), "canvas.zoomIn")}
-                onPress={() => handleZoomStep(ZOOM_STEP)}
+                onPress={() => handleZoomStep(ZOOM_STEP, isFullscreen)}
                 hoverStyle={{ backgroundColor: p().bgHover }}
-                style={{ ...HOVER_TRANSITION, paddingHorizontal: 5, paddingVertical: 2, cursor: "pointer" }}
+                style={{ ...HOVER_TRANSITION, paddingHorizontal: 6, paddingVertical: 2, cursor: "pointer" }}
               >
                 <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: p().textSecondary }}>+</Text>
               </View>
+            </View>
+          </If>
+
+          <If when={isFullscreen && showZoom()}>
+            <View
+              role="button"
+              testID="inline-canvas-lb-zoom-fit"
+              accessibilityLabel={t(loc(), "canvas.fitView")}
+              onPress={fitLightboxToViewport}
+              hoverStyle={{ backgroundColor: p().bgHover }}
+              style={{
+                ...HOVER_TRANSITION,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+                borderRadius: p().radius.sm,
+                borderWidth: 1,
+                borderColor: p().lineSubtle,
+                backgroundColor: p().bgInput,
+                cursor: "pointer",
+              }}
+            >
+              <SolarIcon name="maximize" size={11} color={p().textSecondary} />
+              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), color: p().textSecondary }}>
+                {t(loc(), "canvas.fitView")}
+              </Text>
             </View>
           </If>
 
@@ -607,7 +1003,7 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
             role="button"
             testID={isFullscreen ? "inline-canvas-lightbox-close" : "inline-canvas-fullscreen-btn"}
             accessibilityLabel={t(loc(), isFullscreen ? "canvas.closeFullscreen" : "canvas.fullscreen")}
-            onPress={() => fullscreen.set(!isFullscreen)}
+            onPress={() => (isFullscreen ? closeFullscreen() : openFullscreen())}
             hoverStyle={{ backgroundColor: p().bgHover }}
             style={{
               ...HOVER_TRANSITION,
@@ -653,11 +1049,11 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
 
       {viewMode() === "source" ? renderSourceBlock(false) : renderGraphicBody(false)}
 
-      {/* Fullscreen Lightbox Overlay */}
+      {/* Fullscreen ~92% Viewport Lightbox Overlay */}
       <If when={fullscreen()}>
         <Overlay
-          onCancel={() => fullscreen.set(false)}
-          onPressOutside={() => fullscreen.set(false)}
+          onCancel={closeFullscreen}
+          onPressOutside={closeFullscreen}
           style={{
             position: "absolute",
             top: 0,
@@ -667,14 +1063,32 @@ export function InlineCanvasCard(props: InlineCanvasCardProps) {
             backgroundColor: props.palette().bgBackdrop,
             alignItems: "center",
             justifyContent: "center",
-            padding: 28,
           }}
         >
           <View
+            ref={(el) => {
+              lbRootRef = el;
+              if (el) queueMicrotask(() => el.focus());
+            }}
             testID="inline-canvas-lightbox"
+            focusable
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                closeFullscreen();
+              } else if (e.key === "0") {
+                resetTransform(true);
+              } else if (e.key === "+" || e.key === "=") {
+                handleZoomStep(ZOOM_STEP, true);
+              } else if (e.key === "-") {
+                handleZoomStep(-ZOOM_STEP, true);
+              } else if (e.key === "f" || e.key === "F") {
+                fitLightboxToViewport();
+              }
+            }}
             style={{
-              width: "92%",
-              maxWidth: 1080,
+              width: lightboxDims().width,
+              height: lightboxDims().height,
+              flexDirection: "column",
               backgroundColor: props.palette().bgModal,
               borderWidth: 1,
               borderColor: props.palette().lineFloat,

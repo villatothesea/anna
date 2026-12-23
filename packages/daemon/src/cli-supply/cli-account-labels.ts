@@ -90,6 +90,16 @@ export function isProbeTimeout(res: { exitCode: number; stderr: string }): boole
 }
 
 /**
+ * True ONLY when `agy login --status` output explicitly states the user is signed/logged out.
+ * Abnormal non-zero exit codes with empty/error output must NOT wipe an existing active login.
+ */
+export function isExplicitAgyLoggedOutOutput(raw: string): boolean {
+  return /not\s+(?:signed|logged)\s+in|signed\s+out|logged\s+out|unauthenticated|no\s+active\s+(?:account|session)/i.test(
+    raw,
+  );
+}
+
+/**
  * Parses `agy login --status` output (official, read-only; exit 0 if signed in, 1 otherwise).
  * Never touches credential files.
  *   - `Signed in as dev@example.com (Google OAuth).`  → signed in, email + auth method
@@ -105,4 +115,63 @@ export function parseAgyLoginStatus(
   const m = raw.match(/signed\s+in\s+as\s+([^\s()]+@[^\s()]+?)\.?(?:\s*\(([^)]+)\))?\.?\s*$/im);
   if (!m) return { loggedIn: /signed\s+in/i.test(raw), email: null, authMethod: null };
   return { loggedIn: true, email: m[1] ?? null, authMethod: m[2]?.trim() || null };
+}
+
+/**
+ * Parses `grok models` authentication banner (official, read-only):
+ *   - `You are logged in with grok.com.` → signed in
+ *   - `You are not authenticated.`       → signed out (note: `grok models` exits 0 even when signed out!)
+ */
+export function parseGrokLoginStatus(
+  raw: string,
+  exitCode: number,
+): { loggedIn: boolean; authMethod: string | null } {
+  const lower = raw.toLowerCase();
+  if (
+    exitCode !== 0 ||
+    lower.includes("not authenticated") ||
+    lower.includes("not logged in") ||
+    lower.includes("logged out")
+  ) {
+    return { loggedIn: false, authMethod: null };
+  }
+  const m = raw.match(/logged\s+in\s+with\s+([^\r\n.]+(?:\.[^\r\n.]+)?)/i);
+  if (m?.[1]) {
+    return { loggedIn: true, authMethod: m[1].trim() };
+  }
+  if (/logged\s+in|authenticated/i.test(raw)) {
+    return { loggedIn: true, authMethod: null };
+  }
+  return { loggedIn: false, authMethod: null };
+}
+
+/**
+ * Parses `devin auth status` output (official, read-only):
+ *   Logged in (via Devin).
+ *   Email: villa@example.com
+ *   Tier:  Devin Free
+ */
+export function parseDevinAuthStatus(
+  raw: string,
+  exitCode: number,
+): { loggedIn: boolean; email: string | null; plan: string | null } {
+  const lower = raw.toLowerCase();
+  if (
+    exitCode !== 0 ||
+    lower.includes("not logged in") ||
+    lower.includes("logged out") ||
+    lower.includes("not authenticated")
+  ) {
+    return { loggedIn: false, email: null, plan: null };
+  }
+  if (!/logged\s+in/i.test(raw)) {
+    return { loggedIn: false, email: null, plan: null };
+  }
+  const emailMatch = raw.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  const tierMatch = raw.match(/^\s*Tier:\s*(.+)$/im) ?? raw.match(/^\s*Plan:\s*(.+)$/im);
+  return {
+    loggedIn: true,
+    email: emailMatch ? emailMatch[0] : null,
+    plan: tierMatch?.[1]?.trim() || null,
+  };
 }

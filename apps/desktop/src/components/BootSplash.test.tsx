@@ -7,15 +7,18 @@ import {
   createAnnaStore,
   isHeadlessTestNetworkRefused,
   LOCAL_USAGE_PROBE_DRIVERS,
+  resolveMonotonicBootProgress,
 } from "../client/annaClient";
 import type { AnnaClient, DaemonConnectionState } from "../client/types";
 import {
   BOOT_THEME_STORAGE_KEYS,
   detectUnsyncedLegacyTriRolePreset,
   isBootThemePrefsHydrated,
+  LOCALE_STORAGE_KEY,
   parseBootThemePrefs,
   persistBootThemeField,
   preloadBootThemePrefs,
+  readCachedBootLocale,
   readCachedBootThemePrefs,
   resetBootThemePrefsForTest,
   THEME_ACCENT_STORAGE_KEY,
@@ -1160,4 +1163,99 @@ test("C-115 Cold-start zero-flash custom external JSON theme — 0ms Frame 0 exa
   expect(getThemePalette("dark", "forest", "morning-gold", 6).surfaceId).toBe("forest");
 
   await clearAllBootStorage();
+});
+
+test("C-286: monotonic boot progress blocks 14% offline -> 12% connecting flicker & preloadBootThemePrefs hydrates anna.locale before Frame 0", async () => {
+  // 1. Pure monotonic guard invariants
+  const atOffline = {
+    ready: false,
+    percent: 14,
+    stageKey: "boot.stage.offline" as const,
+    detail: "ws://127.0.0.1:48219/ws",
+    error: "ECONNREFUSED",
+  };
+  // Background auto-reconnect trying to set 12% connecting must be suppressed completely
+  expect(
+    resolveMonotonicBootProgress(atOffline, {
+      percent: 12,
+      stageKey: "boot.stage.connecting",
+      detail: "ws://127.0.0.1:48219/ws",
+      error: null,
+    }),
+  ).toBeNull();
+  // Explicit user retry switches stageKey to connecting & clears error, while keeping percent >= 14
+  const manualRetry = resolveMonotonicBootProgress(atOffline, {
+    percent: 12,
+    stageKey: "boot.stage.connecting",
+    detail: "ws://127.0.0.1:48219/ws",
+    error: null,
+    allowStageReset: true,
+  });
+  expect(manualRetry?.stageKey).toBe("boot.stage.connecting");
+  expect(manualRetry?.percent).toBe(14);
+  expect(manualRetry?.error).toBeNull();
+
+  // 2. End-to-end auto-reconnect during cold start never bounces 14% offline -> 12% connecting
+  const fake = createFakeBootClient();
+  const store = createAnnaStore({
+    client: fake.client,
+    demoMode: false,
+    reconnectBaseDelayMs: 20,
+    bootProvidersMaxWaitMs: 0,
+  });
+  try {
+    store.connectDaemon();
+    expect(store.bootProgress().percent).toBe(12);
+    expect(store.bootProgress().stageKey).toBe("boot.stage.connecting");
+
+    fake.setLastError("ECONNREFUSED 127.0.0.1:48219");
+    fake.connectCalls[0]!.resolve("mock");
+    await tick(10);
+    expect(store.bootProgress().percent).toBe(14);
+    expect(store.bootProgress().stageKey).toBe("boot.stage.offline");
+
+    // Auto-reconnect fires 2nd connectDaemon() -> must stay at 14% offline without flashing back to 12% connecting
+    await tick(35);
+    expect(fake.connectCalls.length).toBeGreaterThanOrEqual(2);
+    expect(store.bootProgress().percent).toBe(14);
+    expect(store.bootProgress().stageKey).toBe("boot.stage.offline");
+
+    // When 2nd attempt succeeds, progress smoothly advances forward 14% -> 34% handshake -> 100% ready
+    fake.connectCalls[fake.connectCalls.length - 1]!.resolve("connected");
+    await tick(10);
+    expect(store.bootProgress().percent).toBe(34);
+    expect(store.bootProgress().stageKey).toBe("boot.stage.handshake");
+  } finally {
+    store.disposeConnection();
+  }
+
+  // 3. Preload anna.locale before Window/Store creation -> Frame 0 immediately uses persisted locale (0ms)
+  for (const k of BOOT_THEME_STORAGE_KEYS) {
+    try {
+      await Storage.removeItem(k);
+    } catch {
+      // ignore
+    }
+  }
+  resetBootThemePrefsForTest();
+  await Storage.setItem(LOCALE_STORAGE_KEY, "zh");
+  await preloadBootThemePrefs();
+  expect(readCachedBootLocale()).toBe("zh");
+
+  const fakeLoc = createFakeBootClient();
+  const locStore = createAnnaStore({ client: fakeLoc.client, demoMode: false, bootProvidersMaxWaitMs: 0 });
+  try {
+    // Synchronous Frame-0 read (no tick/setTimeout needed!)
+    expect(locStore.locale()).toBe("zh");
+  } finally {
+    locStore.disposeConnection();
+    for (const k of BOOT_THEME_STORAGE_KEYS) {
+      try {
+        await Storage.removeItem(k);
+      } catch {
+        // ignore
+      }
+    }
+    resetBootThemePrefsForTest();
+  }
 });

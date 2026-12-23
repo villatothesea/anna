@@ -286,7 +286,7 @@ test("createTimelineFollowController: decouples user scroll intent from layout/s
 });
 
 test("sameMessageListRef: preserves reference identity across unrelated store updates to prevent full-list recomputation", () => {
-  const m1: ChatMessage = { id: "m1", kind: "human", sender: "Alex", subtag: "", text: "hi", time: "10:00" };
+  const m1: ChatMessage = { id: "m1", kind: "human", sender: "VILLA", subtag: "", text: "hi", time: "10:00" };
   const m2: ChatMessage = { id: "m2", kind: "anna", sender: "ANNA", subtag: "", text: "hello", time: "10:01" };
   const listA = [m1, m2];
   const listB = [m1, m2];
@@ -601,7 +601,7 @@ test("ANNA <-> SubAgent UI: smooth tab-like horizontal slide preserves ANNA scro
           channel: "anna",
           projectId: null,
           senderKind: i % 2 === 0 ? "anna" : "human",
-          senderName: i % 2 === 0 ? "ANNA" : "Alex",
+          senderName: i % 2 === 0 ? "ANNA" : "VILLA",
           contentMd: `ANNA 保活验证消息 #${i}：确认切入子 Agent 后再切回 ANNA 时不卸载、不闪白、滚动位置零漂移。`,
           createdAt: baseTs + i * 1000,
         },

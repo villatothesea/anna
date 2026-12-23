@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, Easing, effect, platform, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, createMotion, Easing, effect, Picker, platform, Scroll, signal, Text, untracked, View } from "nsh";
 import type { JSX, ScrollRef, WheelEvent } from "nsh";
 import { Input, Tooltip } from "nsh/base";
 import { LazyCollapsible } from "./MeasuredReveal";
@@ -32,6 +32,18 @@ import {
   type MatteGrainDensity,
   type MatteGrainScope,
 } from "../theme/matteGrain";
+import {
+  SCENE_BACKDROP_MAX_PICK_BYTES,
+  SCENE_BACKDROP_PRESETS,
+  SCENE_BACKDROP_SCRIM_PERCENT_MAX,
+  SCENE_BACKDROP_SCRIM_PERCENT_MIN,
+  SCENE_BACKDROP_SCRIM_PRESETS,
+  clampSceneBackdropScrimOpacity,
+  encodeImageBytesToDataUrl,
+  matchSceneBackdropPreset,
+  parseSceneBackdropScrimPercentInput,
+  summarizeSceneBackdropPath,
+} from "../theme/sceneBackdrop";
 import {
   ACCENT_THEMES,
   BUILTIN_TRI_ROLE_PRESETS,
@@ -2373,9 +2385,19 @@ export function SettingsPane(props: SettingsPaneProps) {
                               <If
                                 when={prov().models.length > 0}
                                 else={
-                                  <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textFaint }}>
-                                    {t(store.locale(), "settings.providersModelsEmpty")}
-                                  </Text>
+                                  <View style={{ gap: 4 }}>
+                                    <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textFaint }}>
+                                      {t(store.locale(), "settings.providersModelsEmpty")}
+                                    </Text>
+                                    <If when={Boolean(prov().installHint?.trim())}>
+                                      <Text
+                                        testID={`provider-models-empty-hint-${prov().id}`}
+                                        style={{ fontFamily: FONT_SANS, fontSize: fs(11), lineHeight: lh(15), color: props.palette().textMuted }}
+                                      >
+                                        {prov().installHint ?? ""}
+                                      </Text>
+                                    </If>
+                                  </View>
                                 }
                               >
                                 <View style={{ gap: 3 }}>
@@ -2447,6 +2469,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                                               style={{
                                                 paddingHorizontal: 7,
                                                 paddingVertical: 2,
+                                                borderRadius: props.palette().radius.sm,
                                                 backgroundColor: visible() ? props.palette().bgHeader : props.palette().bgInput,
                                                 cursor: "pointer",
                                               }}
@@ -3903,6 +3926,437 @@ export function SettingsPane(props: SettingsPaneProps) {
                         }
                       />
                     </View>
+                  </If>
+
+                  {/* Optional Scene Backdrop (default strictly OFF, Home/Chat independent image + scrim) */}
+                  <WorkspaceSettingRow
+                    testID="settings-row-scene-backdrop"
+                    labelTestID="settings-label-scene-backdrop"
+                    label={() => t(store.locale(), "settings.sceneBackdropLabel")}
+                    hint={() => t(store.locale(), "settings.sceneBackdropHint")}
+                    dividerTop
+                    palette={props.palette}
+                    control={
+                      <SegmentedControl<"off" | "on">
+                        testID="settings-scene-backdrop-toggle"
+                        value={() => (store.sceneBackdrop().enabled ? "on" : "off")}
+                        onChange={(v) => {
+                          if (v === "on") {
+                            const cur = store.sceneBackdrop();
+                            if (!cur.homeImage && !cur.chatImage) {
+                              const first = SCENE_BACKDROP_PRESETS[0]!;
+                              store.setSceneBackdrop({
+                                enabled: true,
+                                homeImage: first.homeImage,
+                                chatImage: first.chatImage,
+                                scrimOpacity: first.scrimOpacity,
+                              });
+                            } else {
+                              store.setSceneBackdrop({ enabled: true });
+                            }
+                          } else {
+                            store.setSceneBackdrop({ enabled: false });
+                          }
+                        }}
+                        palette={props.palette}
+                        options={() => [
+                          {
+                            id: "off" as const,
+                            label: t(store.locale(), "settings.sceneBackdropOff"),
+                            testID: "settings-scene-backdrop-off",
+                          },
+                          {
+                            id: "on" as const,
+                            label: t(store.locale(), "settings.sceneBackdropOn"),
+                            testID: "settings-scene-backdrop-on",
+                          },
+                        ]}
+                      />
+                    }
+                  />
+
+                  <If when={store.sceneBackdrop().enabled}>
+                    {(() => {
+                      const pickSceneImage = async (target: "home" | "chat") => {
+                        try {
+                          const picked = await Picker.pickFiles({
+                            multiple: false,
+                            maxSize: SCENE_BACKDROP_MAX_PICK_BYTES,
+                            filters: [
+                              {
+                                name: "Images",
+                                extensions: ["png", "jpg", "jpeg", "webp", "svg"],
+                              },
+                            ],
+                          });
+                          const first = picked?.[0];
+                          if (!first?.file) return;
+                          const bytes =
+                            typeof first.file.bytes === "function"
+                              ? await first.file.bytes()
+                              : new Uint8Array(await first.file.arrayBuffer());
+                          if (!bytes || bytes.byteLength === 0) return;
+                          const ext = first.name.split(".").pop()?.toLowerCase() ?? "png";
+                          const inferredMime =
+                            first.type && first.type.startsWith("image/")
+                              ? first.type
+                              : ext === "svg"
+                                ? "image/svg+xml"
+                                : ext === "jpg" || ext === "jpeg"
+                                  ? "image/jpeg"
+                                  : ext === "webp"
+                                    ? "image/webp"
+                                    : "image/png";
+                          const dataUrl = encodeImageBytesToDataUrl(bytes, inferredMime);
+                          if (target === "home") {
+                            store.setSceneBackdrop({ homeImage: dataUrl });
+                          } else {
+                            store.setSceneBackdrop({ chatImage: dataUrl });
+                          }
+                        } catch {
+                          // Ignore cancelled picker or unsupported runtime gracefully
+                        }
+                      };
+                      const activePreset = () => matchSceneBackdropPreset(store.sceneBackdrop());
+                      const scrimPercent = () =>
+                        Math.round(clampSceneBackdropScrimOpacity(store.sceneBackdrop().scrimOpacity) * 100);
+
+                      return (
+                        <View
+                          testID="settings-scene-backdrop-controls"
+                          style={{
+                            gap: 10,
+                            paddingLeft: 10,
+                            paddingVertical: 6,
+                            borderLeftWidth: 2,
+                            borderLeftColor: props.palette().lineDefault,
+                          }}
+                        >
+                          {/* 1. Built-in Minimalist Ambient Presets */}
+                          <WorkspaceSettingRow
+                            testID="settings-row-scene-backdrop-presets"
+                            labelTestID="settings-label-scene-backdrop-presets"
+                            label={() => t(store.locale(), "settings.sceneBackdropPresetsLabel")}
+                            palette={props.palette}
+                            control={
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                {SCENE_BACKDROP_PRESETS.map((preset) => {
+                                  const selected = () => activePreset() === preset.id;
+                                  const labelKey =
+                                    preset.id === "mist"
+                                      ? "settings.sceneBackdropPresetMist"
+                                      : "settings.sceneBackdropPresetContour";
+                                  return (
+                                    <View
+                                      role="button"
+                                      testID={`settings-scene-backdrop-preset-${preset.id}`}
+                                      onPress={() =>
+                                        store.setSceneBackdrop({
+                                          enabled: true,
+                                          homeImage: preset.homeImage,
+                                          chatImage: preset.chatImage,
+                                          scrimOpacity: preset.scrimOpacity,
+                                        })
+                                      }
+                                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                      style={{
+                                        ...HOVER_TRANSITION,
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 4,
+                                        borderRadius: props.palette().radius.sm,
+                                        borderWidth: 1,
+                                        borderColor: selected()
+                                          ? props.palette().accentBar
+                                          : props.palette().lineSubtle,
+                                        backgroundColor: selected()
+                                          ? props.palette().accentTint
+                                          : props.palette().bgSurface,
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      <Text
+                                        style={{
+                                          fontFamily: FONT_SANS,
+                                          fontSize: fs(11),
+                                          fontWeight: selected() ? "700" : "500",
+                                          color: selected()
+                                            ? props.palette().accentText
+                                            : props.palette().textSecondary,
+                                        }}
+                                      >
+                                        {t(store.locale(), labelKey)}
+                                      </Text>
+                                    </View>
+                                  );
+                                })}
+                              </View>
+                            }
+                          />
+
+                          {/* 2. Home / Empty-state Image */}
+                          <View style={{ gap: 4 }}>
+                            <Text
+                              style={{
+                                fontFamily: FONT_SANS,
+                                fontSize: fs(11),
+                                fontWeight: "600",
+                                color: props.palette().textSecondary,
+                              }}
+                            >
+                              {t(store.locale(), "settings.sceneBackdropHomeLabel")}
+                            </Text>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                              <Input
+                                testID="settings-scene-backdrop-home-input"
+                                value={summarizeSceneBackdropPath(store.sceneBackdrop().homeImage)}
+                                placeholder={t(store.locale(), "settings.sceneBackdropHomePlaceholder")}
+                                onChange={(e) => {
+                                  if (e.value.startsWith("preset:")) return;
+                                  store.setSceneBackdrop({ homeImage: e.value });
+                                }}
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  height: 28,
+                                  paddingHorizontal: 8,
+                                  borderRadius: props.palette().radius.sm,
+                                  borderWidth: 1,
+                                  borderColor: props.palette().lineDefault,
+                                  backgroundColor: props.palette().bgInput,
+                                  color: props.palette().textPrimary,
+                                  fontFamily: FONT_MONO,
+                                  fontSize: fs(11),
+                                }}
+                              />
+                              <View
+                                role="button"
+                                testID="settings-scene-backdrop-home-browse"
+                                onPress={() => void pickSceneImage("home")}
+                                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                style={{
+                                  ...HOVER_TRANSITION,
+                                  height: 28,
+                                  paddingHorizontal: 10,
+                                  justifyContent: "center",
+                                  borderRadius: props.palette().radius.sm,
+                                  borderWidth: 1,
+                                  borderColor: props.palette().lineSubtle,
+                                  backgroundColor: props.palette().bgInput,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontFamily: FONT_SANS,
+                                    fontSize: fs(11),
+                                    color: props.palette().textPrimary,
+                                  }}
+                                >
+                                  {t(store.locale(), "settings.sceneBackdropBrowse")}
+                                </Text>
+                              </View>
+                              <If when={store.sceneBackdrop().homeImage.length > 0}>
+                                <View
+                                  role="button"
+                                  testID="settings-scene-backdrop-home-clear"
+                                  onPress={() => store.setSceneBackdrop({ homeImage: "" })}
+                                  hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                  style={{
+                                    ...HOVER_TRANSITION,
+                                    height: 28,
+                                    paddingHorizontal: 8,
+                                    justifyContent: "center",
+                                    borderRadius: props.palette().radius.sm,
+                                    borderWidth: 1,
+                                    borderColor: props.palette().lineSubtle,
+                                    backgroundColor: props.palette().bgSurface,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontFamily: FONT_SANS,
+                                      fontSize: fs(11),
+                                      color: props.palette().textMuted,
+                                    }}
+                                  >
+                                    {t(store.locale(), "settings.sceneBackdropClear")}
+                                  </Text>
+                                </View>
+                              </If>
+                            </View>
+                          </View>
+
+                          {/* 3. Chat Stream Image */}
+                          <View style={{ gap: 4 }}>
+                            <Text
+                              style={{
+                                fontFamily: FONT_SANS,
+                                fontSize: fs(11),
+                                fontWeight: "600",
+                                color: props.palette().textSecondary,
+                              }}
+                            >
+                              {t(store.locale(), "settings.sceneBackdropChatLabel")}
+                            </Text>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                              <Input
+                                testID="settings-scene-backdrop-chat-input"
+                                value={summarizeSceneBackdropPath(store.sceneBackdrop().chatImage)}
+                                placeholder={t(store.locale(), "settings.sceneBackdropChatPlaceholder")}
+                                onChange={(e) => {
+                                  if (e.value.startsWith("preset:")) return;
+                                  store.setSceneBackdrop({ chatImage: e.value });
+                                }}
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  height: 28,
+                                  paddingHorizontal: 8,
+                                  borderRadius: props.palette().radius.sm,
+                                  borderWidth: 1,
+                                  borderColor: props.palette().lineDefault,
+                                  backgroundColor: props.palette().bgInput,
+                                  color: props.palette().textPrimary,
+                                  fontFamily: FONT_MONO,
+                                  fontSize: fs(11),
+                                }}
+                              />
+                              <View
+                                role="button"
+                                testID="settings-scene-backdrop-chat-browse"
+                                onPress={() => void pickSceneImage("chat")}
+                                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                style={{
+                                  ...HOVER_TRANSITION,
+                                  height: 28,
+                                  paddingHorizontal: 10,
+                                  justifyContent: "center",
+                                  borderRadius: props.palette().radius.sm,
+                                  borderWidth: 1,
+                                  borderColor: props.palette().lineSubtle,
+                                  backgroundColor: props.palette().bgInput,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontFamily: FONT_SANS,
+                                    fontSize: fs(11),
+                                    color: props.palette().textPrimary,
+                                  }}
+                                >
+                                  {t(store.locale(), "settings.sceneBackdropBrowse")}
+                                </Text>
+                              </View>
+                              <If when={store.sceneBackdrop().chatImage.length > 0}>
+                                <View
+                                  role="button"
+                                  testID="settings-scene-backdrop-chat-clear"
+                                  onPress={() => store.setSceneBackdrop({ chatImage: "" })}
+                                  hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                  style={{
+                                    ...HOVER_TRANSITION,
+                                    height: 28,
+                                    paddingHorizontal: 8,
+                                    justifyContent: "center",
+                                    borderRadius: props.palette().radius.sm,
+                                    borderWidth: 1,
+                                    borderColor: props.palette().lineSubtle,
+                                    backgroundColor: props.palette().bgSurface,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontFamily: FONT_SANS,
+                                      fontSize: fs(11),
+                                      color: props.palette().textMuted,
+                                    }}
+                                  >
+                                    {t(store.locale(), "settings.sceneBackdropClear")}
+                                  </Text>
+                                </View>
+                              </If>
+                            </View>
+                          </View>
+
+                          {/* 4. Scrim Opacity (`35% ~ 85%`) */}
+                          <WorkspaceSettingRow
+                            testID="settings-row-scene-backdrop-scrim"
+                            labelTestID="settings-label-scene-backdrop-scrim"
+                            label={() => t(store.locale(), "settings.sceneBackdropScrimLabel")}
+                            inlineHint={() => `${SCENE_BACKDROP_SCRIM_PERCENT_MIN}%~${SCENE_BACKDROP_SCRIM_PERCENT_MAX}%`}
+                            palette={props.palette}
+                            control={
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                                  {SCENE_BACKDROP_SCRIM_PRESETS.map((preset) => (
+                                    <View
+                                      role="button"
+                                      testID={`settings-scene-backdrop-scrim-preset-${preset}`}
+                                      onPress={() =>
+                                        store.setSceneBackdrop({ scrimOpacity: preset / 100 })
+                                      }
+                                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                                      style={{
+                                        ...HOVER_TRANSITION,
+                                        paddingHorizontal: 6,
+                                        paddingVertical: 3,
+                                        borderRadius: props.palette().radius.sm,
+                                        borderWidth: 1,
+                                        borderColor:
+                                          scrimPercent() === preset
+                                            ? props.palette().accentBar
+                                            : props.palette().lineSubtle,
+                                        backgroundColor:
+                                          scrimPercent() === preset
+                                            ? props.palette().accentTint
+                                            : props.palette().bgSurface,
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      <Text
+                                        style={{
+                                          fontFamily: FONT_MONO,
+                                          fontSize: fs(10),
+                                          fontWeight: scrimPercent() === preset ? "700" : "500",
+                                          color:
+                                            scrimPercent() === preset
+                                              ? props.palette().accentText
+                                              : props.palette().textSecondary,
+                                          fontVariant: ["tabular-nums"],
+                                        }}
+                                      >
+                                        {`${preset}%`}
+                                      </Text>
+                                    </View>
+                                  ))}
+                                </View>
+                                <NumericStepper
+                                  testID="settings-scene-backdrop-scrim-stepper"
+                                  inputTestID="settings-scene-backdrop-scrim-input"
+                                  incTestID="settings-scene-backdrop-scrim-inc"
+                                  decTestID="settings-scene-backdrop-scrim-dec"
+                                  incLabel={() => t(store.locale(), "settings.sceneBackdropScrimInc")}
+                                  decLabel={() => t(store.locale(), "settings.sceneBackdropScrimDec")}
+                                  value={scrimPercent}
+                                  min={SCENE_BACKDROP_SCRIM_PERCENT_MIN}
+                                  max={SCENE_BACKDROP_SCRIM_PERCENT_MAX}
+                                  maxLength={4}
+                                  format={(v) => `${v}%`}
+                                  parse={parseSceneBackdropScrimPercentInput}
+                                  onChange={(nextPercent) =>
+                                    store.setSceneBackdrop({ scrimOpacity: nextPercent / 100 })
+                                  }
+                                  palette={props.palette}
+                                />
+                              </View>
+                            }
+                          />
+                        </View>
+                      );
+                    })()}
                   </If>
                 </View>
 

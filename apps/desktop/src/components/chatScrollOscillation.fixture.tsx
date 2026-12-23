@@ -33,7 +33,7 @@ function ChatScrollOscillationFixture() {
     initMsgs.push({
       id: `osc-short-${i}`,
       kind: "human",
-      sender: "Alex",
+      sender: "VILLA",
       subtag: "",
       text: `短消息 #${i}`,
       time: `10:2${i}`,

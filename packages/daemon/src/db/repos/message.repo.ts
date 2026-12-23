@@ -430,4 +430,33 @@ export class MessageRepo {
       newestSeqId: messages[messages.length - 1]?.seqId ?? null,
     };
   }
+
+  /**
+   * Zero-copy lookup of a Worker's specific (by `seqId`) or latest non-empty assistant reply
+   * for `anna_forward_message`.
+   */
+  public findSubAgentMessageForForward(subAgentId: string, seqId?: number): MessageDTO | null {
+    if (typeof seqId === "number" && Number.isFinite(seqId) && seqId > 0) {
+      const row = this.sqlite.db
+        .query(
+          `SELECT * FROM messages
+           WHERE channel = 'sub_agent' AND sub_agent_id = ? AND seq_id = ?
+           LIMIT 1`,
+        )
+        .get(subAgentId, Math.floor(seqId)) as MessageRow | null;
+      return row ? this.map(row) : null;
+    }
+    const row = this.sqlite.db
+      .query(
+        `SELECT * FROM messages
+         WHERE channel = 'sub_agent'
+           AND sub_agent_id = ?
+           AND sender_kind = 'worker'
+           AND TRIM(content_md) <> ''
+         ORDER BY seq_id DESC
+         LIMIT 1`,
+      )
+      .get(subAgentId) as MessageRow | null;
+    return row ? this.map(row) : null;
+  }
 }

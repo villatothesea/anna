@@ -9,17 +9,18 @@
  * - Icons strictly use Solar Linear icon IDs (zero system Emoji).
  */
 import { z } from "zod";
-import type {
-  AgentProfileDTO,
-  AgentProfileInput,
-  BotScopedMemoryEntryDTO,
-  BotToolPolicy,
-  CliDriverId,
-  IsolationMode,
-  ProjectTeamMemberDTO,
-  ProjectTeamTemplateDTO,
-  ProjectTeamTemplateInput,
-  ThinkingLevel,
+import {
+  CLI_DRIVER_IDS,
+  type AgentProfileDTO,
+  type AgentProfileInput,
+  type BotScopedMemoryEntryDTO,
+  type BotToolPolicy,
+  type CliDriverId,
+  type IsolationMode,
+  type ProjectTeamMemberDTO,
+  type ProjectTeamTemplateDTO,
+  type ProjectTeamTemplateInput,
+  type ThinkingLevel,
 } from "./domain.ts";
 export type {
   AgentProfileDTO,
@@ -63,12 +64,7 @@ import {
 } from "./rbac.ts";
 import type { RpcMethodName } from "./rpc.ts";
 
-const ProfileCliDriverSchema: z.ZodType<CliDriverId> = z.enum([
-  "claude",
-  "antigravity",
-  "codex",
-  "opencode",
-]);
+const ProfileCliDriverSchema: z.ZodType<CliDriverId> = z.enum(CLI_DRIVER_IDS);
 const ProfileIsolationModeSchema: z.ZodType<IsolationMode> = z.enum(["worktree", "direct"]);
 const ProfileThinkingLevelSchema: z.ZodType<ThinkingLevel> = z.enum([
   "off",

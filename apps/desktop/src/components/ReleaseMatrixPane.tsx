@@ -1,6 +1,8 @@
 import {
   cleanup,
   computed,
+  createAnimatedValue,
+  Easing,
   effect,
   Image,
   Scroll,
@@ -9,8 +11,9 @@ import {
   untracked,
   View,
 } from "nsh";
-import { Input } from "nsh/base";
+import { Input, Tooltip } from "nsh/base";
 import type { AnnaStore } from "../client/annaClient";
+import { isDesktopWindowVisible } from "../client/windowVisibility";
 import type {
   Project,
   ReleasePreviewRecord,
@@ -20,8 +23,15 @@ import type {
 } from "../client/types";
 import { t, type Locale } from "../i18n";
 import { glideScroll } from "../theme/glideScroll";
-import { HOVER_TRANSITION } from "../theme/motion";
 import {
+  animateNextLayout,
+  CHEVRON_TRANSITION,
+  HOVER_TRANSITION,
+  isAppMotionReduced,
+  LAYOUT_FAST_TRANSITION,
+} from "../theme/motion";
+import {
+  floatingSurfaceStyle,
   FONT_MONO,
   FONT_SANS,
   fs,
@@ -41,6 +51,8 @@ import { resolveCardChrome } from "./BriefingBoard";
 import { AnnaButton } from "./Button";
 import { resolveProjectAvatarLogoUrl, SolarIcon } from "./Icons";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { LazyCollapsible } from "./MeasuredReveal";
+import { SlidingSlotActiveContext } from "./SlidingTabs";
 import {
   formatVersionLabel,
   inferNextSemverVersion,
@@ -75,7 +87,12 @@ import {
  * ============================================================================ */
 
 export type MatrixWatermarkState = "synced" | "behind" | "never" | "packaging" | "failed";
-export type MatrixCellState = "included" | "pending" | "na" | "exempt";
+export type MatrixCellState = "included" | "pending" | "packaging" | "na" | "exempt";
+
+/** Returns true for cells that belong to a channel's active pending/packaging scope. */
+export function isMatrixCellActionable(state: MatrixCellState | undefined): boolean {
+  return state === "pending" || state === "packaging";
+}
 
 export interface MatrixChannelSpec {
   id: string;
@@ -137,6 +154,137 @@ export function resolveMatrixColumnWidth(channelCount: number): number {
   if (channelCount === 2) return 84;
   if (channelCount === 3) return 68;
   return 56;
+}
+
+/** Switches matrix status cells to compact symbols when 3+ channels share narrow columns. */
+export function shouldUseCompactMatrixCell(channelCount: number, columnWidth?: number): boolean {
+  const width = columnWidth ?? resolveMatrixColumnWidth(channelCount);
+  return channelCount >= 3 || width < 76;
+}
+
+export type MatrixCellIndicatorKind = "pulse" | "dot" | "check" | "minus" | "dash";
+
+/**
+ * Returns clean label text, semantic indicator kind (rendered via native vector dot / SolarIcon,
+ * zero raw Unicode glyphs), and full hover tooltip text for a matrix cell.
+ */
+export function resolveMatrixCellPresentation(
+  state: MatrixCellState,
+  compact: boolean,
+  locale: Locale,
+  channelName?: string,
+): { text: string; label: string; indicator: MatrixCellIndicatorKind; tooltip: string } {
+  const label =
+    state === "packaging"
+      ? t(locale, "releaseMatrix.cellPackaging")
+      : state === "pending"
+        ? t(locale, "releaseMatrix.cellPending")
+        : state === "included"
+          ? t(locale, "releaseMatrix.cellIncluded")
+          : state === "exempt"
+            ? t(locale, "releaseMatrix.cellExempt")
+            : t(locale, "releaseMatrix.cellNa");
+  const indicator: MatrixCellIndicatorKind =
+    state === "packaging"
+      ? "pulse"
+      : state === "pending"
+        ? "dot"
+        : state === "included"
+          ? "check"
+          : state === "exempt"
+            ? "minus"
+            : "dash";
+  const text = compact || state === "na" ? "" : label;
+  const cleanChannel = channelName?.trim() ?? "";
+  const tooltip = cleanChannel ? `${cleanChannel} · ${label}` : label;
+  return { text, label, indicator, tooltip };
+}
+
+/**
+ * Restrained GPUI-thread breathing pulse indicator for active `"packaging"` releases.
+ * - Zero JS `requestAnimationFrame` loops (100% `createAnimatedValue` on GPUI thread).
+ * - Automatically pauses when `isAppMotionReduced()`, window hidden, or sliding pane hidden/gliding.
+ */
+function PackagingPulseDot(props: {
+  palette: () => NordPalette;
+  size?: number;
+  testID?: string;
+}) {
+  const dim = () => props.size ?? 10;
+  const coreDim = () => Math.max(5, Math.round(dim() * 0.56));
+  const slot = SlidingSlotActiveContext();
+  const phase = createAnimatedValue(0);
+
+  const haloOpacity = phase.interpolate({
+    inputRange: [0, 0.5, 1],
+    outputRange: [0.22, 0.72, 0.22],
+    easing: Easing.inOut(Easing.sin),
+  });
+  const haloScale = phase.interpolate({
+    inputRange: [0, 0.5, 1],
+    outputRange: [0.82, 1.24, 0.82],
+    easing: Easing.inOut(Easing.sin),
+  });
+
+  cleanup(() => {
+    void phase.stop();
+  });
+
+  const isAnimated = computed(() => {
+    const active = isDesktopWindowVisible() && !slot.isSlotHidden() && !slot.isSlotGliding();
+    const reduced = isAppMotionReduced();
+    untracked(() => {
+      if (!active || reduced) {
+        void phase.stop();
+        phase.set(0.5);
+      } else {
+        void phase.keyframes([0, 1], {
+          duration: 1800,
+          easing: "linear",
+          iterations: "infinite",
+        });
+      }
+    });
+    return active && !reduced;
+  });
+
+  return (
+    <View
+      testID={props.testID}
+      accessibilityValue={{ text: isAnimated() ? "pulsing" : "static" }}
+      style={{
+        width: dim(),
+        height: dim(),
+        alignItems: "center",
+        justifyContent: "center",
+        position: "relative",
+        flexShrink: 0,
+      }}
+    >
+      <View
+        style={{
+          position: "absolute",
+          width: dim(),
+          height: dim(),
+          borderRadius: 999,
+          backgroundColor: hexToRgba(
+            props.palette().accent,
+            props.palette().mode === "dark" ? 0.36 : 0.26,
+          ),
+          opacity: isAnimated() ? haloOpacity : 0.32,
+          transform: isAnimated() ? [{ scale: haloScale }] : undefined,
+        }}
+      />
+      <View
+        style={{
+          width: coreDim(),
+          height: coreDim(),
+          borderRadius: 999,
+          backgroundColor: props.palette().accent,
+        }}
+      />
+    </View>
+  );
 }
 
 function shortCommitSha(sha: string | null | undefined): string | null {
@@ -546,6 +694,35 @@ export function buildProjectReleaseMatrix(input: {
     let watermark: MatrixWatermarkState;
     if (isPackaging) {
       watermark = "packaging";
+      const explicitCardIds = Array.isArray(packagingRel?.cardIds)
+        ? packagingRel!.cardIds.filter(Boolean)
+        : [];
+      const explicitUntrackedShas = Array.isArray(packagingRel?.untrackedCommits)
+        ? packagingRel!.untrackedCommits
+            .map((u) => (u.sha ?? "").slice(0, 12).toLowerCase())
+            .filter(Boolean)
+        : [];
+      const hasExplicitScope =
+        explicitCardIds.length > 0 || explicitUntrackedShas.length > 0;
+      const cardIdSet = new Set(explicitCardIds);
+      const untrackedShaSet = new Set(explicitUntrackedShas);
+      for (const row of cardRows) {
+        if (
+          row.cells[ch.id] === "pending" &&
+          (!hasExplicitScope || cardIdSet.has(row.card.id))
+        ) {
+          row.cells[ch.id] = "packaging";
+        }
+      }
+      for (const uRow of untrackedRows) {
+        if (
+          uRow.cells[ch.id] === "pending" &&
+          (!hasExplicitScope ||
+            untrackedShaSet.has(uRow.sha.slice(0, 12).toLowerCase()))
+        ) {
+          uRow.cells[ch.id] = "packaging";
+        }
+      }
     } else if (isFailed) {
       watermark = "failed";
     } else if (
@@ -828,7 +1005,7 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
     const rows = matrix().cardRows;
     const f = focusedChannelId();
     if (f && onlyShowFocusedPending()) {
-      return rows.filter((r) => r.cells[f] === "pending");
+      return rows.filter((r) => isMatrixCellActionable(r.cells[f]));
     }
     return rows;
   });
@@ -837,7 +1014,7 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
     const rows = matrix().untrackedRows;
     const f = focusedChannelId();
     if (f && onlyShowFocusedPending()) {
-      return rows.filter((r) => r.cells[f] === "pending");
+      return rows.filter((r) => isMatrixCellActionable(r.cells[f]));
     }
     return rows;
   });
@@ -1188,103 +1365,225 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
     );
   };
 
-  const renderCellContent = (state: MatrixCellState, isFocusedCol: boolean) => {
+  const isCompactCells = computed(() =>
+    shouldUseCompactMatrixCell(matrix().channels.length, colW()),
+  );
+
+  const cellTooltip = (label: string) => {
     const p = props.palette();
+    return (
+      <Tooltip
+        placement="top"
+        offset={6}
+        delay={220}
+        style={{
+          ...floatingSurfaceStyle(p),
+          borderRadius: p.radius.sm,
+          paddingHorizontal: 8,
+          paddingVertical: 4,
+        }}
+      >
+        <Text
+          style={{
+            fontFamily: FONT_SANS,
+            fontSize: fs(11),
+            color: p.textPrimary,
+          }}
+        >
+          {label}
+        </Text>
+      </Tooltip>
+    );
+  };
+
+  const renderCellContent = (
+    state: MatrixCellState,
+    isFocusedCol: boolean,
+    channelName?: string,
+  ) => {
+    const p = props.palette();
+    const isDark = p.mode === "dark";
     const loc = store.locale();
-    if (state === "pending") {
+    const compact = isCompactCells();
+    const pres = resolveMatrixCellPresentation(state, compact, loc, channelName);
+
+    if (state === "packaging") {
       return (
         <View
+          accessibilityLabel={pres.tooltip}
+          tooltip={cellTooltip(pres.tooltip)}
           style={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "center",
-            paddingHorizontal: 5,
-            paddingVertical: 2,
+            gap: compact ? 0 : 5,
+            minWidth: compact ? 24 : undefined,
+            height: 22,
+            paddingHorizontal: compact ? 0 : 8,
             borderRadius: 999,
-            backgroundColor: p.amberTint,
-            borderWidth: isFocusedCol ? 1 : 0,
-            borderColor: isFocusedCol ? p.amber : "transparent",
+            backgroundColor: p.accentTint,
+            borderWidth: 1,
+            borderColor: isFocusedCol
+              ? p.accentBar
+              : hexToRgba(p.accent, isDark ? 0.36 : 0.26),
           }}
         >
-          <Text
+          <PackagingPulseDot palette={props.palette} size={compact ? 10 : 9} />
+          <If when={!compact}>
+            <Text
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(10.5),
+                fontWeight: "600",
+                color: p.accentText,
+                numberOfLines: 1,
+              }}
+            >
+              {pres.text}
+            </Text>
+          </If>
+        </View>
+      );
+    }
+    if (state === "pending") {
+      return (
+        <View
+          accessibilityLabel={pres.tooltip}
+          tooltip={cellTooltip(pres.tooltip)}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: compact ? 0 : 5,
+            minWidth: compact ? 24 : undefined,
+            height: 22,
+            paddingHorizontal: compact ? 0 : 8,
+            borderRadius: 999,
+            backgroundColor: p.amberTint,
+            borderWidth: 1,
+            borderColor: isFocusedCol
+              ? p.amber
+              : hexToRgba(p.amber, isDark ? 0.36 : 0.26),
+          }}
+        >
+          <View
             style={{
-              fontFamily: FONT_SANS,
-              fontSize: fs(10),
-              fontWeight: "700",
-              color: p.amberText,
-              numberOfLines: 1,
+              width: 6,
+              height: 6,
+              borderRadius: 999,
+              backgroundColor: p.amber,
+              flexShrink: 0,
             }}
-          >
-            {t(loc, "releaseMatrix.cellPending")}
-          </Text>
+          />
+          <If when={!compact}>
+            <Text
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(10.5),
+                fontWeight: "600",
+                color: p.amberText,
+                numberOfLines: 1,
+              }}
+            >
+              {pres.text}
+            </Text>
+          </If>
         </View>
       );
     }
     if (state === "included") {
       return (
         <View
+          accessibilityLabel={pres.tooltip}
+          tooltip={cellTooltip(pres.tooltip)}
           style={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "center",
-            paddingHorizontal: 5,
-            paddingVertical: 2,
+            gap: compact ? 0 : 4,
+            minWidth: compact ? 24 : undefined,
+            height: 22,
+            paddingHorizontal: compact ? 0 : 8,
             borderRadius: 999,
             backgroundColor: p.greenTint,
+            borderWidth: 1,
+            borderColor: hexToRgba(p.green, isDark ? 0.32 : 0.24),
           }}
         >
-          <Text
-            style={{
-              fontFamily: FONT_SANS,
-              fontSize: fs(10),
-              fontWeight: "600",
-              color: p.greenText,
-              numberOfLines: 1,
-            }}
-          >
-            {t(loc, "releaseMatrix.cellIncluded")}
-          </Text>
+          <SolarIcon name="check" size={11} color={p.greenText} />
+          <If when={!compact}>
+            <Text
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(10.5),
+                fontWeight: "600",
+                color: p.greenText,
+                numberOfLines: 1,
+              }}
+            >
+              {pres.text}
+            </Text>
+          </If>
         </View>
       );
     }
     if (state === "exempt") {
       return (
         <View
+          accessibilityLabel={pres.tooltip}
+          tooltip={cellTooltip(pres.tooltip)}
           style={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "center",
-            paddingHorizontal: 5,
-            paddingVertical: 2,
+            gap: compact ? 0 : 4,
+            minWidth: compact ? 24 : undefined,
+            height: 22,
+            paddingHorizontal: compact ? 0 : 8,
             borderRadius: 999,
-            backgroundColor: hexToRgba(p.textPrimary, p.mode === "dark" ? 0.08 : 0.055),
+            backgroundColor: hexToRgba(p.textPrimary, isDark ? 0.08 : 0.055),
+            borderWidth: 1,
+            borderColor: p.lineSubtle,
           }}
         >
-          <Text
-            style={{
-              fontFamily: FONT_SANS,
-              fontSize: fs(10),
-              fontWeight: "600",
-              color: p.textMuted,
-              numberOfLines: 1,
-            }}
-          >
-            {t(loc, "releaseMatrix.cellExempt")}
-          </Text>
+          <SolarIcon name="minimize" size={10} color={p.textMuted} />
+          <If when={!compact}>
+            <Text
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(10.5),
+                fontWeight: "500",
+                color: p.textMuted,
+                numberOfLines: 1,
+              }}
+            >
+              {pres.text}
+            </Text>
+          </If>
         </View>
       );
     }
     return (
-      <Text
+      <View
+        accessibilityLabel={pres.tooltip}
+        tooltip={cellTooltip(pres.tooltip)}
         style={{
-          fontFamily: FONT_MONO,
-          fontSize: fs(11),
-          color: p.textFaint,
-          numberOfLines: 1,
+          alignItems: "center",
+          justifyContent: "center",
+          minWidth: compact ? 24 : undefined,
+          height: 22,
         }}
       >
-        —
-      </Text>
+        <View
+          style={{
+            width: 10,
+            height: 1.5,
+            borderRadius: 1,
+            backgroundColor: p.lineStrong,
+            opacity: isDark ? 0.65 : 0.55,
+          }}
+        />
+      </View>
     );
   };
 
@@ -1447,12 +1746,19 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                 role="button"
                 testID="release-matrix-feedback-dismiss"
                 onPress={() => feedback.set(null)}
-                hoverStyle={{ opacity: 0.7 }}
-                style={{ cursor: "pointer", paddingHorizontal: 4, flexShrink: 0 }}
+                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  width: 22,
+                  height: 22,
+                  borderRadius: props.palette().radius.sm,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
               >
-                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textMuted }}>
-                  ×
-                </Text>
+                <SolarIcon name="close" size={11} color={props.palette().textMuted} />
               </View>
             </View>
           </If>
@@ -1512,12 +1818,18 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                   role="button"
                   testID="release-matrix-sniff-dismiss-btn"
                   onPress={() => sniffDismissed.set(true)}
-                  hoverStyle={{ opacity: 0.7 }}
-                  style={{ cursor: "pointer", paddingHorizontal: 4 }}
+                  hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                  style={{
+                    ...HOVER_TRANSITION,
+                    width: 22,
+                    height: 22,
+                    borderRadius: props.palette().radius.sm,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
                 >
-                  <Text style={{ fontFamily: FONT_MONO, fontSize: fs(11), color: props.palette().textFaint }}>
-                    ×
-                  </Text>
+                  <SolarIcon name="close" size={11} color={props.palette().textMuted} />
                 </View>
               </View>
             </View>
@@ -1797,7 +2109,7 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                 </Text>
                 <Text
                   style={{
-                    width: 78,
+                    width: 90,
                     textAlign: "right",
                     fontFamily: FONT_SANS,
                     fontSize: fs(10.5),
@@ -1981,22 +2293,104 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                         {/* Right: Watermark Pill + Contextual Mini Action */}
                         <View
                           style={{
-                            width: 78,
+                            width: 90,
                             alignItems: "flex-end",
-                            gap: 3,
+                            gap: 4,
                             flexShrink: 0,
                           }}
                         >
                           <View
                             testID={`release-matrix-watermark-${chAcc().id}`}
-                            style={statusBadgeBoxStyle(props.palette(), badge().tone, {
-                              compact: true,
-                            })}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: 5,
+                              height: 22,
+                              paddingHorizontal: 8,
+                              borderRadius: 999,
+                              backgroundColor:
+                                chAcc().watermark === "synced"
+                                  ? props.palette().greenTint
+                                  : chAcc().watermark === "packaging"
+                                    ? props.palette().accentTint
+                                    : chAcc().watermark === "failed"
+                                      ? props.palette().redTint
+                                      : chAcc().watermark === "behind"
+                                        ? props.palette().amberTint
+                                        : hexToRgba(
+                                            props.palette().textPrimary,
+                                            props.palette().mode === "dark" ? 0.08 : 0.055,
+                                          ),
+                              borderWidth: 1,
+                              borderColor:
+                                chAcc().watermark === "synced"
+                                  ? hexToRgba(
+                                      props.palette().green,
+                                      props.palette().mode === "dark" ? 0.32 : 0.24,
+                                    )
+                                  : chAcc().watermark === "packaging"
+                                    ? hexToRgba(
+                                        props.palette().accent,
+                                        props.palette().mode === "dark" ? 0.38 : 0.28,
+                                      )
+                                    : chAcc().watermark === "failed"
+                                      ? hexToRgba(
+                                          props.palette().red,
+                                          props.palette().mode === "dark" ? 0.38 : 0.28,
+                                        )
+                                      : chAcc().watermark === "behind"
+                                        ? hexToRgba(
+                                            props.palette().amber,
+                                            props.palette().mode === "dark" ? 0.36 : 0.26,
+                                          )
+                                        : props.palette().lineSubtle,
+                              flexShrink: 0,
+                            }}
                           >
+                            <If when={chAcc().watermark === "packaging"}>
+                              <PackagingPulseDot
+                                palette={props.palette}
+                                size={9}
+                                testID={`release-matrix-watermark-pulse-${chAcc().id}`}
+                              />
+                            </If>
+                            <If when={chAcc().watermark === "synced"}>
+                              <SolarIcon name="check" size={11} color={props.palette().greenText} />
+                            </If>
+                            <If when={chAcc().watermark === "failed"}>
+                              <SolarIcon name="danger-triangle" size={11} color={props.palette().redText} />
+                            </If>
+                            <If when={chAcc().watermark === "behind"}>
+                              <View
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: 999,
+                                  backgroundColor: props.palette().amber,
+                                  flexShrink: 0,
+                                }}
+                              />
+                            </If>
+                            <If when={chAcc().watermark === "never"}>
+                              <View
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: 999,
+                                  borderWidth: 1.25,
+                                  borderColor: props.palette().textFaint,
+                                  flexShrink: 0,
+                                }}
+                              />
+                            </If>
                             <Text
-                              style={statusBadgeTextStyle(props.palette(), badge().tone, {
-                                compact: true,
-                              })}
+                              style={{
+                                ...statusBadgeTextStyle(props.palette(), badge().tone, {
+                                  compact: true,
+                                }),
+                                fontSize: fs(10.5),
+                              }}
                             >
                               {badge().label}
                             </Text>
@@ -2118,12 +2512,13 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
 
           {/* ── SECTION 2: 跨端差异矩阵（4-State Matrix Comparison） ── */}
           <View testID="release-matrix-section-diff" style={{ gap: 7 }}>
-            {/* Header + Legend */}
+            {/* Header + Visual Legend (1:1 aligned with cell indicators, zero raw Unicode glyphs) */}
             <View
               style={{
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
+                flexWrap: "wrap",
                 gap: 6,
                 paddingHorizontal: 2,
               }}
@@ -2153,15 +2548,64 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                   })}
                 </Text>
               </View>
-              <Text
+              <View
+                testID="release-matrix-legend"
+                accessibilityLabel={t(store.locale(), "releaseMatrix.legend")}
                 style={{
-                  fontFamily: FONT_SANS,
-                  fontSize: fs(10),
-                  color: props.palette().textFaint,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 10,
                 }}
               >
-                {t(store.locale(), "releaseMatrix.legend")}
-              </Text>
+                <If when={matrix().channels.some((c) => c.watermark === "packaging")}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    <PackagingPulseDot palette={props.palette} size={8} />
+                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10), color: props.palette().textMuted }}>
+                      {t(store.locale(), "releaseMatrix.cellPackaging")}
+                    </Text>
+                  </View>
+                </If>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <View
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 999,
+                      backgroundColor: props.palette().amber,
+                    }}
+                  />
+                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10), color: props.palette().textMuted }}>
+                    {t(store.locale(), "releaseMatrix.cellPending")}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                  <SolarIcon name="check" size={10} color={props.palette().greenText} />
+                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10), color: props.palette().textMuted }}>
+                    {t(store.locale(), "releaseMatrix.cellIncluded")}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                  <SolarIcon name="minimize" size={9} color={props.palette().textMuted} />
+                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10), color: props.palette().textMuted }}>
+                    {t(store.locale(), "releaseMatrix.cellExempt")}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <View
+                    style={{
+                      width: 8,
+                      height: 1.5,
+                      borderRadius: 1,
+                      backgroundColor: props.palette().lineStrong,
+                      opacity: 0.65,
+                    }}
+                  />
+                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10), color: props.palette().textFaint }}>
+                    {t(store.locale(), "releaseMatrix.cellNa")}
+                  </Text>
+                </View>
+              </View>
             </View>
 
             {/* Filter Capsules (synced with matrix column headers) */}
@@ -2257,19 +2701,28 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                       >
                         {chAcc().shortLabel}
                       </Text>
-                      <Text
-                        style={{
-                          fontFamily: FONT_MONO,
-                          fontSize: fs(10.5),
-                          fontWeight: "600",
-                          color:
-                            count() > 0
-                              ? props.palette().amberText
-                              : props.palette().greenText,
-                        }}
+                      <If
+                        when={chAcc().watermark === "packaging"}
+                        else={
+                          <If
+                            when={count() > 0}
+                            else={<SolarIcon name="check" size={10} color={props.palette().greenText} />}
+                          >
+                            <Text
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10.5),
+                                fontWeight: "600",
+                                color: props.palette().amberText,
+                              }}
+                            >
+                              {`+${count()}`}
+                            </Text>
+                          </If>
+                        }
                       >
-                        {count() > 0 ? `+${count()}` : "✓"}
-                      </Text>
+                        <PackagingPulseDot palette={props.palette} size={8} />
+                      </If>
                     </View>
                   );
                 }}
@@ -2407,19 +2860,29 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                         >
                           {chAcc().shortLabel}
                         </Text>
-                        <Text
-                          style={{
-                            fontFamily: FONT_MONO,
-                            fontSize: fs(9.5),
-                            color:
-                              count() > 0
-                                ? props.palette().amberText
-                                : props.palette().greenText,
-                            numberOfLines: 1,
-                          }}
+                        <If
+                          when={chAcc().watermark === "packaging"}
+                          else={
+                            <If
+                              when={count() > 0}
+                              else={<SolarIcon name="check" size={10} color={props.palette().greenText} />}
+                            >
+                              <Text
+                                style={{
+                                  fontFamily: FONT_MONO,
+                                  fontSize: fs(9.5),
+                                  fontWeight: "600",
+                                  color: props.palette().amberText,
+                                  numberOfLines: 1,
+                                }}
+                              >
+                                {`+${count()}`}
+                              </Text>
+                            </If>
+                          }
                         >
-                          {count() > 0 ? `+${count()}` : "✓"}
-                        </Text>
+                          <PackagingPulseDot palette={props.palette} size={8} />
+                        </If>
                       </View>
                     );
                   }}
@@ -2450,12 +2913,12 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                   const isFocusedPendingRow = () => {
                     const f = focusedChannelId();
                     if (!f) return false;
-                    return rowAcc().cells[f] === "pending";
+                    return isMatrixCellActionable(rowAcc().cells[f]);
                   };
                   const isDimmedRow = () => {
                     const f = focusedChannelId();
                     if (!f) return false;
-                    return rowAcc().cells[f] !== "pending";
+                    return !isMatrixCellActionable(rowAcc().cells[f]);
                   };
                   const isExpanded = () => expandedCardCode() === rowAcc().code;
                   const cardCommits = () => resolveCardCommitEntries(rowAcc().card);
@@ -2484,11 +2947,12 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                           role="button"
                           testID={`release-matrix-card-toggle-${rowAcc().code}`}
                           accessibilityState={{ expanded: isExpanded() }}
-                          onPress={() =>
+                          onPress={() => {
+                            animateNextLayout(LAYOUT_FAST_TRANSITION);
                             expandedCardCode.update((cur) =>
                               cur === rowAcc().code ? null : rowAcc().code,
-                            )
-                          }
+                            );
+                          }}
                           hoverStyle={{ backgroundColor: props.palette().bgHover }}
                           style={{
                             ...HOVER_TRANSITION,
@@ -2507,11 +2971,26 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                           }}
                         >
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                            <SolarIcon
-                              name={isExpanded() ? "chevron-down" : "chevron-right"}
-                              size={10}
-                              color={props.palette().textFaint}
-                            />
+                            <View
+                              testID={`release-matrix-card-chevron-${rowAcc().code}`}
+                              style={{
+                                ...CHEVRON_TRANSITION,
+                                flexShrink: 0,
+                                alignItems: "center",
+                                justifyContent: "center",
+                                rotate: isExpanded() ? "90deg" : "0deg",
+                              }}
+                            >
+                              <SolarIcon
+                                name="chevron-right"
+                                size={10}
+                                color={
+                                  isExpanded()
+                                    ? props.palette().textPrimary
+                                    : props.palette().textFaint
+                                }
+                              />
+                            </View>
                             <Text
                               style={{
                                 fontFamily: FONT_MONO,
@@ -2574,15 +3053,18 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                                   flexShrink: 0,
                                 }}
                               >
-                                {renderCellContent(cellState(), isColFocused())}
+                                {renderCellContent(cellState(), isColFocused(), chAcc().name)}
                               </View>
                             );
                           }}
                         </Each>
                       </View>
 
-                      {/* Expanded Card Detail (aligned with ReleaseTimelinePane: goal, Markdown feedback, commits, changed files + actions) */}
-                      <If when={isExpanded()}>
+                      {/* Expanded Card Detail (aligned with ReleaseTimelinePane: LazyCollapsible + animateNextLayout) */}
+                      <LazyCollapsible
+                        open={isExpanded}
+                        reveal={() => !isAppMotionReduced()}
+                        content={() => (
                         <View
                           testID={`release-matrix-card-detail-${rowAcc().code}`}
                           style={{
@@ -2702,7 +3184,8 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                             </View>
                           </View>
                         </View>
-                      </If>
+                        )}
+                      />
                     </View>
                   );
                 }}
@@ -2744,11 +3227,11 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                     {(uAcc, idxAcc) => {
                       const isFocusedPending = () => {
                         const f = focusedChannelId();
-                        return Boolean(f && uAcc().cells[f] === "pending");
+                        return Boolean(f && isMatrixCellActionable(uAcc().cells[f]));
                       };
                       const isDimmed = () => {
                         const f = focusedChannelId();
-                        return Boolean(f && uAcc().cells[f] !== "pending");
+                        return Boolean(f && !isMatrixCellActionable(uAcc().cells[f]));
                       };
                       return (
                         <View
@@ -2830,7 +3313,7 @@ export function ReleaseMatrixPane(props: ReleaseMatrixPaneProps) {
                                     flexShrink: 0,
                                   }}
                                 >
-                                  {renderCellContent(cellState(), isColFocused())}
+                                  {renderCellContent(cellState(), isColFocused(), chAcc().name)}
                                 </View>
                               );
                             }}

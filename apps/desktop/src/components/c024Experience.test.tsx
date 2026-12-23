@@ -208,8 +208,8 @@ test("UI E2E: Multi-select release batch, chronological archive, archived delive
   expect(sunkDeliverablesSlot).not.toBeNull();
   expect(sunkDeliverablesSlot!.y).toBeGreaterThanOrEqual(archiveBox!.y + archiveBox!.height - 2);
 
-  // Open horizontal Release Matrix pane (C-210), verify TWO formal channels (Local Full + Public) pre-checked, confirm batch release!
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  // Open horizontal Release Matrix pane (C-292: click row body), verify TWO formal channels (Local Full + Public) pre-checked, confirm batch release!
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   expect(app.accessibility("id:release-matrix-channel-row-local")?.checked).toBe("true");
   expect(app.accessibility("id:release-matrix-channel-row-public")?.checked).toBe("true");

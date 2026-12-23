@@ -75,18 +75,18 @@ describe("T127: C-219 fresh-install defaults, existing-user preservation, 0.1.00
     }
   });
 
-  test("T127.3: apps/desktop/nsh.json (0.1.00), SettingsAboutTab.tsx, and THIRD_PARTY_NOTICES.md are 100% consistent and strictly A-Z sorted", () => {
+  test("T127.3: apps/desktop/nsh.json (0.1.01), SettingsAboutTab.tsx, and THIRD_PARTY_NOTICES.md are 100% consistent and strictly A-Z sorted", () => {
     const nshJson = JSON.parse(
       readFileSync(join(REPO_ROOT, "apps/desktop/nsh.json"), "utf8"),
     ) as { version?: string; appearance?: string };
-    expect(nshJson.version).toBe("0.1.00");
+    expect(nshJson.version).toBe("0.1.01");
     expect(nshJson.appearance).toBe("light");
 
     const aboutSrc = readFileSync(
       join(REPO_ROOT, "apps/desktop/src/components/SettingsAboutTab.tsx"),
       "utf8",
     );
-    expect(aboutSrc).toContain('export const ANNA_DESKTOP_VERSION = "0.1.00";');
+    expect(aboutSrc).toContain('export const ANNA_DESKTOP_VERSION = "0.1.01";');
 
     const noticesBlockMatch = aboutSrc.match(
       /export const OPEN_SOURCE_NOTICES:[^=]*=\s*\[([\s\S]*?)\];/,

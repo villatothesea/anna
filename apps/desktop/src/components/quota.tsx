@@ -105,6 +105,23 @@ export function cliTierOf(view: CliAccountView): string | null {
   return view && view.state === "signedIn" ? view.tier : null;
 }
 
+/**
+ * Resolves the icon CLI for the left-sidebar bottom bar when no quota ticker metrics are active:
+ * follows ANNA's active CLI if it is enabled & healthy, otherwise the first enabled & healthy CLI,
+ * and returns `null` (generic terminal icon) when 0 CLIs are ready. Never hardcodes Claude.
+ */
+export function resolveEmptyQuotaBarIconCli(params: {
+  annaCliId?: CliDriverId | null;
+  readyProviders: readonly Pick<CliProviderConfig, "id" | "enabled" | "healthy">[];
+}): CliDriverId | null {
+  const ready = params.readyProviders.filter((p) => p.enabled && p.healthy);
+  if (ready.length === 0) return null;
+  if (params.annaCliId && ready.some((p) => p.id === params.annaCliId)) {
+    return params.annaCliId;
+  }
+  return ready[0]!.id;
+}
+
 /** Returns the freshest non-empty `checkedAt` timestamp across a list of CLI usages. */
 export function resolveLatestQuotaCheckedAt(
   usages: readonly (LocalProviderUsage | undefined)[],

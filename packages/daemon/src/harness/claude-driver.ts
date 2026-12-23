@@ -45,9 +45,11 @@ export const CLAUDE_ANNA_MCP_RULE = "mcp__anna";
  * Note: The legacy `readonly` isolation mode tool/Bash allow-list lock has been removed;
  * Workers run in either `worktree` or `direct` mode under the project/global permission policy.
  */
-export function buildClaudePermissionArgs(permissionMode: string | undefined): string[] {
+export function buildClaudePermissionArgs(
+  permissionMode: string | undefined,
+  workMode?: string | null,
+): string[] {
   const mode = permissionMode ?? "bypass";
-  if (mode === "bypass") return ["--dangerously-skip-permissions"];
   if (mode === "readOnly") {
     // R2-P0-06: Enforce hard read-only sandbox for `allowWriteFiles: false` Bot profiles (while keeping ANNA MCP reachable).
     return [
@@ -59,6 +61,10 @@ export function buildClaudePermissionArgs(permissionMode: string | undefined): s
       "Edit,Write,MultiEdit,NotebookEdit,Bash",
     ];
   }
+  if ((workMode ?? "").trim().toLowerCase() === "plan") {
+    return ["--permission-mode", "plan", "--allowedTools", CLAUDE_ANNA_MCP_RULE];
+  }
+  if (mode === "bypass") return ["--dangerously-skip-permissions"];
   return ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_ANNA_MCP_RULE];
 }
 
@@ -143,7 +149,7 @@ export class ClaudeCliDriver implements AgentTurnDriver {
         "--include-partial-messages",
       ];
 
-      args.push(...buildClaudePermissionArgs(permissionMode));
+      args.push(...buildClaudePermissionArgs(permissionMode, req.workMode));
 
       const modelArg = useModel ? claudeModelArg(req.modelId) : null;
       const effortArg = useModel && useEffort ? thinkingToEffort(req.thinkingLevel) : null;
@@ -205,6 +211,7 @@ export class ClaudeCliDriver implements AgentTurnDriver {
       req.processRegistry.attach(turnGuardKey, proc.pid);
 
       let aborted = false;
+      let stdoutReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       const onAbort = () => {
         aborted = true;
         try {
@@ -212,8 +219,11 @@ export class ClaudeCliDriver implements AgentTurnDriver {
         } catch {
           // ignore
         }
+        void req.processRegistry.kill(turnGuardKey).catch(() => {});
+        void stdoutReader?.cancel().catch(() => {});
       };
       req.signal?.addEventListener("abort", onAbort, { once: true });
+      if (req.signal?.aborted) onAbort();
 
       // Feed prompt via UTF-8 stdin to avoid Windows 8191 char cmdline limits (guard against async EPIPE)
       try {
@@ -239,7 +249,6 @@ export class ClaudeCliDriver implements AgentTurnDriver {
       const decoder = new TextDecoder();
       let buf = "";
       const tracer = new ClaudeTraceExtractor();
-      let stdoutReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
       const handleLineCallbacks = {
         onSession: (sid: string) => {
@@ -344,7 +353,9 @@ export class ClaudeCliDriver implements AgentTurnDriver {
         },
       });
       req.processRegistry.untrack(req.processGuardKey, proc.pid);
-      if (!resultDrainTimedOut) {
+      if (aborted) {
+        await req.processRegistry.kill(turnGuardKey).catch(() => {});
+      } else if (!resultDrainTimedOut) {
         req.processRegistry.untrack(turnGuardKey, proc.pid);
       }
       req.signal?.removeEventListener("abort", onAbort);

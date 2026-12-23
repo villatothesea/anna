@@ -9,6 +9,8 @@ export const DAEMON_RESPAWN_COOLDOWN_MS = 5_000;
 export const DAEMON_RESPAWN_FAILURE_THRESHOLD = 2;
 /** Backoff ceiling between consecutive unsuccessful respawns (no infinite tight self-heal loop). */
 export const DAEMON_RESPAWN_MAX_COOLDOWN_MS = 60_000;
+/** Freshness window (ms) within which an on-disk `annad.lock` suppresses duplicate watchdog WMI spawns. */
+export const DAEMON_LOCK_ACTIVE_FRESHNESS_MS = 20_000;
 
 const DEFAULT_DAEMON_PORT = 48219;
 /** A busy-but-alive daemon must not be mistaken for a dead one (that spawned duplicates). */
@@ -22,6 +24,14 @@ export interface DaemonDiscoveryRecord {
   wsUrl: string;
   httpUrl: string;
   version: string;
+}
+
+export interface DaemonInstanceLockRecord {
+  pid: number;
+  state: "starting" | "running" | "stopping";
+  acquiredAt: number;
+  heartbeatAt: number;
+  port?: number;
 }
 
 /** Keep spawned `ChildProcess` handles referenced until exit so QuickJS GC never drops them. */
@@ -57,8 +67,7 @@ function isDevModeEnv(): boolean {
   return false;
 }
 
-/** Reads `~/.anna/daemon.json` (respecting `ANNA_HOME`, DEV isolation, and nsh's `${homeDir}` placeholder). */
-export async function readLocalDaemonDiscovery(): Promise<DaemonDiscoveryRecord | null> {
+function resolveLocalAnnaFileCandidates(fileName: string): { candidates: string[]; devMode: boolean } {
   const candidates: string[] = [];
   const pushUnique = (p: string) => {
     if (p && !candidates.includes(p)) candidates.push(p);
@@ -78,21 +87,21 @@ export async function readLocalDaemonDiscovery(): Promise<DaemonDiscoveryRecord 
 
   if (explicitHome) {
     const clean = explicitHome.replace(/[\\/]+$/, "");
-    pushUnique(`${clean}/daemon.json`);
-    pushUnique(`${clean}\\daemon.json`);
+    pushUnique(`${clean}/${fileName}`);
+    pushUnique(`${clean}\\${fileName}`);
   }
 
   // Strict isolation: when `ANNA_HOME` is explicitly set or DEV mode is active, NEVER fall back
-  // to production `${homeDir}/.anna/daemon.json` or production port 48219!
+  // to production `${homeDir}/.anna/*` or production port 48219!
   if (!explicitHome && !devMode) {
-    pushUnique("${homeDir}/.anna/daemon.json");
+    pushUnique(`\${homeDir}/.anna/${fileName}`);
 
     try {
       const home = os.homedir();
       if (home && home.trim()) {
         const clean = home.trim().replace(/[\\/]+$/, "");
-        pushUnique(`${clean}/.anna/daemon.json`);
-        pushUnique(`${clean}\\.anna\\daemon.json`);
+        pushUnique(`${clean}/.anna/${fileName}`);
+        pushUnique(`${clean}\\.anna\\${fileName}`);
       }
     } catch {
       // os.homedir requires capabilities.homeDir
@@ -101,10 +110,71 @@ export async function readLocalDaemonDiscovery(): Promise<DaemonDiscoveryRecord 
     const up = safeEnv("USERPROFILE") ?? safeEnv("HOME");
     if (up) {
       const clean = up.replace(/[\\/]+$/, "");
-      pushUnique(`${clean}/.anna/daemon.json`);
-      pushUnique(`${clean}\\.anna\\daemon.json`);
+      pushUnique(`${clean}/.anna/${fileName}`);
+      pushUnique(`${clean}\\.anna\\${fileName}`);
     }
   }
+
+  return { candidates, devMode };
+}
+
+/** Reads `~/.anna/annad.lock` (respecting `ANNA_HOME` & DEV isolation). */
+export async function readLocalDaemonLock(): Promise<DaemonInstanceLockRecord | null> {
+  const { candidates } = resolveLocalAnnaFileCandidates("annad.lock");
+  for (const filePath of candidates) {
+    try {
+      const raw = await fs.readFile(filePath, "utf8");
+      const parsed = JSON.parse(raw) as Partial<DaemonInstanceLockRecord>;
+      if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
+        continue;
+      }
+      const state =
+        parsed.state === "running" || parsed.state === "stopping" || parsed.state === "starting"
+          ? parsed.state
+          : "starting";
+      return {
+        pid: parsed.pid,
+        state,
+        acquiredAt: typeof parsed.acquiredAt === "number" ? parsed.acquiredAt : 0,
+        heartbeatAt: typeof parsed.heartbeatAt === "number" ? parsed.heartbeatAt : 0,
+        ...(typeof parsed.port === "number" ? { port: parsed.port } : {}),
+      };
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure check: returns `true` when `annad.lock` belongs to an actively booting/running/stopping
+ * `annad` whose heartbeat/acquisition timestamp is within `freshnessMs` (default 20s).
+ * Prevents the desktop watchdog from launching a second WMI `annad` while the first is still booting.
+ */
+export function isDaemonLockActive(
+  lock: DaemonInstanceLockRecord | null,
+  nowMs = Date.now(),
+  freshnessMs = DAEMON_LOCK_ACTIVE_FRESHNESS_MS,
+): boolean {
+  if (!lock || !Number.isInteger(lock.pid) || lock.pid <= 0) return false;
+  const lastTs = Math.max(lock.heartbeatAt || 0, lock.acquiredAt || 0);
+  if (!Number.isFinite(lastTs) || lastTs <= 0) return false;
+  const ageMs = nowMs - lastTs;
+  return ageMs >= -5_000 && ageMs <= Math.max(1_000, freshnessMs);
+}
+
+/** Returns `true` when a fresh `annad.lock` indicates `annad` is already starting or running. */
+export async function hasActiveLocalDaemonLock(
+  nowMs = Date.now(),
+  freshnessMs = DAEMON_LOCK_ACTIVE_FRESHNESS_MS,
+): Promise<boolean> {
+  const lock = await readLocalDaemonLock();
+  return isDaemonLockActive(lock, nowMs, freshnessMs);
+}
+
+/** Reads `~/.anna/daemon.json` (respecting `ANNA_HOME`, DEV isolation, and nsh's `${homeDir}` placeholder). */
+export async function readLocalDaemonDiscovery(): Promise<DaemonDiscoveryRecord | null> {
+  const { candidates, devMode } = resolveLocalAnnaFileCandidates("daemon.json");
 
   for (const filePath of candidates) {
     try {
@@ -406,6 +476,8 @@ export interface DaemonRespawnWatchdogOptions {
   now?: () => number;
   /** Returns false in demo/headless test environments where real OS spawns must never happen. */
   isEligible?: () => boolean;
+  /** Checks whether a fresh `annad.lock` already indicates an actively starting/running daemon (true = skip respawn). */
+  hasActiveLock?: () => Promise<boolean> | boolean;
   /** Probes whether the daemon is already healthy (true = alive -> skip respawn). */
   probeHealth?: () => Promise<boolean>;
   /** Performs the actual daemon spawn; returns true when a respawn attempt ran. */
@@ -432,6 +504,10 @@ export function createDaemonRespawnWatchdog(
   const cooldownMs = Math.max(0, options.cooldownMs ?? DAEMON_RESPAWN_COOLDOWN_MS);
   const now = options.now ?? (() => Date.now());
   const isEligible = options.isEligible ?? (() => isDesktopAvailable);
+  // Default to real `annad.lock` check only when using the real health probe (never pollute isolated unit tests).
+  const hasActiveLock =
+    options.hasActiveLock ??
+    (options.probeHealth ? () => false : () => hasActiveLocalDaemonLock(now()));
   const probeHealth = options.probeHealth ?? (() => probeLocalDaemonHealth());
   const spawnDaemon = options.spawnDaemon ?? (() => spawnLocalDaemonProcess());
 
@@ -457,6 +533,12 @@ export function createDaemonRespawnWatchdog(
     inFlight = (async () => {
       try {
         if (!opts?.skipHealthProbe) {
+          const lockActive = await Promise.resolve(hasActiveLock()).catch(() => false);
+          if (lockActive) {
+            // Another `annad` already holds a fresh `annad.lock` (e.g. cold boot in progress):
+            // never launch a competing detached WMI `annad`.
+            return false;
+          }
           const alive = await probeHealth().catch(() => false);
           if (alive) {
             // A live daemon (merely slow to hand-shake) ends the streak: never respawn over it.

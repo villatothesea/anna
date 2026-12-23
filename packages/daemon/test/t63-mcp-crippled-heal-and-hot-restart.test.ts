@@ -261,7 +261,7 @@ describe("T63: MCP Streamable HTTP 405 compliance, crippled ACP session self-hea
 
       const health = gw.getHealthSummary();
       expect(health.healthy).toBe(true);
-      expect(health.toolsCount).toBe(39);
+      expect(health.toolsCount).toBe(42);
       expect(health.handshakedSessions).toBeGreaterThanOrEqual(1);
       expect(health.totalRequests).toBeGreaterThanOrEqual(2);
     } finally {
@@ -513,7 +513,7 @@ describe("T63: MCP Streamable HTTP 405 compliance, crippled ACP session self-hea
     expect(st1.pid).toBe(process.pid);
     expect(st1.port).toBe(info1.port);
     expect(st1.mcpHealthy).toBe(true);
-    expect(st1.mcpToolsCount).toBe(39);
+    expect(st1.mcpToolsCount).toBe(42);
     expect(st1.runningWorkersCount).toBe(1);
     expect(st1.runningWorkers?.[0]?.code).toBe("HOT-WORKER-1");
 

@@ -1072,6 +1072,40 @@ export function canTaskCardMergeToMain(
   return isTaskCardWorktreeCandidate(card, project);
 }
 
+/** Single Source of Truth: returns true when a Briefing V2 `C-xxx` card is a queued Todo card (no Agent spawned yet). */
+export function isTodoTaskCard(card: { status?: string | null } | null | undefined): boolean {
+  return card?.status === "todo";
+}
+
+/** Single Source of Truth: returns true when a Todo `C-xxx` card is ready to be started (one-click launch). */
+export function canTaskCardStartTodo(
+  card: { status?: string | null; subAgentId?: string | null } | null | undefined,
+): boolean {
+  if (!card || card.status !== "todo") return false;
+  return !card.subAgentId || !card.subAgentId.trim();
+}
+
+/**
+ * Collects startable Todo `C-xxx` cards in FIFO creation order (`seq ASC`, `createdAt ASC`),
+ * optionally filtered by `projectId`.
+ */
+export function collectStartableTodoCards<
+  C extends {
+    id: string;
+    projectId: string;
+    status: string;
+    subAgentId?: string | null;
+    seq?: number;
+    createdAt?: number;
+  },
+>(cards: readonly C[], projectId?: string | null): C[] {
+  const pid = (projectId ?? "").trim();
+  return cards
+    .filter((c) => canTaskCardStartTodo(c) && (!pid || c.projectId === pid))
+    .slice()
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
+}
+
 /**
  * Single Source of Truth: only `botKind === "dev"` projects backed by a real `.git` repository
  * (`isGitRepo === true`) belong in the Briefing V2 Release & Multi-Platform Sync section.

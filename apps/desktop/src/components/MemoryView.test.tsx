@@ -1,4 +1,6 @@
 import { expect, open, test } from "nsh/test";
+import { createAnnaStore } from "../client/annaClient";
+import type { AnnaClient, DaemonConnectionState, MemoryNodeDTO } from "../client/types";
 import {
   buildMemoryEntryPresentation,
   isLongMemoryMarkdown,
@@ -86,6 +88,16 @@ test("MemoryView UI — Project & Global memory render MarkdownMessage inline fo
     height: 900,
     platform: "windows",
     ...RPC_HOST,
+  });
+
+  // Explicitly exercise V1 fallback path (v2Memory=false) for legacy flat MemoryView Markdown rendering
+  await app.host.send("anna.snapshot", {
+    featureFlags: {
+      v2Orchestration: false,
+      v2Memory: false,
+      v2ForwardCard: false,
+      v2Probe: false,
+    },
   });
 
   // 1. Seed Project Memory (`proj-app-core`) with a short Markdown rule + a long Merged FE-WORKER handoff fact
@@ -275,6 +287,16 @@ test("MemoryView perf (chk_13) — collapsed huge Markdown mounts ZERO MarkdownM
     ...RPC_HOST,
   });
 
+  // Explicitly exercise V1 fallback path (v2Memory=false) for legacy flat MemoryView Markdown rendering
+  await app.host.send("anna.snapshot", {
+    featureFlags: {
+      v2Orchestration: false,
+      v2Memory: false,
+      v2ForwardCard: false,
+      v2Probe: false,
+    },
+  });
+
   await app.type("id:chat-composer-input", "切记忆再切回对话草稿");
   await app.host.send("anna.event", {
     seqId: 9910,
@@ -334,4 +356,317 @@ test("LeftSidebar — V2 project card collapses cleanly and sub-agent rows omit 
   expect(app.layout("id:subagent-spinner-r-1")).not.toBeNull();
   expect(app.layout("id:subagent-spinner-d-1")).toBeNull();
   expect(app.layout("id:subagent-d-1")).not.toBeNull();
+});
+
+test("MemoryV2View (C-272 chk_18) — L0-L3 four-layer tree, X/8 capacity meter, layer collapse, domain/project/pool filters & search", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    ...RPC_HOST,
+  });
+
+  await app.press("id:stage-tab-memory");
+
+  // 1. Renders Memory V2 four-layer tree (not legacy V1) with L0 5 / 8 capacity meter
+  expect(app.layout("id:memory-v2-root")).not.toBeNull();
+  expect(app.layout("id:memory-view-root")).toBeNull();
+  expect(app.layout("id:memory-v2-layer-l0")).not.toBeNull();
+  expect(app.layout("id:memory-v2-layer-l1")).not.toBeNull();
+  expect(app.layout("id:memory-v2-layer-l2")).not.toBeNull();
+  expect(app.layout("id:memory-v2-layer-l3")).not.toBeNull();
+  expect(app.layout("id:memory-v2-l0-slots")).not.toBeNull();
+  expect(app.shows("id:memory-v2-l0-capacity >> text:5 / 8")).toBe(true);
+
+  // C-273: All two-line headers (top header, L0-L3 layer headers, and node rows) align leading icons to first-line title
+  const headerIconBox = app.layout("id:memory-v2-header-icon")!;
+  const headerTitleBox = app.layout("id:memory-v2-title")!;
+  expect(Math.abs((headerIconBox.y + headerIconBox.height / 2) - (headerTitleBox.y + headerTitleBox.height / 2))).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(headerIconBox.y - headerTitleBox.y)).toBeLessThanOrEqual(1.5);
+
+  for (const lv of ["l0", "l1", "l2", "l3"] as const) {
+    const leadingBox = app.layout(`id:memory-v2-layer-leading-${lv}`)!;
+    const titleBox = app.layout(`id:memory-v2-layer-title-${lv}`)!;
+    expect(leadingBox).not.toBeNull();
+    expect(titleBox).not.toBeNull();
+    expect(Math.abs((leadingBox.y + leadingBox.height / 2) - (titleBox.y + titleBox.height / 2))).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(leadingBox.y - titleBox.y)).toBeLessThanOrEqual(1.5);
+  }
+
+  const nodeLeadingBox = app.layout("id:memory-v2-node-leading-mv2-l0-2")!;
+  const nodeTitleBox = app.layout("id:memory-v2-node-title-mv2-l0-2")!;
+  const nodeBodyBox = app.layout("id:memory-v2-node-body-mv2-l0-2")!;
+  expect(Math.abs((nodeLeadingBox.y + nodeLeadingBox.height / 2) - (nodeTitleBox.y + nodeTitleBox.height / 2))).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(nodeLeadingBox.y - nodeTitleBox.y)).toBeLessThanOrEqual(1.5);
+  // C-274: Body renders directly flush-left with header (no per-node collapse/indent jump)
+  expect(Math.abs(nodeBodyBox.x - nodeLeadingBox.x)).toBeLessThanOrEqual(1.5);
+  expect(app.layout("id:memory-v2-node-toggle-mv2-l0-2")).toBeNull();
+  expect(app.layout("id:memory-v2-node-preview-mv2-l0-2")).toBeNull();
+
+  // Rendered Markdown directly visible with zero raw Markdown markers
+  const initialTexts = app.texts().join("\n");
+  expect(initialTexts).toContain("L0 常驻宪法");
+  expect(initialTexts).toContain("L1 领域包");
+  expect(initialTexts).toContain("L2 项目专属");
+  expect(initialTexts).toContain("L3 资料与经验池");
+  expect(initialTexts).not.toContain("## Worktree 隔离交付铁律");
+  expect(initialTexts).not.toContain("**ANNA 全局总控");
+
+  // 2. Layer collapse & Fold All / Unfold All
+  await app.press("id:memory-v2-layer-toggle-l0");
+  expect(app.accessibility("id:memory-v2-layer-toggle-l0")?.expanded).toBe(false);
+  expect(app.layout("id:memory-v2-layer-body-l0")).toBeNull();
+
+  await app.press("id:memory-v2-unfold-all");
+  expect(app.accessibility("id:memory-v2-layer-toggle-l0")?.expanded).toBe(true);
+  expect(app.layout("id:memory-v2-layer-body-l0")).not.toBeNull();
+
+  await app.press("id:memory-v2-fold-all");
+  expect(app.layout("id:memory-v2-layer-body-l1")).toBeNull();
+  expect(app.layout("id:memory-v2-layer-body-l2")).toBeNull();
+  await app.press("id:memory-v2-unfold-all");
+
+  // 3. L1 Domain filter & subgroup collapse
+  expect(app.layout("id:memory-v2-domain-group-ui_dev")).not.toBeNull();
+  expect(app.layout("id:memory-v2-domain-group-writing")).not.toBeNull();
+  await app.press("id:memory-v2-domain-filter-ui_dev");
+  expect(app.layout("id:memory-v2-domain-group-ui_dev")).not.toBeNull();
+  expect(app.layout("id:memory-v2-domain-group-writing")).toBeNull();
+  await app.press("id:memory-v2-domain-filter-all");
+  expect(app.layout("id:memory-v2-domain-group-writing")).not.toBeNull();
+
+  // 4. L2 Project filter
+  expect(app.layout("id:memory-v2-project-group-proj-app-core")).not.toBeNull();
+  expect(app.layout("id:memory-v2-project-group-proj-api-service")).not.toBeNull();
+  await app.press("id:memory-v2-project-filter-proj-app-core");
+  expect(app.layout("id:memory-v2-project-group-proj-app-core")).not.toBeNull();
+  expect(app.layout("id:memory-v2-project-group-proj-api-service")).toBeNull();
+  await app.press("id:memory-v2-project-filter-all");
+
+  // 5. L3 Pool filter (Bookmarks vs Learnings) + search
+  await app.press("id:memory-v2-pool-filter-bookmarks");
+  expect(app.layout("id:memory-v2-node-row-mv2-l3-bm-1")).not.toBeNull();
+  expect(app.layout("id:memory-v2-node-row-mv2-l3-learn-1")).toBeNull();
+  await app.press("id:memory-v2-pool-filter-all");
+  expect(app.layout("id:memory-v2-node-row-mv2-l3-learn-1")).not.toBeNull();
+
+  await app.type("id:memory-v2-search-input", "FTS5");
+  expect(app.layout("id:memory-v2-node-row-mv2-l3-bm-1")).not.toBeNull();
+  expect(app.layout("id:memory-v2-node-row-mv2-l0-1")).toBeNull();
+  await app.press("id:memory-v2-search-clear");
+  expect(app.layout("id:memory-v2-node-row-mv2-l0-1")).not.toBeNull();
+});
+
+test("MemoryV2View (C-272 chk_19) — Markdown render on expand, create, edit/migrate layer, delete, and 0-LLM consolidate preview + apply", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    ...RPC_HOST,
+  });
+
+  await app.press("id:stage-tab-memory");
+
+  // 1. L0 rich Markdown node renders directly in full via MarkdownMessage + CodeBlock (no per-node collapse toggle, zero raw ##/```)
+  expect(app.layout("id:memory-v2-node-toggle-mv2-l0-2")).toBeNull();
+  expect(app.layout("id:memory-v2-node-body-mv2-l0-2")).not.toBeNull();
+  expect(app.layout("id:memory-v2-node-md-mv2-l0-2")).not.toBeNull();
+  expect(app.count("id:memory-v2-node-body-mv2-l0-2 >> id:md-code-block")).toBe(1);
+  expect(app.texts().join("\n")).toContain("bun run typecheck && nsh test");
+  expect(app.texts().join("\n")).not.toContain("## Worktree 隔离交付铁律");
+
+  // 2. Create a new L0 constitution node -> L0 count increments 5 / 8 -> 6 / 8
+  await app.press("id:memory-v2-new-btn");
+  expect(app.layout("id:memory-v2-create-form")).not.toBeNull();
+  await app.press("id:memory-v2-create-layer-l0");
+  await app.type("id:memory-v2-create-title", "禁弹窗红线");
+  await app.type("id:memory-v2-create-content", "所有桌面端单测必须以 **headless** 模式运行。");
+  await app.press("id:memory-v2-create-save");
+  expect(app.layout("id:memory-v2-create-form")).toBeNull();
+  expect(app.shows("id:memory-v2-l0-capacity >> text:6 / 8")).toBe(true);
+  expect(app.texts().join("\n")).toContain("禁弹窗红线");
+
+  // 3. Edit & migrate an existing L0 node (`mv2-l0-4`) to L1 domain `release` -> L0 drops back 6 / 8 -> 5 / 8
+  await app.press("id:memory-v2-edit-btn-mv2-l0-4");
+  expect(app.layout("id:memory-v2-edit-form-mv2-l0-4")).not.toBeNull();
+  await app.press("id:memory-v2-edit-layer-mv2-l0-4-l1");
+  await app.press("id:memory-v2-edit-domain-mv2-l0-4-release");
+  await app.press("id:memory-v2-edit-save-mv2-l0-4");
+  expect(app.layout("id:memory-v2-edit-form-mv2-l0-4")).toBeNull();
+  expect(app.shows("id:memory-v2-l0-capacity >> text:5 / 8")).toBe(true);
+  expect(app.count("id:memory-v2-domain-group-release >> id:memory-v2-node-row-mv2-l0-4")).toBe(1);
+
+  // 4. Delete node (`mv2-l1-ops-1`) -> removed immediately from tree
+  expect(app.layout("id:memory-v2-node-row-mv2-l1-ops-1")).not.toBeNull();
+  await app.press("id:memory-v2-delete-btn-mv2-l1-ops-1");
+  expect(app.layout("id:memory-v2-node-row-mv2-l1-ops-1")).toBeNull();
+
+  // 5. One-click 0-LLM Consolidate: preview first (dryRun), then confirm apply -> deduplicates `mv2-l3-learn-dup`
+  expect(app.layout("id:memory-v2-node-row-mv2-l3-learn-dup")).not.toBeNull();
+  await app.press("id:memory-v2-consolidate-btn");
+  expect(app.layout("id:memory-v2-consolidate-panel")).not.toBeNull();
+  expect(app.layout("id:memory-v2-consolidate-preview-title")).not.toBeNull();
+  expect(app.layout("id:memory-v2-consolidate-action-mv2-l3-learn-dup")).not.toBeNull();
+  // Dry-run has NOT deleted the duplicate yet
+  expect(app.layout("id:memory-v2-node-row-mv2-l3-learn-dup")).not.toBeNull();
+
+  // Confirm apply -> duplicate removed & completion banner displayed
+  await app.press("id:memory-v2-consolidate-confirm");
+  expect(app.layout("id:memory-v2-consolidate-done")).not.toBeNull();
+  expect(app.layout("id:memory-v2-node-row-mv2-l3-learn-dup")).toBeNull();
+});
+
+test("MemoryV2View (C-272 chk_20) — Feature Flag v2Memory=false gracefully falls back to V1 & live daemon RPC integration", async () => {
+  // 1. Feature flag live toggle fallback in desktop UI
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    ...RPC_HOST,
+  });
+
+  await app.press("id:stage-tab-memory");
+  expect(app.layout("id:memory-v2-root")).not.toBeNull();
+  expect(app.layout("id:memory-view-root")).toBeNull();
+
+  await app.host.send("anna.snapshot", {
+    featureFlags: {
+      v2Orchestration: false,
+      v2Memory: false,
+      v2ForwardCard: false,
+      v2Probe: false,
+    },
+  });
+  expect(app.layout("id:memory-v2-root")).toBeNull();
+  expect(app.layout("id:memory-view-root")).not.toBeNull();
+  expect(app.layout("id:memory-scope-switcher")).not.toBeNull();
+
+  await app.host.send("anna.snapshot", {
+    featureFlags: {
+      v2Orchestration: true,
+      v2Memory: true,
+      v2ForwardCard: true,
+      v2Probe: true,
+    },
+  });
+  expect(app.layout("id:memory-v2-root")).not.toBeNull();
+  expect(app.layout("id:memory-view-root")).toBeNull();
+
+  // 2. Store daemon RPC contract (memory.v2List / v2Store / v2Update / v2Forget / v2Consolidate + v2Updated event)
+  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const sampleNode: MemoryNodeDTO = {
+    id: "mnode-rpc-1",
+    uri: "brain://l0/constitution/rpc-law",
+    layer: "l0",
+    scopePrefix: "brain://l0/constitution/",
+    domain: null,
+    projectId: null,
+    pluginId: null,
+    category: "redline",
+    title: "RPC 联调测试红线",
+    content: "通过 `memory.v2List` 加载真实节点。",
+    summary: null,
+    tags: ["rpc"],
+    source: "anna",
+    sourceRef: null,
+    confidence: 1,
+    hitCount: 2,
+    lastHitAt: null,
+    supersededBy: null,
+    expiresAt: null,
+    isActive: true,
+    createdAt: 1000,
+    updatedAt: 2000,
+  };
+
+  const fakeClient = {
+    wsUrl: "ws://127.0.0.1:48219/ws",
+    getRuntimeInfo: () => null,
+    connect: async (onState: (s: DaemonConnectionState) => void) => {
+      onState("connected");
+      return "connected" as const;
+    },
+    disconnect: () => {},
+    sendRpc: (method: string, params: Record<string, unknown>) => {
+      rpcCalls.push({ method, params });
+      return true;
+    },
+    callRpc: async (method: string, params: Record<string, unknown> = {}) => {
+      rpcCalls.push({ method, params });
+      if (method === "system.hello") {
+        return {
+          daemonVersion: "1.0.0",
+          pid: 1,
+          port: 48219,
+          instanceId: "inst-mem-v2",
+          currentSeqId: 1,
+          syncMode: "full_snapshot",
+          snapshot: {
+            systemState: { annaCliDriver: "antigravity", globalMemoryVersion: 1 },
+            projects: [],
+            botGroups: [],
+            recentAnnaMessages: [],
+            pendingDecisions: [],
+            globalMemory: [],
+          },
+        };
+      }
+      if (method === "memory.v2List") {
+        return { nodes: [sampleNode], total: 1, l0Count: 1, l0Max: 8, v2Enabled: true };
+      }
+      if (method === "memory.v2Store") {
+        return {
+          node: { ...sampleNode, id: "mnode-rpc-2", title: String(params.title ?? "") },
+          demotedFromL0: false,
+          l0Count: 2,
+          l0Max: 8,
+        };
+      }
+      if (method === "memory.v2Update") {
+        return {
+          node: { ...sampleNode, layer: "l1", domain: "coding", uri: "brain://domain/coding/rpc-law" },
+          demotedFromL0: false,
+          moved: true,
+          l0Count: 1,
+          l0Max: 8,
+        };
+      }
+      if (method === "memory.v2Forget") {
+        return { forgotten: true, id: String(params.id ?? ""), l0Count: 1, l0Max: 8 };
+      }
+      if (method === "memory.v2Consolidate") {
+        return {
+          dryRun: Boolean(params.dryRun),
+          expiredCount: 0,
+          supersededCount: 0,
+          dedupedCount: 1,
+          l0DemotedCount: 0,
+          durationMs: 1.2,
+          actions: [],
+          l0Count: 1,
+          l0Max: 8,
+        };
+      }
+      return {};
+    },
+  } as unknown as AnnaClient;
+
+  const store = createAnnaStore({ demoMode: false, client: fakeClient });
+  await store.connectDaemon();
+  await store.loadMemoryV2();
+  expect(store.memoryV2Nodes().length).toBe(1);
+  // Hot re-call within 15s TTL does NOT trigger redundant RPC
+  const listCountBefore = rpcCalls.filter((c) => c.method === "memory.v2List").length;
+  await store.loadMemoryV2();
+  expect(rpcCalls.filter((c) => c.method === "memory.v2List").length).toBe(listCountBefore);
+
+  await store.storeMemoryV2Node({ layer: "l0", title: "新规", content: "正文" });
+  expect(store.memoryV2Nodes().length).toBe(2);
+  await store.updateMemoryV2Node({ id: "mnode-rpc-1", layer: "l1", domain: "coding" });
+  expect(store.memoryV2Nodes().find((n) => n.id === "mnode-rpc-1")?.layer).toBe("l1");
+  const dryRes = await store.consolidateMemoryV2({ dryRun: true });
+  expect(dryRes?.dedupedCount).toBe(1);
+  await store.forgetMemoryV2Node("mnode-rpc-2");
+  expect(store.memoryV2Nodes().length).toBe(1);
+  store.disposeConnection();
 });

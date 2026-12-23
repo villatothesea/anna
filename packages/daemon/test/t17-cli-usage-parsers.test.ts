@@ -288,4 +288,53 @@ describe("T17: CLI usage parsers (agy dual pools / claude /usage) & nested env h
       console.warn = origWarn;
     }
   });
+
+  test("C-286: CliUsageService caches non-timeout degraded/expired claude /usage results with backoff (bypassed only by force=true)", async () => {
+    let claudeCalls = 0;
+    const origWarn = console.warn;
+    console.warn = () => {};
+    try {
+      const svc = new CliUsageService({
+        cliRegistry: {
+          list: async () => [{ id: "claude", installed: true, executablePath: "claude" }],
+        } as unknown as CliSupplyRegistry,
+        settingsRepo: {
+          getFullSettings: () => ({ antigravityUsageQuotaEnabled: false }),
+        } as unknown as SettingsRepo,
+        processRegistry: {
+          attach: () => {},
+          untrack: () => {},
+          kill: async () => {},
+        } as unknown as ProcessTreeRegistry,
+        probeRunner: async () => {
+          claudeCalls++;
+          // Simulate expired subscription / unparseable output (not a timeout)
+          return {
+            stdout: JSON.stringify({ is_error: true, result: "Subscription expired" }),
+            stderr: "",
+            exitCode: 0,
+            timedOut: false,
+          };
+        },
+      });
+
+      const first = await svc.getUsage({ driver: "claude", force: false });
+      expect(claudeCalls).toBe(1);
+      expect(first.usage.claude?.source).toBe("claude_local_jsonl");
+      expect(first.usage.claude?.cached).toBe(false);
+
+      // Immediate repeat force=false serves cached backoff fallback without spawning claude again
+      const second = await svc.getUsage({ driver: "claude", force: false });
+      expect(claudeCalls).toBe(1);
+      expect(second.usage.claude?.source).toBe("claude_local_jsonl");
+      expect(second.usage.claude?.cached).toBe(true);
+
+      // Explicit force=true bypasses backoff cache for manual user refresh
+      const forced = await svc.getUsage({ driver: "claude", force: true });
+      expect(claudeCalls).toBe(2);
+      expect(forced.usage.claude?.cached).toBe(false);
+    } finally {
+      console.warn = origWarn;
+    }
+  });
 });

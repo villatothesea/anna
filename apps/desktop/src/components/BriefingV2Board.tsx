@@ -16,7 +16,9 @@ import {
   type ViewRef,
   type WheelEvent,
 } from "nsh";
+import { Input } from "nsh/base";
 import type { AnnaStore } from "../client/annaClient";
+import { focusChatComposer } from "../client/composerBridge";
 import {
   findActiveVisualReviewSessionForCard,
   type VisualReviewSessionDTO,
@@ -78,10 +80,12 @@ import {
 import {
   buildChronologicalArchiveEntries,
   canTaskCardMergeToMain,
+  canTaskCardStartTodo,
   collectCompletedProfileIdsForCommit,
   collectCreativeCardOutputs,
   collectPackagingProjectIds,
   collectProjectPackagingItems,
+  collectStartableTodoCards,
   estimateReleaseMarqueeWidth,
   hasUnclearedWorkerError,
   isBriefingProjectExpanded,
@@ -90,6 +94,7 @@ import {
   isProjectEligibleForReleaseSection,
   isProjectMilestoneReleaseOnly,
   isTaskCardWorktreeCandidate,
+  isTodoTaskCard,
   partitionSettledAndArchivedReleases,
   resolveEffectiveUiReleaseProfiles,
   resolveOtherReleaseDropdownProfiles,
@@ -106,6 +111,7 @@ import {
   normalizeChannelId,
   resolveCardReleasedChannelBadges,
   shouldSuppressIsolatedSettledRelease,
+  summarizePendingReleaseCardDetails,
   summarizeProjectReleaseSync,
   type ProjectReleaseSyncSummaryDTO,
 } from "../../../../packages/shared/src/release-channels";
@@ -646,6 +652,7 @@ export interface BriefingV2BoardProps {
 }
 
 const ACTIVE_CARD_STATUSES = new Set<TaskCardRecord["status"]>([
+  "todo",
   "running",
   "blocked",
   "waiting",
@@ -754,7 +761,16 @@ function statusSortRank(status: TaskCardRecord["status"]): number {
   if (status === "failed") return 2;
   if (status === "review") return 3;
   if (status === "waiting") return 4;
-  return 5;
+  if (status === "todo") return 5;
+  return 6;
+}
+
+function parseTodoChecklistInput(raw: string): string[] {
+  return raw
+    .split(/[\n;；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 30);
 }
 
 export interface ArchiveProjectGroup {
@@ -866,10 +882,12 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
 
   const openCardVisualReview = async (card: TaskCardRecord, session: VisualReviewSessionDTO) => {
     const hasTarget = Boolean(
-      (session.targetKind === "dir" && session.targetDir) ||
+      (session.targetKind === "nsh" && session.targetNshDir) ||
+        (session.targetKind === "dir" && session.targetDir) ||
         (session.targetKind === "url" && session.targetUrl) ||
         session.targetUrl ||
-        session.targetDir,
+        session.targetDir ||
+        session.targetNshDir,
     );
     if (!hasTarget) {
       void openUrl(session.proxyUrl);
@@ -877,11 +895,17 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     }
     const projName = session.projectName ?? projectById().get(card.projectId)?.name ?? null;
     const reopened = await store.openVisualReview({
-      ...(session.targetKind === "dir" && session.targetDir
-        ? { targetDir: session.targetDir }
-        : session.targetUrl
-          ? { targetUrl: session.targetUrl }
-          : {}),
+      ...(session.targetKind === "nsh" && session.targetNshDir
+        ? {
+            targetNshDir: session.targetNshDir,
+            ...(session.nshEntry ? { nshEntry: session.nshEntry } : {}),
+            ...(session.nshMode ? { nshMode: session.nshMode } : {}),
+          }
+        : session.targetKind === "dir" && session.targetDir
+          ? { targetDir: session.targetDir }
+          : session.targetUrl
+            ? { targetUrl: session.targetUrl }
+            : {}),
       conversationKey: session.conversationKey,
       projectId: session.projectId ?? card.projectId,
       ...(projName ? { projectName: projName } : {}),
@@ -896,7 +920,10 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
       openBrowserApp: true,
       autoSendToConversation: session.autoSendToConversation,
     });
-    if (!reopened || !reopened.browserAppLaunched) {
+    if (
+      session.targetKind !== "nsh" &&
+      (!reopened || !reopened.browserAppLaunched)
+    ) {
       void openUrl(reopened?.proxyUrl ?? session.proxyUrl);
     }
   };
@@ -933,12 +960,15 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
         return true;
       })
       .slice()
-      .sort(
-        (a, b) =>
-          statusSortRank(a.status) - statusSortRank(b.status) ||
-          b.updatedAt - a.updatedAt ||
-          b.seq - a.seq,
-      ),
+      .sort((a, b) => {
+        const rankDiff = statusSortRank(a.status) - statusSortRank(b.status);
+        if (rankDiff !== 0) return rankDiff;
+        // Keep stacked Todo C-cards in FIFO creation order (`C-001`, `C-002`, ...)
+        if (a.status === "todo" && b.status === "todo") {
+          return a.seq - b.seq || a.createdAt - b.createdAt;
+        }
+        return b.updatedAt - a.updatedAt || b.seq - a.seq;
+      }),
   );
 
   const activeGroups = computed(() => {
@@ -1034,7 +1064,7 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     for (const proj of scopedActiveProjects()) {
       if (!isProjectEligibleForReleaseSection(proj)) continue;
       const overview = summarizeProjectReleaseSync(proj.releaseSync);
-      if ((overview.hasBehind || overview.hasPackaging) && !byProj.has(proj.id)) {
+      if ((overview.hasBehind || overview.hasPackaging || overview.behindChannelCount > 0) && !byProj.has(proj.id)) {
         byProj.set(proj.id, []);
       }
     }
@@ -1154,13 +1184,29 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
 
   const totalArchiveCount = computed(() => chronologicalArchiveEntries().length);
 
-  // Local UI expansion, batch-merge selection & release states
+  // Local UI expansion, batch-merge selection, Todo composer/batch-start & release states
   const expandedCardId = signal<string | null>(null);
   const expandedEngCardIds = signal<Record<string, boolean>>({});
   const selectedMergeCardIds = signal<string[]>([]);
   const mergingCardIds = signal<Record<string, boolean>>({});
   const batchMergeProgress = signal<{ done: number; total: number } | null>(null);
   const mergeErrorMsg = signal<string | null>(null);
+  const selectedTodoCardIds = signal<string[]>([]);
+  const startingTodoCardIds = signal<Record<string, boolean>>({});
+  const batchStartProgress = signal<{ done: number; total: number } | null>(null);
+  const todoComposerOpen = signal(false);
+  const todoMoreOpen = signal(false);
+  const todoDraftProjectId = signal<string | null>(null);
+  const todoDraftTitle = signal("");
+  const todoDraftSpec = signal("");
+  const todoDraftChecklist = signal("");
+  const todoDraftIsolation = signal<"auto" | "worktree" | "direct">("auto");
+  const creatingTodo = signal(false);
+  const editingTodoCardId = signal<string | null>(null);
+  const editTodoTitle = signal("");
+  const editTodoSpec = signal("");
+  const editTodoChecklist = signal("");
+  const savingTodoCardId = signal<string | null>(null);
   const activeProjectExpanded = signal<Record<string, boolean>>({});
   const archiveProjectExpanded = signal<Record<string, boolean>>({});
   const archiveOpen = signal(false);
@@ -1232,7 +1278,27 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     );
   });
 
+  const startableTodoCards = computed(() => collectStartableTodoCards(activeCards()));
+
+  const selectedStartableTodoCards = computed(() => {
+    const selectedSet = new Set(selectedTodoCardIds());
+    if (selectedSet.size === 0) return [];
+    return startableTodoCards().filter((c) => selectedSet.has(c.id));
+  });
+
+  const resolvedTodoComposerProjectId = computed<string | null>(() => {
+    const filtered = activeFilterProjectId();
+    if (filtered) return filtered;
+    const explicit = todoDraftProjectId();
+    const list = sortedFilterProjects();
+    if (explicit && list.some((p) => p.id === explicit)) return explicit;
+    const activeSel = store.activeProjectId();
+    if (activeSel && list.some((p) => p.id === activeSel)) return activeSel;
+    return list[0]?.id ?? null;
+  });
+
   const toggleCardMergeSelect = (cardId: string) => {
+    selectedTodoCardIds.set([]);
     selectedMergeCardIds.update((cur) =>
       cur.includes(cardId) ? cur.filter((id) => id !== cardId) : [...cur, cardId],
     );
@@ -1242,7 +1308,174 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     selectedMergeCardIds.set([]);
   };
 
-  const handleMergeCards = async (rawCards: TaskCardRecord[]) => {
+  const toggleTodoCardSelect = (cardId: string) => {
+    selectedMergeCardIds.set([]);
+    selectedTodoCardIds.update((cur) =>
+      cur.includes(cardId) ? cur.filter((id) => id !== cardId) : [...cur, cardId],
+    );
+  };
+
+  const clearTodoSelection = () => {
+    selectedTodoCardIds.set([]);
+  };
+
+  const openTodoComposer = (projectId?: string | null) => {
+    if (projectId) todoDraftProjectId.set(projectId);
+    mergeErrorMsg.set(null);
+    todoMoreOpen.set(false);
+    todoComposerOpen.set(true);
+  };
+
+  const closeTodoComposer = () => {
+    todoComposerOpen.set(false);
+    todoMoreOpen.set(false);
+    todoDraftTitle.set("");
+    todoDraftSpec.set("");
+    todoDraftChecklist.set("");
+    todoDraftIsolation.set("auto");
+  };
+
+  const handleCreateTodo = async () => {
+    if (creatingTodo()) return;
+    const projectId = resolvedTodoComposerProjectId();
+    const title = todoDraftTitle().trim();
+    if (!projectId || !title) return;
+    creatingTodo.set(true);
+    mergeErrorMsg.set(null);
+    try {
+      const spec = todoDraftSpec().trim();
+      const checklist = parseTodoChecklistInput(todoDraftChecklist());
+      const iso = todoDraftIsolation();
+      await store.createTodoTaskCard({
+        projectId,
+        title,
+        ...(spec ? { goalSummary: spec.split(/\r?\n/)[0]?.slice(0, 120) ?? null, specMd: spec } : {}),
+        ...(checklist.length > 0 ? { checklist } : {}),
+        ...(iso !== "auto" ? { isolationMode: iso } : {}),
+      });
+      closeTodoComposer();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      mergeErrorMsg.set(t(store.locale(), "briefingV2.todoCreateFailed", { msg }));
+    } finally {
+      creatingTodo.set(false);
+    }
+  };
+
+  const beginEditTodoCard = (card: TaskCardRecord) => {
+    expandedCardId.set(card.id);
+    editingTodoCardId.set(card.id);
+    editTodoTitle.set(card.title);
+    editTodoSpec.set(card.specMd ?? card.goalSummary ?? "");
+    editTodoChecklist.set(card.items.map((it) => it.title).join("; "));
+  };
+
+  const cancelEditTodoCard = () => {
+    editingTodoCardId.set(null);
+  };
+
+  const handleSaveEditTodoCard = async (card: TaskCardRecord) => {
+    if (savingTodoCardId()) return;
+    const title = editTodoTitle().trim();
+    if (!title) return;
+    savingTodoCardId.set(card.id);
+    mergeErrorMsg.set(null);
+    try {
+      const spec = editTodoSpec().trim();
+      const checklist = parseTodoChecklistInput(editTodoChecklist());
+      await store.updateTodoTaskCard({
+        cardId: card.id,
+        title,
+        goalSummary: spec ? (spec.split(/\r?\n/)[0]?.slice(0, 120) ?? null) : null,
+        specMd: spec || null,
+        checklist,
+      });
+      editingTodoCardId.set(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      mergeErrorMsg.set(msg);
+    } finally {
+      savingTodoCardId.set(null);
+    }
+  };
+
+  const handleDiscardTodoCard = async (card: TaskCardRecord) => {
+    if (startingTodoCardIds()[card.id]) return;
+    mergeErrorMsg.set(null);
+    try {
+      await store.discardTodoTaskCard(card.id);
+      selectedTodoCardIds.update((cur) => cur.filter((id) => id !== card.id));
+      if (editingTodoCardId() === card.id) editingTodoCardId.set(null);
+      if (expandedCardId() === card.id) expandedCardId.set(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      mergeErrorMsg.set(msg);
+    }
+  };
+
+  const handleStartSingleTodo = async (card: TaskCardRecord) => {
+    if (!canTaskCardStartTodo(card)) return;
+    if (startingTodoCardIds()[card.id] || batchStartProgress() !== null) return;
+    mergeErrorMsg.set(null);
+    startingTodoCardIds.update((cur) => ({ ...cur, [card.id]: true }));
+    try {
+      await store.startTodoTaskCard({ cardId: card.id });
+      selectedTodoCardIds.update((cur) => cur.filter((id) => id !== card.id));
+      if (editingTodoCardId() === card.id) editingTodoCardId.set(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      mergeErrorMsg.set(
+        t(store.locale(), "briefingV2.todoStartFailed", { code: card.code, msg }),
+      );
+    } finally {
+      startingTodoCardIds.update((cur) => ({ ...cur, [card.id]: false }));
+    }
+  };
+
+  const handleStartTodoCards = async (rawCards: TaskCardRecord[]) => {
+    if (batchStartProgress() !== null) return;
+    const targets = collectStartableTodoCards(rawCards);
+    if (targets.length === 0) return;
+    if (targets.length === 1) {
+      await handleStartSingleTodo(targets[0]!);
+      return;
+    }
+    mergeErrorMsg.set(null);
+    batchStartProgress.set({ done: 0, total: targets.length });
+    for (const c of targets) {
+      startingTodoCardIds.update((cur) => ({ ...cur, [c.id]: true }));
+    }
+    try {
+      const res = await store.startTodoTaskCards({
+        cardIds: targets.map((c) => c.id),
+      });
+      const startedSet = new Set(res.started.map((s) => s.card.id));
+      selectedTodoCardIds.update((cur) => cur.filter((id) => !startedSet.has(id)));
+      batchStartProgress.set({ done: res.started.length, total: targets.length });
+      if (res.failed.length > 0) {
+        mergeErrorMsg.set(
+          res.failed
+            .map((f) =>
+              t(store.locale(), "briefingV2.todoStartFailed", { code: f.code, msg: f.error }),
+            )
+            .join(" · "),
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      mergeErrorMsg.set(msg);
+    } finally {
+      for (const c of targets) {
+        startingTodoCardIds.update((cur) => ({ ...cur, [c.id]: false }));
+      }
+      batchStartProgress.set(null);
+    }
+  };
+
+  const handleMergeCards = async (
+    rawCards: TaskCardRecord[],
+    options?: { keepWarm?: boolean },
+  ) => {
     if (batchMergeProgress() !== null) return;
     const projMap = projectById();
     const seenAgents = new Set<string>();
@@ -1266,6 +1499,7 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
         try {
           const res = await store.mergeSubAgentWorktree(card.projectId, card.subAgentId!, {
             cardId: card.id,
+            ...(options?.keepWarm !== undefined ? { keepWarm: options.keepWarm } : {}),
           });
           if (res.merged) {
             selectedMergeCardIds.update((cur) => cur.filter((id) => id !== card.id));
@@ -1320,6 +1554,40 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     } else {
       store.selectProjectWorkspace(card.projectId);
     }
+  };
+
+  /**
+   * Non-switching `@C-xxx` direct Worker dispatch: keeps the center pane on ANNA's console
+   * and binds a temporary routing capsule above the main composer (0 ANNA orchestrator tokens).
+   */
+  const bindDirectCardRoute = (card: TaskCardRecord, mode: "steer" | "rework") => {
+    if (!card.subAgentId) return;
+    const proj = projectById().get(card.projectId) ?? null;
+    const ag = proj?.agents.find((a) => a.id === card.subAgentId) ?? null;
+    store.setAnnaRouteTarget({
+      kind: "subagent",
+      projectId: card.projectId,
+      botName: proj?.name || card.projectId,
+      subAgentId: card.subAgentId,
+      workerCode: card.workerCode || ag?.code || "WORKER",
+      cardId: card.id,
+      cardCode: card.code,
+      cardTitle: card.title,
+      mode,
+    });
+    focusChatComposer();
+  };
+
+  const isCardSlotRecyclable = (card: TaskCardRecord, proj: Project | null): boolean => {
+    if (!card.subAgentId || !proj) return false;
+    const ag = proj.agents.find((a) => a.id === card.subAgentId);
+    if (!ag || ag.archived || ag.discarded || ag.status === "running") return false;
+    return (
+      card.status === "waiting" ||
+      card.status === "merged_unreleased" ||
+      card.status === "released" ||
+      card.status === "archived"
+    );
   };
 
   const openReleaseAgentChat = (rel: ReleaseRecord) => {
@@ -1614,13 +1882,19 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
             <SolarIcon name="circle-outline" size={11} color={props.palette().textFaint} />
           </View>
         </If>
+        <If when={status() === "todo" && !errInfo()}>
+          <View testID={`briefing-v2-status-todo-${cardAcc().id}`}>
+            <SolarIcon name="square-outline" size={11} color={props.palette().accentText} />
+          </View>
+        </If>
         <If
           when={
             status() !== "running" &&
             !errInfo() &&
             status() !== "blocked" &&
             status() !== "review" &&
-            status() !== "waiting"
+            status() !== "waiting" &&
+            status() !== "todo"
           }
         >
           <SolarIcon name="check-circle" size={12} color={props.palette().greenText} />
@@ -1677,13 +1951,16 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     };
 
     const isActiveRoundCard = !opts?.pendingRelease && !opts?.compactArchive;
+    const isTodo = () => isTodoTaskCard(card());
     const isCreative = () =>
+      !isTodo() &&
       isCreativeDeliveryCard(card(), projectById().get(card().projectId) ?? null);
     const creativeOutputs = () =>
       isCreative() ? collectCreativeCardOutputs(card(), store.deliverables()) : [];
     const isDiffStatsMode = () => store.settings().diffStatDisplay !== "hidden";
     const canSelectMerge = () =>
       isActiveRoundCard &&
+      !isTodo() &&
       !isCreative() &&
       canTaskCardMergeToMain(card(), projectById().get(card().projectId) ?? null);
     const isMergeSelected = () => selectedMergeCardIds().includes(card().id);
@@ -1691,15 +1968,83 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
     const isSelectChecked = () => canSelectMerge() && isMergeSelected();
     const isSelectDisabled = () =>
       !canSelectMerge() || isCardMerging() || batchMergeProgress() !== null;
+    const isTodoStarting = () => Boolean(startingTodoCardIds()[card().id]);
+    const isTodoSelected = () => selectedTodoCardIds().includes(card().id);
+    const isTodoSelectDisabled = () =>
+      !canTaskCardStartTodo(card()) || isTodoStarting() || batchStartProgress() !== null;
 
     const handleCardContextMenu = (e: ContextMenuEvent) => {
       const target = card();
+      if (isTodoTaskCard(target)) {
+        const todoItems: ContextMenuEntry[] = [
+          {
+            testID: `ctx-briefing-v2-start-todo-${target.id}`,
+            label: startingTodoCardIds()[target.id]
+              ? t(store.locale(), "briefingV2.startingTodo")
+              : t(store.locale(), "briefingV2.startTodoNow"),
+            icon: "play" as const,
+            disabled: Boolean(startingTodoCardIds()[target.id]) || batchStartProgress() !== null,
+            onSelect: () => {
+              void handleStartSingleTodo(target);
+            },
+          },
+          {
+            testID: `ctx-briefing-v2-edit-todo-${target.id}`,
+            label: t(store.locale(), "briefingV2.todoEdit"),
+            icon: "edit" as const,
+            disabled: Boolean(startingTodoCardIds()[target.id]),
+            onSelect: () => beginEditTodoCard(target),
+          },
+          { type: "separator", id: `sep-todo-${target.id}` },
+          {
+            testID: `ctx-briefing-v2-discard-todo-${target.id}`,
+            label: t(store.locale(), "briefingV2.todoDiscard"),
+            icon: "trash" as const,
+            disabled: Boolean(startingTodoCardIds()[target.id]),
+            onSelect: () => {
+              void handleDiscardTodoCard(target);
+            },
+          },
+        ];
+        openContextMenu(todoItems, { x: e.pagePosition.x, y: e.pagePosition.y });
+        return;
+      }
       const proj = projectById().get(target.projectId) ?? null;
       const creativeTarget = isCreativeDeliveryCard(target, proj);
       const items: ContextMenuEntry[] = [];
 
       if (creativeTarget) {
         if (!opts?.pendingRelease && !opts?.compactArchive) {
+          if (target.subAgentId && target.status === "running") {
+            items.push(
+              {
+                testID: `ctx-briefing-v2-steer-${target.id}`,
+                label: t(store.locale(), "briefingV2.steerWorker"),
+                icon: "forward" as const,
+                onSelect: () => bindDirectCardRoute(target, "steer"),
+              },
+              {
+                testID: `ctx-briefing-v2-pause-${target.id}`,
+                label: t(store.locale(), "briefingV2.pauseWorker"),
+                icon: "clock" as const,
+                onSelect: () => store.pauseSubAgent(target.projectId, target.subAgentId!),
+              },
+              {
+                testID: `ctx-briefing-v2-stop-${target.id}`,
+                label: t(store.locale(), "briefingV2.stopWorker"),
+                icon: "stop" as const,
+                onSelect: () => store.stopSubAgent(target.projectId, target.subAgentId!),
+              },
+            );
+          }
+          if (target.subAgentId && target.status === "review") {
+            items.push({
+              testID: `ctx-briefing-v2-rework-${target.id}`,
+              label: t(store.locale(), "briefingV2.reworkCard"),
+              icon: "refresh" as const,
+              onSelect: () => bindDirectCardRoute(target, "rework"),
+            });
+          }
           items.push({
             testID: `ctx-briefing-v2-creative-confirm-${target.id}`,
             label: exemptingCardIds()[target.id]
@@ -1720,6 +2065,14 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
               : t(store.locale(), "briefingV2.viewSession"),
             icon: "chat" as const,
             onSelect: () => openCardChat(target),
+          });
+        }
+        if (isCardSlotRecyclable(target, proj)) {
+          items.push({
+            testID: `ctx-briefing-v2-recycle-slot-${target.id}`,
+            label: t(store.locale(), "briefingV2.recycleSlot"),
+            icon: "archive" as const,
+            onSelect: () => store.archiveSubAgent(target.projectId, target.subAgentId!),
           });
         }
         if (items.length > 0) {
@@ -1743,19 +2096,78 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
         });
       }
 
+      if (!opts?.pendingRelease && !opts?.compactArchive && target.subAgentId) {
+        if (target.status === "running") {
+          items.push(
+            {
+              testID: `ctx-briefing-v2-steer-${target.id}`,
+              label: t(store.locale(), "briefingV2.steerWorker"),
+              icon: "forward" as const,
+              onSelect: () => bindDirectCardRoute(target, "steer"),
+            },
+            {
+              testID: `ctx-briefing-v2-pause-${target.id}`,
+              label: t(store.locale(), "briefingV2.pauseWorker"),
+              icon: "clock" as const,
+              onSelect: () => store.pauseSubAgent(target.projectId, target.subAgentId!),
+            },
+            {
+              testID: `ctx-briefing-v2-stop-${target.id}`,
+              label: t(store.locale(), "briefingV2.stopWorker"),
+              icon: "stop" as const,
+              onSelect: () => store.stopSubAgent(target.projectId, target.subAgentId!),
+            },
+          );
+        } else if (target.status === "review") {
+          items.push({
+            testID: `ctx-briefing-v2-rework-${target.id}`,
+            label: t(store.locale(), "briefingV2.reworkCard"),
+            icon: "refresh" as const,
+            onSelect: () => bindDirectCardRoute(target, "rework"),
+          });
+        } else if (target.status === "waiting") {
+          items.push({
+            testID: `ctx-briefing-v2-steer-${target.id}`,
+            label: t(store.locale(), "briefingV2.steerWorker"),
+            icon: "forward" as const,
+            onSelect: () => bindDirectCardRoute(target, "steer"),
+          });
+        }
+      }
+
       if (!opts?.pendingRelease && !opts?.compactArchive && isTaskCardWorktreeCandidate(target, proj)) {
         const mergeReady =
           canTaskCardMergeToMain(target, proj) &&
           !mergingCardIds()[target.id] &&
           batchMergeProgress() === null;
-        items.push({
-          testID: `ctx-briefing-v2-merge-${target.id}`,
-          label: t(store.locale(), "briefingV2.mergeToMain"),
-          icon: "fork" as const,
-          disabled: !mergeReady,
-          onSelect: () => {
-            void handleMergeCards([target]);
+        items.push(
+          {
+            testID: `ctx-briefing-v2-merge-${target.id}`,
+            label: t(store.locale(), "briefingV2.mergeToMain"),
+            icon: "fork" as const,
+            disabled: !mergeReady,
+            onSelect: () => {
+              void handleMergeCards([target]);
+            },
           },
+          {
+            testID: `ctx-briefing-v2-merge-recycle-${target.id}`,
+            label: t(store.locale(), "briefingV2.mergeAndRecycle"),
+            icon: "archive" as const,
+            disabled: !mergeReady,
+            onSelect: () => {
+              void handleMergeCards([target], { keepWarm: false });
+            },
+          },
+        );
+      }
+
+      if (isCardSlotRecyclable(target, proj)) {
+        items.push({
+          testID: `ctx-briefing-v2-recycle-slot-${target.id}`,
+          label: t(store.locale(), "briefingV2.recycleSlot"),
+          icon: "archive" as const,
+          onSelect: () => store.archiveSubAgent(target.projectId, target.subAgentId!),
         });
       }
 
@@ -1841,7 +2253,7 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
             alignItems: "center",
             gap: 4,
             paddingLeft: BRIEFING_HOVER_OUTSET_X,
-            paddingRight: isActiveRoundCard && !isCreative()
+            paddingRight: isActiveRoundCard && (!isCreative() || isTodo())
               ? BRIEFING_HOVER_OUTSET_X - BRIEFING_CHECKBOX_VISUAL_INSET
               : BRIEFING_HOVER_OUTSET_X,
             paddingVertical: 3,
@@ -1997,7 +2409,19 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                   </Text>
                 </View>
               </If>
-              <If when={Boolean(card().workerCode)}>
+              <If when={isTodo()}>
+                <View
+                  testID={`briefing-v2-card-todo-badge-${card().id}`}
+                  style={statusBadgeBoxStyle(props.palette(), "accent", { compact: true })}
+                >
+                  <Text
+                    style={statusBadgeTextStyle(props.palette(), "accent", { compact: true })}
+                  >
+                    {card().plannedRoleId || t(store.locale(), "briefingV2.todoBadge")}
+                  </Text>
+                </View>
+              </If>
+              <If when={!isTodo() && Boolean(card().workerCode)}>
                 <Text
                   testID={`briefing-v2-card-worker-${card().id}`}
                   style={{
@@ -2068,8 +2492,113 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
             )}
           </If>
 
+          {/* Todo C-card top bar actions: single-card one-click Start + right-aligned multi-select checkbox */}
+          <If when={isActiveRoundCard && isTodo()}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}>
+              <View
+                role="button"
+                testID={`briefing-v2-card-start-todo-${card().id}`}
+                accessibilityState={{
+                  disabled: isTodoStarting() || batchStartProgress() !== null,
+                  busy: isTodoStarting(),
+                }}
+                onPress={() => {
+                  if (isTodoStarting() || batchStartProgress() !== null) return;
+                  void handleStartSingleTodo(card());
+                }}
+                hoverStyle={
+                  isTodoStarting() || batchStartProgress() !== null
+                    ? undefined
+                    : { backgroundColor: props.palette().structuralActionHoverBg }
+                }
+                style={{
+                  ...HOVER_TRANSITION,
+                  ...structuralActionButtonStyle(props.palette(), {
+                    compact: true,
+                    disabled: isTodoStarting() || batchStartProgress() !== null,
+                    paddingHorizontal: 7,
+                    paddingVertical: 0,
+                  }),
+                  height: 20,
+                  gap: 3,
+                  flexShrink: 0,
+                }}
+              >
+                <If
+                  when={isTodoStarting()}
+                  else={
+                    <SolarIcon
+                      name="play"
+                      size={9}
+                      color={props.palette().structuralActionFg}
+                    />
+                  }
+                >
+                  <AnnaSpinner size={9} color={props.palette().structuralActionFg} />
+                </If>
+                <Text
+                  style={{
+                    fontFamily: FONT_SANS,
+                    fontSize: fs(10),
+                    fontWeight: "700",
+                    color: props.palette().structuralActionFg,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {isTodoStarting()
+                    ? t(store.locale(), "briefingV2.startingTodo")
+                    : t(store.locale(), "briefingV2.startTodo")}
+                </Text>
+              </View>
+              <View
+                role="checkbox"
+                testID={`briefing-v2-card-select-todo-${card().id}`}
+                accessibilityLabel={t(store.locale(), "briefingV2.selectForBatchStart")}
+                accessibilityState={{
+                  checked: isTodoSelected(),
+                  disabled: isTodoSelectDisabled(),
+                }}
+                onPress={() => {
+                  if (isTodoSelectDisabled()) return;
+                  toggleTodoCardSelect(card().id);
+                }}
+                hoverStyle={
+                  isTodoSelectDisabled()
+                    ? undefined
+                    : { backgroundColor: props.palette().bgHover }
+                }
+                style={{
+                  ...HOVER_TRANSITION,
+                  width: BRIEFING_CHECKBOX_HIT_W,
+                  height: BRIEFING_CHECKBOX_HIT_W,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: props.palette().radius.sm,
+                  backgroundColor: isTodoSelected() ? props.palette().bgHover : "transparent",
+                  opacity: isTodoSelectDisabled() ? 0.35 : 1,
+                  cursor: isTodoSelectDisabled() ? "default" : "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <SolarIcon
+                  name={isTodoSelected() ? "check-square" : "square-outline"}
+                  size={BRIEFING_CHECKBOX_ICON_SIZE}
+                  color={
+                    isTodoSelected()
+                      ? props.palette().accentText
+                      : props.palette().textFaint
+                  }
+                />
+                <BriefingHintTooltip
+                  palette={props.palette}
+                  text={() => t(store.locale(), "briefingV2.selectForBatchStart")}
+                />
+              </View>
+            </View>
+          </If>
+
           {/* C-131: Card top bar keeps only status dot, card title, checklist progress, Worker code, and right-side multi-select checkbox □ (engineering track only; Diff ± moved down to ⚙ 工程信息 bar) */}
-          <If when={isActiveRoundCard && !isCreative()}>
+          <If when={isActiveRoundCard && !isTodo() && !isCreative()}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
               <View
                 role="checkbox"
@@ -2211,6 +2740,176 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
               </View>
             </If>
 
+            {/* Todo C-card expanded spec Markdown, inline editor & quick actions */}
+            <If when={isTodo()}>
+              <If
+                when={editingTodoCardId() === card().id}
+                else={
+                  <View style={{ gap: 7 }}>
+                    <If when={Boolean((card().specMd ?? card().goalSummary ?? "").trim())}>
+                      <View
+                        testID={`briefing-v2-card-todo-spec-${card().id}`}
+                        style={{
+                          backgroundColor: chrome().chipBg,
+                          borderRadius: props.palette().radius.sm,
+                          paddingHorizontal: 8,
+                          paddingVertical: 6,
+                          gap: 4,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontFamily: FONT_MONO,
+                            fontSize: fs(10),
+                            fontWeight: "700",
+                            color: props.palette().textMuted,
+                          }}
+                        >
+                          {t(store.locale(), "briefingV2.todoSpecLabel")}
+                        </Text>
+                        <MarkdownMessage
+                          markdown={() => (card().specMd ?? card().goalSummary ?? "").trim()}
+                          store={store}
+                          palette={props.palette}
+                          themeMode={props.themeMode}
+                          locale={() => store.locale()}
+                          surface="compact"
+                          basePath={() => projectById().get(card().projectId)?.path}
+                          sourceProjectId={() => card().projectId}
+                        />
+                      </View>
+                    </If>
+                  </View>
+                }
+              >
+                <View
+                  testID={`briefing-v2-todo-edit-form-${card().id}`}
+                  style={{
+                    backgroundColor: chrome().chipBg,
+                    borderWidth: 1,
+                    borderColor: props.palette().lineDefault,
+                    borderRadius: props.palette().radius.sm,
+                    padding: 8,
+                    gap: 6,
+                  }}
+                >
+                  <View
+                    style={{
+                      backgroundColor: props.palette().bgInput,
+                      borderWidth: 1,
+                      borderColor: props.palette().lineSubtle,
+                      borderRadius: props.palette().radius.sm,
+                      paddingHorizontal: 7,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Input
+                      testID={`briefing-v2-todo-edit-title-${card().id}`}
+                      value={editTodoTitle()}
+                      placeholder={t(store.locale(), "briefingV2.todoTitlePlaceholder")}
+                      onChange={(e) => editTodoTitle.set(e.value)}
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(11.5),
+                        color: props.palette().textPrimary,
+                      }}
+                    />
+                  </View>
+                  <View
+                    style={{
+                      backgroundColor: props.palette().bgInput,
+                      borderWidth: 1,
+                      borderColor: props.palette().lineSubtle,
+                      borderRadius: props.palette().radius.sm,
+                      paddingHorizontal: 7,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Input
+                      testID={`briefing-v2-todo-edit-spec-${card().id}`}
+                      value={editTodoSpec()}
+                      placeholder={t(store.locale(), "briefingV2.todoSpecPlaceholder")}
+                      onChange={(e) => editTodoSpec.set(e.value)}
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(11),
+                        color: props.palette().textPrimary,
+                      }}
+                    />
+                  </View>
+                  <View
+                    style={{
+                      backgroundColor: props.palette().bgInput,
+                      borderWidth: 1,
+                      borderColor: props.palette().lineSubtle,
+                      borderRadius: props.palette().radius.sm,
+                      paddingHorizontal: 7,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Input
+                      testID={`briefing-v2-todo-edit-checklist-${card().id}`}
+                      value={editTodoChecklist()}
+                      placeholder={t(store.locale(), "briefingV2.todoChecklistPlaceholder")}
+                      onChange={(e) => editTodoChecklist.set(e.value)}
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(11),
+                        color: props.palette().textPrimary,
+                      }}
+                    />
+                  </View>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+                    <View
+                      role="button"
+                      testID={`briefing-v2-todo-edit-cancel-${card().id}`}
+                      onPress={cancelEditTodoCard}
+                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        height: 24,
+                        paddingHorizontal: 8,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: props.palette().radius.sm,
+                        borderWidth: 1,
+                        borderColor: props.palette().lineSubtle,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), color: props.palette().textSecondary }}>
+                        {t(store.locale(), "briefingV2.todoCancel")}
+                      </Text>
+                    </View>
+                    <View
+                      role="button"
+                      testID={`briefing-v2-todo-edit-save-${card().id}`}
+                      accessibilityState={{
+                        disabled: !editTodoTitle().trim() || savingTodoCardId() === card().id,
+                      }}
+                      onPress={() => {
+                        if (!editTodoTitle().trim() || savingTodoCardId() === card().id) return;
+                        void handleSaveEditTodoCard(card());
+                      }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        ...structuralActionButtonStyle(props.palette(), {
+                          compact: true,
+                          disabled: !editTodoTitle().trim() || savingTodoCardId() === card().id,
+                        }),
+                        height: 24,
+                        paddingHorizontal: 10,
+                      }}
+                    >
+                      <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), fontWeight: "700", color: props.palette().structuralActionFg }}>
+                        {t(store.locale(), "briefingV2.todoSave")}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              </If>
+            </If>
+
             {/* Structured Checkbox list (flat display with trailing short commit SHA) */}
             <If when={card().items.length > 0}>
               <View testID={`briefing-v2-card-items-${card().id}`} style={{ gap: 4 }}>
@@ -2320,8 +3019,122 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
               </View>
             </If>
 
-            {/* Lower Area: Engineering Track keeps default-collapsed ⚙ 工程信息 + Diff ±; Creative/General Track hides engineering chrome */}
-            <If when={!isCreative()}>
+            {/* Todo C-card action bar (Start Now / Edit / Discard) */}
+            <If when={isTodo() && editingTodoCardId() !== card().id}>
+              <View
+                testID={`briefing-v2-card-todo-actions-${card().id}`}
+                style={{
+                  borderTopWidth: 1,
+                  borderTopColor: props.palette().lineSubtle,
+                  paddingTop: 6,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <View
+                    role="button"
+                    testID={`briefing-v2-card-detail-start-${card().id}`}
+                    accessibilityState={{ disabled: isTodoStarting() || batchStartProgress() !== null }}
+                    onPress={() => {
+                      if (isTodoStarting() || batchStartProgress() !== null) return;
+                      void handleStartSingleTodo(card());
+                    }}
+                    hoverStyle={
+                      isTodoStarting() || batchStartProgress() !== null
+                        ? undefined
+                        : { backgroundColor: props.palette().structuralActionHoverBg }
+                    }
+                    style={{
+                      ...HOVER_TRANSITION,
+                      ...structuralActionButtonStyle(props.palette(), {
+                        compact: true,
+                        disabled: isTodoStarting() || batchStartProgress() !== null,
+                      }),
+                      height: 24,
+                      paddingHorizontal: 9,
+                      gap: 4,
+                    }}
+                  >
+                    <SolarIcon name="play" size={10} color={props.palette().structuralActionFg} />
+                    <Text
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(10.5),
+                        fontWeight: "600",
+                        color: props.palette().structuralActionFg,
+                      }}
+                    >
+                      {isTodoStarting()
+                        ? t(store.locale(), "briefingV2.startingTodo")
+                        : t(store.locale(), "briefingV2.startTodoNow")}
+                    </Text>
+                  </View>
+                  <View
+                    role="button"
+                    testID={`briefing-v2-card-todo-edit-${card().id}`}
+                    onPress={() => beginEditTodoCard(card())}
+                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                    style={{
+                      ...HOVER_TRANSITION,
+                      height: 24,
+                      paddingHorizontal: 8,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      borderRadius: props.palette().radius.sm,
+                      borderWidth: 1,
+                      borderColor: props.palette().lineDefault,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <SolarIcon name="edit" size={11} color={props.palette().textSecondary} />
+                    <Text
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(10.5),
+                        fontWeight: "500",
+                        color: props.palette().textSecondary,
+                      }}
+                    >
+                      {t(store.locale(), "briefingV2.todoEdit")}
+                    </Text>
+                  </View>
+                </View>
+                <View
+                  role="button"
+                  testID={`briefing-v2-card-todo-discard-${card().id}`}
+                  onPress={() => void handleDiscardTodoCard(card())}
+                  hoverStyle={{ backgroundColor: props.palette().redTint }}
+                  style={{
+                    ...HOVER_TRANSITION,
+                    height: 24,
+                    paddingHorizontal: 7,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    borderRadius: props.palette().radius.sm,
+                    cursor: "pointer",
+                  }}
+                >
+                  <SolarIcon name="trash" size={11} color={props.palette().redText} />
+                  <Text
+                    style={{
+                      fontFamily: FONT_SANS,
+                      fontSize: fs(10.5),
+                      color: props.palette().redText,
+                    }}
+                  >
+                    {t(store.locale(), "briefingV2.todoDiscard")}
+                  </Text>
+                </View>
+              </View>
+            </If>
+
+            {/* Lower Area: Engineering Track keeps default-collapsed ⚙ 工程信息 + Diff ±; Creative/General Track & Todo cards hide engineering chrome */}
+            <If when={!isCreative() && !isTodo()}>
               <View
                 testID={`briefing-v2-card-eng-bar-${card().id}`}
                 style={{
@@ -2475,17 +3288,136 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                     </If>
                   </View>
                 </If>
+              </View>
 
-                {/* C-165 P0-2: Prominent single-card review CTAs ("Jump to Session" + "Merge to Main") inline with ±Diff */}
+              {/* C-269: In-flight running card controls: Steer (0-token direct capsule) + Pause + Stop */}
+                <If
+                  when={
+                    !opts?.pendingRelease &&
+                    !opts?.compactArchive &&
+                    card().status === "running" &&
+                    Boolean(card().subAgentId)
+                  }
+                >
+                  <View
+                    testID={`briefing-v2-card-running-actions-${card().id}`}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 5,
+                      paddingTop: 6,
+                    }}
+                  >
+                    <View
+                      role="button"
+                      testID={`briefing-v2-card-steer-${card().id}`}
+                      onPress={() => bindDirectCardRoute(card(), "steer")}
+                      hoverStyle={{ backgroundColor: props.palette().accentTint }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        height: 24,
+                        paddingHorizontal: 8,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        borderRadius: props.palette().radius.sm,
+                        borderWidth: 1,
+                        borderColor: props.palette().accentBar,
+                        backgroundColor: props.palette().bgSurface,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <SolarIcon name="forward" size={11} color={props.palette().accentText} />
+                      <Text
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(10.5),
+                          fontWeight: "600",
+                          color: props.palette().accentText,
+                        }}
+                      >
+                        {t(store.locale(), "briefingV2.steerWorker")}
+                      </Text>
+                    </View>
+                    <View
+                      role="button"
+                      testID={`briefing-v2-card-pause-${card().id}`}
+                      onPress={() => store.pauseSubAgent(card().projectId, card().subAgentId!)}
+                      hoverStyle={{ backgroundColor: props.palette().bgActive }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        height: 24,
+                        paddingHorizontal: 8,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        borderRadius: props.palette().radius.sm,
+                        borderWidth: 1,
+                        borderColor: props.palette().lineDefault,
+                        backgroundColor: props.palette().bgSurface,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <SolarIcon name="clock" size={11} color={props.palette().textSecondary} />
+                      <Text
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(10.5),
+                          fontWeight: "600",
+                          color: props.palette().textPrimary,
+                        }}
+                      >
+                        {t(store.locale(), "briefingV2.pauseWorker")}
+                      </Text>
+                    </View>
+                    <View
+                      role="button"
+                      testID={`briefing-v2-card-stop-${card().id}`}
+                      onPress={() => store.stopSubAgent(card().projectId, card().subAgentId!)}
+                      hoverStyle={{ backgroundColor: props.palette().redTint }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        height: 24,
+                        paddingHorizontal: 8,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        borderRadius: props.palette().radius.sm,
+                        borderWidth: 1,
+                        borderColor: props.palette().lineDefault,
+                        backgroundColor: props.palette().bgSurface,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <SolarIcon name="stop" size={11} color={props.palette().redText} />
+                      <Text
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(10.5),
+                          fontWeight: "600",
+                          color: props.palette().redText,
+                        }}
+                      >
+                        {t(store.locale(), "briefingV2.stopWorker")}
+                      </Text>
+                    </View>
+                  </View>
+                </If>
+
+                {/* C-165 + C-269: Prominent single-card review CTAs ("Jump to Session", "Rework", "Merge to Main", "Merge & Recycle") */}
                 <If
                   when={
                     !opts?.pendingRelease &&
                     !opts?.compactArchive &&
                     card().status === "review" &&
-                    isTaskCardWorktreeCandidate(card(), projectById().get(card().projectId))
+                    (isTaskCardWorktreeCandidate(card(), projectById().get(card().projectId)) ||
+                      Boolean(card().subAgentId))
                   }
                 >
                   {() => {
+                    const isWorktreeReview = () =>
+                      isTaskCardWorktreeCandidate(card(), projectById().get(card().projectId));
                     const cardMergeReady = () =>
                       canTaskCardMergeToMain(card(), projectById().get(card().projectId)) &&
                       !mergingCardIds()[card().id] &&
@@ -2494,8 +3426,47 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                     return (
                       <View
                         testID={`briefing-v2-card-review-actions-${card().id}`}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: 5,
+                          paddingTop: 6,
+                        }}
                       >
+                        <If when={Boolean(card().subAgentId)}>
+                          <View
+                            role="button"
+                            testID={`briefing-v2-card-rework-${card().id}`}
+                            onPress={() => bindDirectCardRoute(card(), "rework")}
+                            hoverStyle={{ backgroundColor: props.palette().accentTint }}
+                            style={{
+                              ...HOVER_TRANSITION,
+                              height: 24,
+                              paddingHorizontal: 8,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 4,
+                              borderRadius: props.palette().radius.sm,
+                              borderWidth: 1,
+                              borderColor: props.palette().accentBar,
+                              backgroundColor: props.palette().bgSurface,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <SolarIcon name="refresh" size={11} color={props.palette().accentText} />
+                            <Text
+                              style={{
+                                fontFamily: FONT_SANS,
+                                fontSize: fs(10.5),
+                                fontWeight: "600",
+                                color: props.palette().accentText,
+                              }}
+                            >
+                              {t(store.locale(), "briefingV2.reworkCard")}
+                            </Text>
+                          </View>
+                        </If>
                         <View
                           role="button"
                           testID={`briefing-v2-card-jump-chat-${card().id}`}
@@ -2527,49 +3498,169 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                             {t(store.locale(), "briefingV2.jumpToSession")}
                           </Text>
                         </View>
-                        <View
-                          role="button"
-                          testID={`briefing-v2-card-merge-cta-${card().id}`}
-                          accessibilityState={{ disabled: !cardMergeReady() }}
-                          onPress={() => {
-                            if (!cardMergeReady()) return;
-                            void handleMergeCards([card()]);
-                          }}
-                          hoverStyle={
-                            cardMergeReady()
-                              ? { backgroundColor: props.palette().structuralActionHoverBg }
-                              : undefined
-                          }
-                          style={{
-                            ...HOVER_TRANSITION,
-                            ...structuralActionButtonStyle(props.palette(), {
-                              compact: true,
-                              disabled: !cardMergeReady(),
-                            }),
-                            height: 24,
-                            paddingHorizontal: 9,
-                            gap: 4,
-                          }}
-                        >
-                          <SolarIcon name="fork" size={11} color={props.palette().structuralActionFg} />
-                          <Text
+                        <If when={isWorktreeReview()}>
+                          <View
+                            role="button"
+                            testID={`briefing-v2-card-merge-cta-${card().id}`}
+                            accessibilityState={{ disabled: !cardMergeReady() }}
+                            onPress={() => {
+                              if (!cardMergeReady()) return;
+                              void handleMergeCards([card()]);
+                            }}
+                            hoverStyle={
+                              cardMergeReady()
+                                ? { backgroundColor: props.palette().structuralActionHoverBg }
+                                : undefined
+                            }
                             style={{
-                              fontFamily: FONT_SANS,
-                              fontSize: fs(10.5),
-                              fontWeight: "600",
-                              color: props.palette().structuralActionFg,
+                              ...HOVER_TRANSITION,
+                              ...structuralActionButtonStyle(props.palette(), {
+                                compact: true,
+                                disabled: !cardMergeReady(),
+                              }),
+                              height: 24,
+                              paddingHorizontal: 9,
+                              gap: 4,
                             }}
                           >
-                            {cardMerging()
-                              ? t(store.locale(), "briefingV2.merging")
-                              : t(store.locale(), "briefingV2.mergeToMain")}
-                          </Text>
-                        </View>
+                            <SolarIcon name="fork" size={11} color={props.palette().structuralActionFg} />
+                            <Text
+                              style={{
+                                fontFamily: FONT_SANS,
+                                fontSize: fs(10.5),
+                                fontWeight: "600",
+                                color: props.palette().structuralActionFg,
+                              }}
+                            >
+                              {cardMerging()
+                                ? t(store.locale(), "briefingV2.merging")
+                                : t(store.locale(), "briefingV2.mergeToMain")}
+                            </Text>
+                          </View>
+                          <View
+                            role="button"
+                            testID={`briefing-v2-card-merge-recycle-${card().id}`}
+                            accessibilityState={{ disabled: !cardMergeReady() }}
+                            onPress={() => {
+                              if (!cardMergeReady()) return;
+                              void handleMergeCards([card()], { keepWarm: false });
+                            }}
+                            hoverStyle={
+                              cardMergeReady()
+                                ? { backgroundColor: props.palette().bgActive }
+                                : undefined
+                            }
+                            style={{
+                              ...HOVER_TRANSITION,
+                              height: 24,
+                              paddingHorizontal: 8,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 4,
+                              borderRadius: props.palette().radius.sm,
+                              borderWidth: 1,
+                              borderColor: props.palette().lineDefault,
+                              backgroundColor: props.palette().bgSurface,
+                              opacity: cardMergeReady() ? 1 : 0.45,
+                              cursor: cardMergeReady() ? "pointer" : "default",
+                            }}
+                          >
+                            <SolarIcon name="archive" size={11} color={props.palette().textSecondary} />
+                            <Text
+                              style={{
+                                fontFamily: FONT_SANS,
+                                fontSize: fs(10.5),
+                                fontWeight: "600",
+                                color: props.palette().textPrimary,
+                              }}
+                            >
+                              {t(store.locale(), "briefingV2.mergeAndRecycle")}
+                            </Text>
+                          </View>
+                        </If>
                       </View>
                     );
                   }}
                 </If>
-              </View>
+
+                {/* C-269: Idle / waiting or merged warm slot one-click recycle (calls subagent.archive) */}
+                <If when={isCardSlotRecyclable(card(), projectById().get(card().projectId) ?? null)}>
+                  <View
+                    testID={`briefing-v2-card-slot-actions-${card().id}`}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 5,
+                      paddingTop: 6,
+                    }}
+                  >
+                    <If when={!opts?.pendingRelease && !opts?.compactArchive && card().status === "waiting"}>
+                      <View
+                        role="button"
+                        testID={`briefing-v2-card-steer-${card().id}`}
+                        onPress={() => bindDirectCardRoute(card(), "steer")}
+                        hoverStyle={{ backgroundColor: props.palette().accentTint }}
+                        style={{
+                          ...HOVER_TRANSITION,
+                          height: 24,
+                          paddingHorizontal: 8,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                          borderRadius: props.palette().radius.sm,
+                          borderWidth: 1,
+                          borderColor: props.palette().accentBar,
+                          backgroundColor: props.palette().bgSurface,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <SolarIcon name="forward" size={11} color={props.palette().accentText} />
+                        <Text
+                          style={{
+                            fontFamily: FONT_SANS,
+                            fontSize: fs(10.5),
+                            fontWeight: "600",
+                            color: props.palette().accentText,
+                          }}
+                        >
+                          {t(store.locale(), "briefingV2.steerWorker")}
+                        </Text>
+                      </View>
+                    </If>
+                    <View
+                      role="button"
+                      testID={`briefing-v2-card-recycle-slot-${card().id}`}
+                      onPress={() => store.archiveSubAgent(card().projectId, card().subAgentId!)}
+                      hoverStyle={{ backgroundColor: props.palette().bgActive }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        height: 24,
+                        paddingHorizontal: 8,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        borderRadius: props.palette().radius.sm,
+                        borderWidth: 1,
+                        borderColor: props.palette().lineDefault,
+                        backgroundColor: props.palette().bgSurface,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <SolarIcon name="archive" size={11} color={props.palette().textSecondary} />
+                      <Text
+                        style={{
+                          fontFamily: FONT_SANS,
+                          fontSize: fs(10.5),
+                          fontWeight: "600",
+                          color: props.palette().textPrimary,
+                        }}
+                      >
+                        {t(store.locale(), "briefingV2.recycleSlot")}
+                      </Text>
+                    </View>
+                  </View>
+                </If>
 
               <MeasuredReveal open={isEngExpanded}>
                 <View
@@ -2909,43 +4000,80 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
   const renderTimelineEntryButton = (
     projectIdAcc: () => string,
     projectNameAcc: () => string,
-  ) => (
-    <View
-      role="button"
-      testID={`briefing-v2-version-timeline-btn-${projectIdAcc()}`}
-      accessibilityLabel={t(store.locale(), "briefingV2.timelineEntryA11y", {
-        name: projectNameAcc(),
-      })}
-      onPress={() => store.openReleaseTimelineView(projectIdAcc())}
-      hoverStyle={{ backgroundColor: props.palette().bgHover }}
-      style={{
-        ...HOVER_TRANSITION,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 2,
-        paddingHorizontal: 6,
-        paddingVertical: 2,
-        borderRadius: props.palette().radius.sm,
-        borderWidth: 1,
-        borderColor: props.palette().lineSubtle,
-        cursor: "pointer",
-        flexShrink: 0,
-      }}
-    >
-      <Text
+    opts?: { iconOnly?: boolean },
+  ) =>
+    opts?.iconOnly ? (
+      <View
+        role="button"
+        testID={`briefing-v2-version-timeline-btn-${projectIdAcc()}`}
+        accessibilityLabel={t(store.locale(), "briefingV2.timelineEntryA11y", {
+          name: projectNameAcc(),
+        })}
+        tooltip={
+          <BriefingHintTooltip
+            palette={props.palette}
+            text={() => t(store.locale(), "briefingV2.timelineEntry")}
+          />
+        }
+        onPress={(e) => {
+          (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+          store.openReleaseTimelineView(projectIdAcc());
+        }}
+        hoverStyle={{ backgroundColor: props.palette().bgActive }}
         style={{
-          fontFamily: FONT_SANS,
-          fontSize: fs(10),
-          fontWeight: "600",
-          color: props.palette().textSecondary,
-          numberOfLines: 1,
+          ...HOVER_TRANSITION,
+          width: 24,
+          height: 24,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: props.palette().radius.sm,
+          backgroundColor: "transparent",
+          cursor: "pointer",
+          flexShrink: 0,
         }}
       >
-        {t(store.locale(), "briefingV2.timelineEntry")}
-      </Text>
-      <SolarIcon name="chevron-right" size={9} color={props.palette().textFaint} />
-    </View>
-  );
+        <SolarIcon name="clock" size={13} color={props.palette().textMuted} />
+      </View>
+    ) : (
+      <View
+        role="button"
+        testID={`briefing-v2-version-timeline-btn-${projectIdAcc()}`}
+        accessibilityLabel={t(store.locale(), "briefingV2.timelineEntryA11y", {
+          name: projectNameAcc(),
+        })}
+        onPress={(e) => {
+          (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+          store.openReleaseTimelineView(projectIdAcc());
+        }}
+        hoverStyle={{ backgroundColor: props.palette().bgHover }}
+        style={{
+          ...HOVER_TRANSITION,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 2,
+          paddingHorizontal: 6,
+          paddingVertical: 2,
+          borderRadius: props.palette().radius.sm,
+          borderWidth: 1,
+          borderColor: props.palette().lineSubtle,
+          cursor: "pointer",
+          flexShrink: 0,
+        }}
+      >
+        <Text
+          style={{
+            fontFamily: FONT_SANS,
+            fontSize: fs(10),
+            fontWeight: "600",
+            color: props.palette().textSecondary,
+            numberOfLines: 1,
+          }}
+        >
+          {t(store.locale(), "briefingV2.timelineEntry")}
+        </Text>
+        <SolarIcon name="chevron-right" size={9} color={props.palette().textFaint} />
+      </View>
+    );
 
 
   return (
@@ -2990,16 +4118,226 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
               {t(store.locale(), "briefingV2.activeRounds")}
             </Text>
           </View>
-          {/* Inline multi-select batch merge controls replace right count badge with zero height jump */}
+          {/* Inline multi-select batch merge / batch start controls replace right count badge with zero height jump */}
           <If
             when={selectedActiveMergeCards().length > 0 || batchMergeProgress() !== null}
             else={
-              <Text
-                testID="briefing-v2-active-count"
-                style={{ fontFamily: FONT_MONO, fontSize: fs(11), lineHeight: lh(16, 11), color: props.palette().textMuted, fontVariant: ["tabular-nums"] }}
+              <If
+                when={selectedStartableTodoCards().length > 0 || batchStartProgress() !== null}
+                else={
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                    <If when={startableTodoCards().length > 0}>
+                      <View
+                        role="button"
+                        testID="briefing-v2-start-all-todos"
+                        onPress={(e) => {
+                          (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+                          void handleStartTodoCards(startableTodoCards());
+                        }}
+                        hoverStyle={{ backgroundColor: props.palette().structuralActionHoverBg }}
+                        style={{
+                          ...HOVER_TRANSITION,
+                          ...structuralActionButtonStyle(props.palette(), {
+                            compact: true,
+                            paddingHorizontal: 8,
+                            paddingVertical: 0,
+                          }),
+                          height: lh(20),
+                          gap: 3,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <SolarIcon name="play" size={9} color={props.palette().structuralActionFg} />
+                        <Text
+                          style={{
+                            fontFamily: FONT_SANS,
+                            fontSize: fs(10.5),
+                            lineHeight: lh(14, 10.5),
+                            fontWeight: "700",
+                            color: props.palette().structuralActionFg,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {t(store.locale(), "briefingV2.startAllTodos", {
+                            count: startableTodoCards().length,
+                          })}
+                        </Text>
+                      </View>
+                    </If>
+                    <If when={store.activeProjects().length > 0}>
+                      <View
+                        role="button"
+                        testID="briefing-v2-add-todo-btn"
+                        accessibilityLabel={t(store.locale(), "briefingV2.addTodoTooltip")}
+                        onPress={(e) => {
+                          (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+                          if (todoComposerOpen()) closeTodoComposer();
+                          else openTodoComposer(activeFilterProjectId());
+                        }}
+                        hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                        style={{
+                          ...HOVER_TRANSITION,
+                          height: lh(20),
+                          paddingHorizontal: 6,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 3,
+                          borderRadius: props.palette().radius.sm,
+                          borderWidth: 1,
+                          borderColor: todoComposerOpen()
+                            ? props.palette().accentBar
+                            : props.palette().lineSubtle,
+                          backgroundColor: todoComposerOpen()
+                            ? props.palette().accentTint
+                            : "transparent",
+                          cursor: "pointer",
+                          flexShrink: 0,
+                        }}
+                      >
+                        <SolarIcon
+                          name="plus"
+                          size={10}
+                          color={
+                            todoComposerOpen()
+                              ? props.palette().accentText
+                              : props.palette().textSecondary
+                          }
+                        />
+                        <Text
+                          style={{
+                            fontFamily: FONT_SANS,
+                            fontSize: fs(10.5),
+                            lineHeight: lh(14, 10.5),
+                            fontWeight: "600",
+                            color: todoComposerOpen()
+                              ? props.palette().accentText
+                              : props.palette().textSecondary,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {t(store.locale(), "briefingV2.addTodo")}
+                        </Text>
+                        <BriefingHintTooltip
+                          palette={props.palette}
+                          text={() => t(store.locale(), "briefingV2.addTodoTooltip")}
+                        />
+                      </View>
+                    </If>
+                    <Text
+                      testID="briefing-v2-active-count"
+                      style={{ fontFamily: FONT_MONO, fontSize: fs(11), lineHeight: lh(16, 11), color: props.palette().textMuted, fontVariant: ["tabular-nums"] }}
+                    >
+                      {String(activeCards().length)}
+                    </Text>
+                  </View>
+                }
               >
-                {String(activeCards().length)}
-              </Text>
+                <View
+                  testID="briefing-v2-batch-start-bar"
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    minWidth: 0,
+                    flexShrink: 1,
+                  }}
+                >
+                  <If when={batchStartProgress() === null}>
+                    <Text
+                      testID="briefing-v2-batch-start-count"
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(10.5),
+                        lineHeight: lh(14, 10.5),
+                        color: props.palette().textMuted,
+                        fontVariant: ["tabular-nums"],
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {t(store.locale(), "briefingV2.batchMergeSelected", {
+                        count: selectedStartableTodoCards().length,
+                      })}
+                    </Text>
+                    <View
+                      role="button"
+                      testID="briefing-v2-batch-start-clear"
+                      onPress={(e) => {
+                        (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+                        clearTodoSelection();
+                      }}
+                      hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                      style={{
+                        ...HOVER_TRANSITION,
+                        height: lh(20),
+                        paddingHorizontal: 5,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: props.palette().radius.sm,
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), lineHeight: lh(14, 10.5), color: props.palette().textMuted }}>
+                        {t(store.locale(), "briefingV2.clearSelection")}
+                      </Text>
+                    </View>
+                  </If>
+                  <View
+                    role="button"
+                    testID="briefing-v2-batch-start-confirm"
+                    accessibilityState={{
+                      disabled: batchStartProgress() !== null || selectedStartableTodoCards().length === 0,
+                      busy: batchStartProgress() !== null,
+                    }}
+                    onPress={(e) => {
+                      (e as unknown as { stopPropagation?: () => void })?.stopPropagation?.();
+                      if (batchStartProgress() !== null) return;
+                      void handleStartTodoCards(selectedStartableTodoCards());
+                    }}
+                    hoverStyle={
+                      batchStartProgress() !== null
+                        ? undefined
+                        : { backgroundColor: props.palette().structuralActionHoverBg }
+                    }
+                    style={{
+                      ...structuralActionButtonStyle(props.palette(), {
+                        disabled: batchStartProgress() !== null || selectedStartableTodoCards().length === 0,
+                        compact: true,
+                        paddingHorizontal: 8,
+                        paddingVertical: 0,
+                      }),
+                      height: lh(20),
+                      gap: 4,
+                    }}
+                  >
+                    <If
+                      when={batchStartProgress() !== null}
+                      else={<SolarIcon name="play" size={9} color={props.palette().structuralActionFg} />}
+                    >
+                      <AnnaSpinner size={9} color={props.palette().structuralActionFg} />
+                    </If>
+                    <Text
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(10.5),
+                        lineHeight: lh(14, 10.5),
+                        fontWeight: "700",
+                        color: props.palette().structuralActionFg,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {batchStartProgress() !== null
+                        ? t(store.locale(), "briefingV2.batchStartRunning", {
+                            done: batchStartProgress()!.done,
+                            total: batchStartProgress()!.total,
+                          })
+                        : t(store.locale(), "briefingV2.batchStartConfirm", {
+                            count: selectedStartableTodoCards().length,
+                          })}
+                    </Text>
+                  </View>
+                </View>
+              </If>
             }
           >
             <View
@@ -3108,6 +4446,282 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
             </View>
           </If>
         </View>
+
+        {/* Inline Quick-Add Todo C-card Composer: single-line title + Enter instant save; project/spec/checklist/isolation folded under "⋯ More" */}
+        <If when={todoComposerOpen()}>
+          <View
+            testID="briefing-v2-todo-composer"
+            style={{
+              backgroundColor: chrome().chipBg,
+              borderWidth: 1,
+              borderColor: props.palette().lineDefault,
+              borderRadius: props.palette().radius.sm,
+              padding: 7,
+              gap: 6,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+              <View
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  backgroundColor: props.palette().bgInput,
+                  borderWidth: 1,
+                  borderColor: props.palette().lineSubtle,
+                  borderRadius: props.palette().radius.sm,
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                }}
+              >
+                <Input
+                  testID="briefing-v2-todo-title-input"
+                  value={todoDraftTitle()}
+                  placeholder={t(store.locale(), "briefingV2.todoTitlePlaceholder")}
+                  submitBehavior="submit"
+                  onChange={(e) => todoDraftTitle.set(e.value)}
+                  onSubmit={() => {
+                    if (creatingTodo() || !todoDraftTitle().trim() || !resolvedTodoComposerProjectId()) return;
+                    void handleCreateTodo();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") closeTodoComposer();
+                  }}
+                  style={{
+                    fontFamily: FONT_SANS,
+                    fontSize: fs(11.5),
+                    color: props.palette().textPrimary,
+                  }}
+                />
+              </View>
+              <View
+                role="button"
+                testID="briefing-v2-todo-more-toggle"
+                accessibilityLabel={t(store.locale(), "briefingV2.todoMoreA11y")}
+                accessibilityState={{ expanded: todoMoreOpen() }}
+                onPress={() => todoMoreOpen.update((v) => !v)}
+                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  height: 24,
+                  paddingHorizontal: 6,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  borderRadius: props.palette().radius.sm,
+                  borderWidth: 1,
+                  borderColor: todoMoreOpen()
+                    ? props.palette().lineDefault
+                    : props.palette().lineSubtle,
+                  backgroundColor: todoMoreOpen()
+                    ? props.palette().bgSurface
+                    : "transparent",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <SolarIcon
+                  name="more-horizontal"
+                  size={12}
+                  color={todoMoreOpen() ? props.palette().textPrimary : props.palette().textMuted}
+                />
+                <Text
+                  style={{
+                    fontFamily: FONT_SANS,
+                    fontSize: fs(10.5),
+                    color: todoMoreOpen() ? props.palette().textPrimary : props.palette().textMuted,
+                  }}
+                >
+                  {t(store.locale(), "briefingV2.todoMore")}
+                </Text>
+              </View>
+              <View
+                role="button"
+                testID="briefing-v2-todo-submit"
+                accessibilityState={{
+                  disabled: creatingTodo() || !todoDraftTitle().trim() || !resolvedTodoComposerProjectId(),
+                }}
+                onPress={() => {
+                  if (creatingTodo() || !todoDraftTitle().trim() || !resolvedTodoComposerProjectId()) return;
+                  void handleCreateTodo();
+                }}
+                hoverStyle={
+                  creatingTodo() || !todoDraftTitle().trim()
+                    ? undefined
+                    : { backgroundColor: props.palette().structuralActionHoverBg }
+                }
+                style={{
+                  ...HOVER_TRANSITION,
+                  ...structuralActionButtonStyle(props.palette(), {
+                    compact: true,
+                    disabled: creatingTodo() || !todoDraftTitle().trim() || !resolvedTodoComposerProjectId(),
+                  }),
+                  height: 24,
+                  paddingHorizontal: 9,
+                  flexShrink: 0,
+                }}
+              >
+                <Text
+                  style={{
+                    fontFamily: FONT_SANS,
+                    fontSize: fs(10.5),
+                    fontWeight: "700",
+                    color: props.palette().structuralActionFg,
+                  }}
+                >
+                  {creatingTodo()
+                    ? t(store.locale(), "briefingV2.todoCreating")
+                    : t(store.locale(), "briefingV2.todoCreateSubmit")}
+                </Text>
+              </View>
+              <View
+                role="button"
+                testID="briefing-v2-todo-cancel"
+                accessibilityLabel={t(store.locale(), "briefingV2.todoCancel")}
+                onPress={closeTodoComposer}
+                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  width: 24,
+                  height: 24,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: props.palette().radius.sm,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <SolarIcon name="close" size={11} color={props.palette().textMuted} />
+              </View>
+            </View>
+            <If when={todoMoreOpen()}>
+              <View testID="briefing-v2-todo-more-panel" style={{ gap: 6 }}>
+                <If when={!activeFilterProjectId() && sortedFilterProjects().length > 1}>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+                    <Each of={sortedFilterProjects()} key={(p) => p.id}>
+                      {(projAcc) => {
+                        const p = () => projAcc();
+                        const isPicked = () => resolvedTodoComposerProjectId() === p().id;
+                        return (
+                          <View
+                            role="button"
+                            testID={`briefing-v2-todo-proj-${p().id}`}
+                            onPress={() => todoDraftProjectId.set(p().id)}
+                            hoverStyle={isPicked() ? undefined : { backgroundColor: props.palette().bgHover }}
+                            style={{
+                              ...HOVER_TRANSITION,
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: props.palette().radius.pill,
+                              borderWidth: 1,
+                              borderColor: isPicked() ? props.palette().accentBar : props.palette().lineSubtle,
+                              backgroundColor: isPicked() ? props.palette().accentTint : "transparent",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontFamily: FONT_SANS,
+                                fontSize: fs(10.5),
+                                fontWeight: isPicked() ? "600" : "500",
+                                color: isPicked() ? props.palette().accentText : props.palette().textSecondary,
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {p().name}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+                <View
+                  style={{
+                    backgroundColor: props.palette().bgInput,
+                    borderWidth: 1,
+                    borderColor: props.palette().lineSubtle,
+                    borderRadius: props.palette().radius.sm,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Input
+                    testID="briefing-v2-todo-spec-input"
+                    value={todoDraftSpec()}
+                    placeholder={t(store.locale(), "briefingV2.todoSpecPlaceholder")}
+                    onChange={(e) => todoDraftSpec.set(e.value)}
+                    style={{
+                      fontFamily: FONT_SANS,
+                      fontSize: fs(11),
+                      color: props.palette().textPrimary,
+                    }}
+                  />
+                </View>
+                <View
+                  style={{
+                    backgroundColor: props.palette().bgInput,
+                    borderWidth: 1,
+                    borderColor: props.palette().lineSubtle,
+                    borderRadius: props.palette().radius.sm,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Input
+                    testID="briefing-v2-todo-checklist-input"
+                    value={todoDraftChecklist()}
+                    placeholder={t(store.locale(), "briefingV2.todoChecklistPlaceholder")}
+                    onChange={(e) => todoDraftChecklist.set(e.value)}
+                    style={{
+                      fontFamily: FONT_SANS,
+                      fontSize: fs(11),
+                      color: props.palette().textPrimary,
+                    }}
+                  />
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  {(["auto", "worktree", "direct"] as const).map((mode) => {
+                    const active = () => todoDraftIsolation() === mode;
+                    const labelKey =
+                      mode === "auto"
+                        ? "briefingV2.todoAutoMode"
+                        : mode === "worktree"
+                          ? "briefingV2.todoWorktreeMode"
+                          : "briefingV2.todoDirectMode";
+                    return (
+                      <View
+                        role="button"
+                        testID={`briefing-v2-todo-iso-${mode}`}
+                        onPress={() => todoDraftIsolation.set(mode)}
+                        hoverStyle={active() ? undefined : { backgroundColor: props.palette().bgHover }}
+                        style={{
+                          ...HOVER_TRANSITION,
+                          paddingHorizontal: 6,
+                          paddingVertical: 2,
+                          borderRadius: props.palette().radius.sm,
+                          borderWidth: 1,
+                          borderColor: active() ? props.palette().lineDefault : "transparent",
+                          backgroundColor: active() ? props.palette().bgSurface : "transparent",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontFamily: FONT_MONO,
+                            fontSize: fs(10),
+                            color: active() ? props.palette().textPrimary : props.palette().textMuted,
+                          }}
+                        >
+                          {t(store.locale(), labelKey)}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+            </If>
+          </View>
+        </If>
 
         <If when={Boolean(mergeErrorMsg())}>
           <View
@@ -3413,9 +5027,9 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
             </View>
           </View>
 
-          {/* B2: Pending Release Projects — strictly 1 clean line per project (~36px) */}
+          {/* B2: Pending Release Projects — clickable row opening Release Matrix; exposes version transition, diff commits & channel pills; right side keeps only timeline icon */}
           <If when={pendingReleaseGroups().length > 0}>
-            <View testID="briefing-v2-pending-rows" style={{ gap: 2 }}>
+            <View testID="briefing-v2-pending-rows" style={{ gap: 4 }}>
               <Each of={pendingReleaseGroups()} key={(g) => g.projectId}>
                 {(groupAcc) => {
                   const grp = () => groupAcc();
@@ -3426,127 +5040,227 @@ export function BriefingV2Board(props: BriefingV2BoardProps) {
                       packagingProjectIds(),
                       { milestoneOnly: grp().milestoneOnly, multiProfile: true },
                     );
-                  const pendingSummaryText = () =>
-                    formatOuterPendingReleaseSummary(
-                      store.locale(),
+                  const details = () =>
+                    summarizePendingReleaseCardDetails(
                       grp().cards.length,
                       grp().releaseSync,
-                      btnState().busy,
+                      store.locale(),
                     );
-                  const isPackagingOnly = () =>
-                    btnState().busy && !grp().syncOverview.hasBehind;
+                  const diffCommitsText = () => {
+                    const n = details().diffCommits;
+                    if (n !== null && n > 0) {
+                      return t(
+                        store.locale(),
+                        n === 1 ? "briefingV2.pendingDiffCommits" : "briefingV2.pendingDiffCommitsPlural",
+                        { count: n },
+                      );
+                    }
+                    return "";
+                  };
+                  const fallbackSummaryText = () =>
+                    !details().versionLabel && !diffCommitsText()
+                      ? formatOuterPendingReleaseSummary(
+                          store.locale(),
+                          grp().cards.length,
+                          grp().releaseSync,
+                          btnState().busy,
+                        )
+                      : "";
+                  const pillColors = (tone: "green" | "amber" | "accent" | "muted") => {
+                    const p = props.palette();
+                    if (tone === "green") return { fg: p.greenText, bg: p.greenTint };
+                    if (tone === "amber") return { fg: p.amberText, bg: p.amberTint };
+                    if (tone === "accent") return { fg: p.accentText, bg: p.accentTint };
+                    return { fg: p.textMuted, bg: p.bgHover };
+                  };
                   return (
                     <View
+                      role="button"
                       testID={`briefing-v2-pending-release-project-${grp().projectId}`}
+                      accessibilityLabel={t(store.locale(), "briefingV2.pendingOpenMatrixA11y", {
+                        name: grp().project?.name || grp().projectId,
+                      })}
+                      onPress={() => store.openReleaseMatrixView(grp().projectId)}
                       hoverStyle={{ backgroundColor: props.palette().bgHover }}
                       style={{
                         ...HOVER_TRANSITION,
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        height: 36,
+                        flexDirection: "column",
+                        gap: 6,
                         marginHorizontal: -BRIEFING_HOVER_OUTSET_X,
                         paddingHorizontal: BRIEFING_HOVER_OUTSET_X,
+                        paddingVertical: 7,
                         borderRadius: props.palette().radius.sm,
+                        cursor: "pointer",
                       }}
                     >
-                      {/* Left: Project icon + Project name + Ultra-concise count — strictly 1 line */}
+                      {/* Row 1: Project badge + version transition + diff commits (+ live packaging indicator) | Right: timeline icon only */}
                       <View
-                        role="button"
-                        testID={`briefing-v2-pending-proj-open-${grp().projectId}`}
-                        onPress={() => store.openReleaseMatrixView(grp().projectId)}
                         style={{
                           flexDirection: "row",
                           alignItems: "center",
-                          gap: 6,
-                          flex: 1,
-                          minWidth: 0,
-                          height: 36,
-                          cursor: "pointer",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          minHeight: 24,
                         }}
                       >
-                        {renderProjectBadge(() => grp().project, () => grp().projectId, {
-                          inline: true,
-                        })}
-                        <If when={Boolean(pendingSummaryText())}>
-                          <Text
-                            testID={`briefing-v2-pending-summary-${grp().projectId}`}
-                            style={{
-                              fontFamily: FONT_MONO,
-                              fontSize: fs(10.5),
-                              color: isPackagingOnly()
-                                ? props.palette().accentText
-                                : props.palette().textMuted,
-                              fontVariant: ["tabular-nums"],
-                              numberOfLines: 1,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {pendingSummaryText()}
-                          </Text>
-                        </If>
-                      </View>
-
-                      {/* Right: ONLY two clean buttons — 「时间线 ›」 + 「去发版」 */}
-                      <View
-                        testID={`briefing-v2-pending-header-actions-${grp().projectId}`}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}
-                      >
-                        {renderTimelineEntryButton(
-                          () => grp().projectId,
-                          () => grp().project?.name || grp().projectId,
-                        )}
                         <View
-                          role="button"
-                          testID={`briefing-v2-confirm-release-${grp().projectId}`}
-                          accessibilityState={{ busy: btnState().busy }}
-                          onPress={() => store.openReleaseMatrixView(grp().projectId)}
-                          hoverStyle={{ backgroundColor: props.palette().structuralActionHoverBg }}
-                          style={structuralActionButtonStyle(props.palette(), {
-                            compact: true,
-                            paddingHorizontal: 10,
-                            paddingVertical: 3,
-                          })}
+                          testID={`briefing-v2-pending-proj-open-${grp().projectId}`}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 6,
+                            flex: 1,
+                            minWidth: 0,
+                          }}
                         >
-                          <If when={btnState().busy}>
-                            <AnnaSpinner
-                              size={10}
-                              color={props.palette().structuralActionFg}
-                              testID={`briefing-v2-confirm-release-spinner-${grp().projectId}`}
-                            />
+                          {renderProjectBadge(() => grp().project, () => grp().projectId, {
+                            inline: true,
+                          })}
+                          <If when={Boolean(details().versionLabel)}>
+                            <Text
+                              testID={`briefing-v2-pending-version-${grp().projectId}`}
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10.5),
+                                fontWeight: "600",
+                                color: details().nextVersion
+                                  ? props.palette().textPrimary
+                                  : props.palette().textMuted,
+                                fontVariant: ["tabular-nums"],
+                                numberOfLines: 1,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {details().versionLabel}
+                            </Text>
                           </If>
-                          <If
-                            when={btnState().busy}
-                            else={
-                              <Text
-                                style={{
-                                  fontFamily: FONT_SANS,
-                                  fontSize: fs(11),
-                                  lineHeight: Math.max(15, Math.round(lh(15))),
-                                  fontWeight: "700",
-                                  color: props.palette().structuralActionFg,
-                                  numberOfLines: 1,
-                                }}
-                              >
-                                {t(store.locale(), "briefingV2.goRelease")}
-                              </Text>
-                            }
-                          >
-                            <ReleaseButtonMarquee
-                              items={() => packagingItemsForProject(grp().projectId)}
-                              color={() => props.palette().structuralActionFg}
-                              fallbackLabel={() => t(store.locale(), "briefingV2.releasing")}
-                              windowVisible={
-                                typeof store.windowVisible === "function"
-                                  ? store.windowVisible
-                                  : undefined
-                              }
-                              testIDPrefix={`briefing-v2-release-btn-${grp().projectId}`}
-                            />
+                          <If when={Boolean(diffCommitsText())}>
+                            <Text
+                              testID={`briefing-v2-pending-commits-${grp().projectId}`}
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10.5),
+                                fontWeight: "600",
+                                color: props.palette().amberText,
+                                fontVariant: ["tabular-nums"],
+                                numberOfLines: 1,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {diffCommitsText()}
+                            </Text>
+                          </If>
+                          <If when={Boolean(fallbackSummaryText())}>
+                            <Text
+                              testID={`briefing-v2-pending-summary-${grp().projectId}`}
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10.5),
+                                color: props.palette().textMuted,
+                                fontVariant: ["tabular-nums"],
+                                numberOfLines: 1,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {fallbackSummaryText()}
+                            </Text>
+                          </If>
+                          <If when={btnState().busy}>
+                            <View
+                              testID={`briefing-v2-packaging-pill-${grp().projectId}`}
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                gap: 4,
+                                paddingHorizontal: 6,
+                                paddingVertical: 1,
+                                borderRadius: props.palette().radius.sm,
+                                backgroundColor: props.palette().accentTint,
+                                flexShrink: 0,
+                              }}
+                            >
+                              <AnnaSpinner
+                                size={9}
+                                color={props.palette().accentText}
+                                testID={`briefing-v2-confirm-release-spinner-${grp().projectId}`}
+                              />
+                              <ReleaseButtonMarquee
+                                items={() => packagingItemsForProject(grp().projectId)}
+                                color={() => props.palette().accentText}
+                                fallbackLabel={() => t(store.locale(), "briefingV2.releasing")}
+                                windowVisible={
+                                  typeof store.windowVisible === "function"
+                                    ? store.windowVisible
+                                    : undefined
+                                }
+                                testIDPrefix={`briefing-v2-release-btn-${grp().projectId}`}
+                              />
+                            </View>
                           </If>
                         </View>
+
+                        {/* Right: restrained icon-only Timeline entry (tooltip + stopPropagation) */}
+                        <View
+                          testID={`briefing-v2-pending-header-actions-${grp().projectId}`}
+                          style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}
+                        >
+                          {renderTimelineEntryButton(
+                            () => grp().projectId,
+                            () => grp().project?.name || grp().projectId,
+                            { iconOnly: true },
+                          )}
+                        </View>
                       </View>
+
+                      {/* Row 2: Compact per-channel pipeline status pills */}
+                      <If when={details().channelPills.length > 0}>
+                        <View
+                          testID={`briefing-v2-pending-channels-${grp().projectId}`}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 5,
+                            paddingLeft: 1,
+                          }}
+                        >
+                          <Each of={details().channelPills} key={(ch) => ch.id}>
+                            {(pillAcc) => {
+                              const pill = () => pillAcc();
+                              const colors = () => pillColors(pill().tone);
+                              return (
+                                <View
+                                  testID={`briefing-v2-pending-ch-${grp().projectId}-${pill().id}`}
+                                  style={{
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    gap: 3,
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 1.5,
+                                    borderRadius: props.palette().radius.sm,
+                                    backgroundColor: colors().bg,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontFamily: FONT_MONO,
+                                      fontSize: fs(10),
+                                      lineHeight: lh(13),
+                                      fontWeight: pill().hasPending ? "600" : "500",
+                                      color: colors().fg,
+                                      numberOfLines: 1,
+                                    }}
+                                  >
+                                    {`${pill().shortLabel} ${pill().statusLabel}`}
+                                  </Text>
+                                </View>
+                              );
+                            }}
+                          </Each>
+                        </View>
+                      </If>
                     </View>
                   );
                 }}

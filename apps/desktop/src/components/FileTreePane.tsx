@@ -379,6 +379,7 @@ export function FileTreePane(props: FileTreePaneProps) {
                     ...HOVER_TRANSITION,
                     paddingHorizontal: 7,
                     paddingVertical: 3,
+                    borderRadius: props.palette().radius.sm,
                     backgroundColor: isCurrent()
                       ? props.palette().bgActive
                       : props.palette().bgSurface,

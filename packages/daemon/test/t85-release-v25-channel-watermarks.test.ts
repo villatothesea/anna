@@ -951,14 +951,14 @@ describe("T85: ANNA Release V2.5 Multi-Channel Watermarks, 3-Tier Sniffing, Reco
     expect(rootApk?.strictPaths).toBe(true);
     expect(isStrictPathsChannel(rootApk)).toBe(true);
 
-    // 1) C-094 scenario: apps/desktop/** + scripts/launch-showcase.ps1 -> ONLY desktop, NEVER mobile-apk or mobile-ota
+    // 1) C-094 scenario: apps/desktop/** + scripts/launch-showcase.ps1 -> ONLY desktop & public, NEVER mobile-apk or mobile-ota
     const c094 = inferCardAffectedChannels(
       rootChannels,
       ["apps/desktop/src/App.tsx", "scripts/launch-showcase.ps1"],
       matchWithBunGlob,
     );
     expect(c094.autoExempt).toBe(false);
-    expect(c094.affectedChannels).toEqual(["desktop"]);
+    expect(c094.affectedChannels).toEqual(["desktop", "public"]);
     expect(c094.affectedChannels).not.toContain("mobile-apk");
 
     // 2) C-086 scenario: entire card touches only apps/website/** -> NEVER hits strictPaths mobile-apk
@@ -968,7 +968,7 @@ describe("T85: ANNA Release V2.5 Multi-Channel Watermarks, 3-Tier Sniffing, Reco
       matchWithBunGlob,
     );
     expect(c086.affectedChannels).not.toContain("mobile-apk");
-    expect(c086.affectedChannels).toEqual(["desktop", "mobile-ota"]);
+    expect(c086.affectedChannels).toEqual(["desktop", "public", "mobile-ota"]);
 
     // 2b) Legacy manifest WITHOUT explicit strictPaths on mobile-apk / ios still protects native shell channels
     const legacyNoFlagChannels: ReleaseProfileDTO[] = [

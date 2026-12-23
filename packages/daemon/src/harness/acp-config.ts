@@ -8,7 +8,7 @@
  * while ANNA may hold either the base id (`gemini-4-neon`) or a legacy merged id (`gemini-4-neon-high`).
  * Unknown ids never throw: they resolve to "keep the session default" plus a warning.
  */
-import type { ThinkingLevel } from "@anna/shared";
+import type { CliDriverId, ThinkingLevel } from "@anna/shared";
 
 export interface AcpConfigSelectOption {
   value: string;
@@ -47,7 +47,7 @@ export function flattenSelectOptions(raw: unknown): AcpConfigSelectOption[] {
 
 export function findConfigOption(
   configOptions: readonly AcpConfigOptionLike[] | null | undefined,
-  category: "model" | "thought_level",
+  category: "model" | "thought_level" | "mode",
 ): AcpConfigOptionLike | null {
   if (!configOptions) return null;
   return (
@@ -55,6 +55,94 @@ export function findConfigOption(
     configOptions.find((o) => o.id === category && o.type !== "boolean") ??
     null
   );
+}
+
+export interface AcpSessionModesLike {
+  currentModeId?: string | null;
+  availableModes?: Array<{ id?: string; modeId?: string; name?: string }>;
+}
+
+export type ModeResolution =
+  | {
+      transport: "config_option";
+      configId: string;
+      value: string;
+      currentValue: string | null;
+      warning?: string;
+    }
+  | {
+      transport: "set_mode";
+      modeId: string;
+      currentModeId: string | null;
+      warning?: string;
+    }
+  | {
+      transport: null;
+      warning?: string;
+    };
+
+/**
+ * Resolves ANNA's requested `workMode` onto an ACP session's advertised `configOptions[category="mode"]`
+ * or `modes.availableModes` (`session/set_mode`).
+ * - MiniMax Code maps `code` & `work` onto ACP `"default"` and `plan` onto ACP `"plan"`.
+ * - Unknown / unsupported modes degrade gracefully to `transport: null` with a warning.
+ */
+export function resolveModeOption(
+  modeOption: AcpConfigOptionLike | null,
+  sessionModes: AcpSessionModesLike | null | undefined,
+  workMode: string | null | undefined,
+  cli?: CliDriverId,
+): ModeResolution {
+  const rawWanted = (workMode ?? "").trim();
+  if (!rawWanted) return { transport: null };
+  const lower = rawWanted.toLowerCase();
+  const candidates: string[] =
+    cli === "minimax"
+      ? lower === "plan"
+        ? ["plan"]
+        : ["default", lower]
+      : [lower];
+
+  const cfgOptions = flattenSelectOptions(modeOption?.options);
+  if (modeOption && cfgOptions.length > 0) {
+    for (const cand of candidates) {
+      const c = norm(cand);
+      const hit = cfgOptions.find((o) => norm(o.value) === c) ?? cfgOptions.find((o) => norm(o.name) === c);
+      if (hit) {
+        return {
+          transport: "config_option",
+          configId: modeOption.id,
+          value: hit.value,
+          currentValue: typeof modeOption.currentValue === "string" ? modeOption.currentValue : null,
+        };
+      }
+    }
+  }
+
+  const avail = Array.isArray(sessionModes?.availableModes) ? sessionModes.availableModes : [];
+  if (avail.length > 0) {
+    for (const cand of candidates) {
+      const c = norm(cand);
+      const hit = avail.find((m) => {
+        const id = (m.id ?? m.modeId ?? "").trim();
+        const name = (m.name ?? "").trim();
+        return (id && norm(id) === c) || (name && norm(name) === c);
+      });
+      const hitId = (hit?.id ?? hit?.modeId ?? "").trim();
+      if (hitId) {
+        return {
+          transport: "set_mode",
+          modeId: hitId,
+          currentModeId: typeof sessionModes?.currentModeId === "string" ? sessionModes.currentModeId : null,
+        };
+      }
+    }
+  }
+
+  return {
+    transport: null,
+    warning: `work mode "${rawWanted}" is not offered by this ACP agent; keeping session default`,
+  };
 }
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/[\s_.()]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");

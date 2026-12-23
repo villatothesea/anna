@@ -17,7 +17,7 @@ import { AnnaDaemon, type AnnaDaemonOptions } from "../src/daemon.ts";
 import { ContractFixtureCliDriver, type FixtureTurnHandler } from "../src/harness/driver-factory.ts";
 import type { NetworkRecoveryOptions } from "../src/orchestrator/network-recovery.ts";
 import type { StartupRecoveryOptions } from "../src/orchestrator/startup-recovery.ts";
-import type { UpgradeSpawnExecutor } from "../src/orchestrator/update-service.ts";
+import type { UpdateFetchFn, UpgradeSpawnExecutor } from "../src/orchestrator/update-service.ts";
 import type { ClipboardImageReadResult } from "../src/utils/clipboard-image.ts";
 import { execGit } from "../src/worktree/git.ts";
 
@@ -66,12 +66,15 @@ export async function createTestDaemon(options?: {
   buildMetaPath?: string | null;
   prebuiltDir?: string | null;
   spawnUpgrade?: UpgradeSpawnExecutor;
+  version?: string;
+  updateFetch?: UpdateFetchFn;
   networkRecoveryOptions?: NetworkRecoveryOptions;
   startupRecoveryOptions?: StartupRecoveryOptions;
   readClipboardImage?: () => Promise<ClipboardImageReadResult>;
   cargoCacheOptions?: AnnaDaemonOptions["cargoCacheOptions"];
   customToolsOptions?: AnnaDaemonOptions["customToolsOptions"];
   visualReviewOptions?: AnnaDaemonOptions["visualReviewOptions"];
+  featureFlags?: AnnaDaemonOptions["featureFlags"];
 }): Promise<TestEnv> {
   const tempRoot = createTempDir("anna-e2e-");
   const annaHome = join(tempRoot, ".anna");
@@ -91,12 +94,15 @@ export async function createTestDaemon(options?: {
     buildMetaPath: options?.buildMetaPath,
     prebuiltDir: options?.prebuiltDir,
     spawnUpgrade: options?.spawnUpgrade,
+    version: options?.version,
+    updateFetch: options?.updateFetch,
     networkRecoveryOptions,
     startupRecoveryOptions: options?.startupRecoveryOptions,
     readClipboardImage: options?.readClipboardImage,
     cargoCacheOptions: options?.cargoCacheOptions,
     customToolsOptions: options?.customToolsOptions,
     visualReviewOptions: options?.visualReviewOptions,
+    featureFlags: options?.featureFlags,
   });
 
   if (useFixtures) {

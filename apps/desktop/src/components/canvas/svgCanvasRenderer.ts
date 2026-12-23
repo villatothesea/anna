@@ -76,6 +76,12 @@ export interface SvgRenderOptions {
   panX?: number;
   panY?: number;
   padding?: number;
+  /** `"fit"` (default) multiplies viewport fit ratio by `zoom`; `"actual"` treats `zoom` as direct logical 1:1 scale. */
+  scaleMode?: "fit" | "actual";
+  /** Minimum baseline scale in `"fit"` mode so dense diagrams never shrink into unreadable ant-sized text. */
+  minFitScale?: number;
+  /** Alignment when scaled content exceeds the viewport (defaults to `"center"`). */
+  alignOverflow?: "center" | "top-center" | "top-left";
   /** Native 0..1 looping animated value for GPU-thread flow particles & pulse/spin/float animations. */
   phase?: AnimatedValue | null;
   reducedMotion?: boolean;
@@ -552,7 +558,31 @@ function estimateNodeBounds(node: SvgNode): { minX: number; minY: number; maxX: 
     const x = parseNumber(node.attrs.x, 0);
     const y = parseNumber(node.attrs.y, 0);
     const fs = parseNumber(node.attrs["font-size"], 14);
-    const len = Math.max(1, node.text.trim().length) * fs * 0.6;
+    const tspans = node.children.filter((c) => c.tag === "tspan");
+    if (tspans.length > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let curY = y;
+      for (const ts of tspans) {
+        const tx = ts.attrs.x !== undefined ? parseNumber(ts.attrs.x, x) : x;
+        const dy = ts.attrs.dy ? parseNumber(ts.attrs.dy, 0) : 0;
+        curY =
+          ts.attrs.y !== undefined
+            ? parseNumber(ts.attrs.y, curY)
+            : curY + (ts.attrs.dy?.endsWith("em") ? dy * fs : dy);
+        const len = Math.max(1, ts.text.trim().length) * fs * 0.65;
+        minX = Math.min(minX, tx - len * 0.5);
+        maxX = Math.max(maxX, tx + len * 0.5);
+        minY = Math.min(minY, curY - fs);
+        maxY = Math.max(maxY, curY + fs * 0.35);
+      }
+      if (Number.isFinite(minX)) {
+        return { minX, minY, maxX, maxY };
+      }
+    }
+    const len = Math.max(1, node.text.trim().length) * fs * 0.65;
     return { minX: x - len * 0.5, minY: y - fs, maxX: x + len * 0.5, maxY: y + fs * 0.35 };
   }
   return null;
@@ -1104,19 +1134,50 @@ function mapFontFamily(raw: string): string {
 export function computeSvgViewportFit(
   viewBox: { x: number; y: number; width: number; height: number },
   size: CanvasSize,
-  opts?: { zoom?: number; panX?: number; panY?: number; padding?: number },
-): { scale: number; tx: number; ty: number } {
+  opts?: {
+    zoom?: number;
+    panX?: number;
+    panY?: number;
+    padding?: number;
+    scaleMode?: "fit" | "actual";
+    minFitScale?: number;
+    alignOverflow?: "center" | "top-center" | "top-left";
+  },
+): { scale: number; fitScale: number; tx: number; ty: number } {
   const pad = opts?.padding ?? 12;
   const availW = Math.max(1, size.width - pad * 2);
   const availH = Math.max(1, size.height - pad * 2);
-  const fit = Math.min(availW / Math.max(1, viewBox.width), availH / Math.max(1, viewBox.height));
+  const fitScale = Math.min(
+    availW / Math.max(1, viewBox.width),
+    availH / Math.max(1, viewBox.height),
+  );
   const zoom = Math.max(0.25, Math.min(4, opts?.zoom ?? 1));
-  const scale = fit * zoom;
+  let scale: number;
+  if (opts?.scaleMode === "actual") {
+    scale = zoom;
+  } else {
+    const baseFit =
+      opts?.minFitScale !== undefined && fitScale < opts.minFitScale
+        ? Math.min(1.15, opts.minFitScale)
+        : fitScale;
+    scale = baseFit * zoom;
+  }
   const scaledW = viewBox.width * scale;
   const scaledH = viewBox.height * scale;
-  const tx = (size.width - scaledW) / 2 - viewBox.x * scale + (opts?.panX ?? 0);
-  const ty = (size.height - scaledH) / 2 - viewBox.y * scale + (opts?.panY ?? 0);
-  return { scale, tx, ty };
+  const align = opts?.alignOverflow ?? "center";
+
+  const baseTx =
+    align === "top-left" && scaledW > availW
+      ? pad - viewBox.x * scale
+      : (size.width - scaledW) / 2 - viewBox.x * scale;
+  const baseTy =
+    (align === "top-center" || align === "top-left") && scaledH > availH
+      ? pad - viewBox.y * scale
+      : (size.height - scaledH) / 2 - viewBox.y * scale;
+
+  const tx = baseTx + (opts?.panX ?? 0);
+  const ty = baseTy + (opts?.panY ?? 0);
+  return { scale, fitScale, tx, ty };
 }
 
 /**
@@ -1257,8 +1318,22 @@ export function drawSvgDocument(
             if (content) cx.fillText(content, txPos, curY);
           }
         } else {
-          const content = node.text.trim();
-          if (content) cx.fillText(content, baseX, baseY);
+          const rawContent = node.text.trim();
+          if (rawContent) {
+            if (rawContent.includes("\n")) {
+              const lines = rawContent.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+              const lineH = st.fontSize * 1.35;
+              const startY =
+                st.dominantBaseline === "middle"
+                  ? baseY - ((lines.length - 1) * lineH) / 2
+                  : baseY;
+              for (let idx = 0; idx < lines.length; idx++) {
+                cx.fillText(lines[idx]!, baseX, startY + idx * lineH);
+              }
+            } else {
+              cx.fillText(rawContent, baseX, baseY);
+            }
+          }
         }
       }
       cx.restore();

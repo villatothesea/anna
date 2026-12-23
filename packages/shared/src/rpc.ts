@@ -26,6 +26,7 @@ import {
   type VisualReviewSessionDTO,
   type VisualReviewSubmissionDTO,
 } from "./visual-review.ts";
+import { CLI_DRIVER_IDS } from "./domain.ts";
 import type {
   ActiveStreamSnapshotDTO,
   AgentLogItemDTO,
@@ -35,6 +36,7 @@ import type {
   AuditListCompactDTO,
   AuditListView,
   AuditTraceEntryDTO,
+  ChatQueueDeferReason,
   ChatQueueItemDTO,
   AnnaSettingsDTO,
   ArenaComparisonDTO,
@@ -63,6 +65,9 @@ import type {
   DiagnosticsBundleResultDTO,
   DiffAnnotationDTO,
   EndpointProbeResultDTO,
+  MemoryConsolidateResultDTO,
+  MemoryNodeDTO,
+  MemoryRecallHitDTO,
   EventLoopLagSampleDTO,
   ExternalCliSessionCandidateDTO,
   ExternalMcpJsonValidationResultDTO,
@@ -165,7 +170,12 @@ import type {
   PluginPackageInstallResult,
   PluginSidechatContext,
 } from "./plugin-protocol.ts";
-import type { EffectiveProjectRoleDTO, RoleGroupDTO, RoleProfileDTO } from "./orchestration.ts";
+import type {
+  EffectiveProjectRoleDTO,
+  ModelCooldownEntryDTO,
+  RoleGroupDTO,
+  RoleProfileDTO,
+} from "./orchestration.ts";
 import type {
   ChannelWatermarkStatusDTO,
   ReleaseSniffResultDTO,
@@ -182,7 +192,7 @@ import {
 // Reusable Zod Primitives
 // ============================================================================
 
-export const CliDriverIdSchema = z.enum(["claude", "antigravity", "codex", "opencode"]);
+export const CliDriverIdSchema = z.enum(CLI_DRIVER_IDS);
 /** Right-pane plugin id (`PLUGIN_ID_PATTERN` in plugin-protocol.ts). */
 export const PluginIdSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9.-]{1,62})[a-z0-9]$/);
 export const TaskChecklistStatusSchema = z.enum(["pending", "running", "review", "done"]);
@@ -296,6 +306,7 @@ export const BotModelConfigSchema = z.object({
   context: ContextWindowSchema.optional(),
   fastMode: z.boolean().optional(),
   fast: z.boolean().optional(),
+  workMode: z.string().trim().min(1).max(64).nullable().optional(),
   enableWorktree: z.boolean().optional(),
   enableHeartbeat: z.boolean().optional(),
   enableMemoryDocs: z.boolean().optional(),
@@ -895,6 +906,7 @@ export const RpcParamSchemas = {
     contextWindow: ContextWindowSchema.optional(),
     fast: z.boolean().optional(),
     fastMode: z.boolean().optional(),
+    workMode: z.string().trim().min(1).max(64).nullable().optional(),
     /** When true, immediately re-dispatch the last failed prompt (or `retryPrompt`) after switching. */
     retryLastFailed: z.boolean().optional(),
     retryPrompt: z.string().trim().min(1).optional(),
@@ -1125,6 +1137,81 @@ export const RpcParamSchemas = {
     id: z.string().min(1),
   }),
 
+  // ---- Memory V2 (L0–L3 Four-Layer Hierarchical Tree + 0-LLM Consolidate) ----
+  "memory.v2List": z
+    .object({
+      scope: z.string().max(300).optional(),
+      layer: z.enum(["l0", "l1", "l2", "l3"]).optional(),
+      domain: z
+        .enum(["coding", "ui_dev", "release", "writing", "game_design", "ops", "qa", "general"])
+        .optional(),
+      projectId: z.string().min(1).optional(),
+      includeInactive: z.boolean().optional().default(false),
+      limit: z.number().int().min(1).max(200).optional().default(200),
+    })
+    .optional()
+    .default({ includeInactive: false, limit: 200 }),
+  "memory.v2Recall": z.object({
+    query: z.string().trim().min(1).max(300),
+    scope: z.string().max(300).optional(),
+    layer: z.enum(["l0", "l1", "l2", "l3"]).optional(),
+    domain: z
+      .enum(["coding", "ui_dev", "release", "writing", "game_design", "ops", "qa", "general"])
+      .optional(),
+    topK: z.number().int().min(1).max(20).optional().default(12),
+    includeInactive: z.boolean().optional().default(false),
+  }),
+  "memory.v2Store": z.object({
+    uri: z.string().min(1).max(300).optional(),
+    layer: z.enum(["l0", "l1", "l2", "l3"]).optional(),
+    domain: z
+      .enum(["coding", "ui_dev", "release", "writing", "game_design", "ops", "qa", "general"])
+      .nullable()
+      .optional(),
+    projectId: z.string().min(1).nullable().optional(),
+    poolKind: z.enum(["bookmarks", "learnings"]).optional(),
+    title: z.string().max(200).optional(),
+    content: z.string().min(1),
+    summary: z.string().max(500).optional(),
+    category: z.string().max(60).optional(),
+    tags: z.array(z.string().min(1).max(40)).max(24).optional(),
+    ttlSeconds: z.number().int().positive().optional(),
+    expiresAt: z.number().int().positive().nullable().optional(),
+    supersedesUri: z.string().max(300).optional(),
+  }),
+  "memory.v2Update": z.object({
+    id: z.string().min(1),
+    uri: z.string().min(1).max(300).optional(),
+    layer: z.enum(["l0", "l1", "l2", "l3"]).optional(),
+    domain: z
+      .enum(["coding", "ui_dev", "release", "writing", "game_design", "ops", "qa", "general"])
+      .nullable()
+      .optional(),
+    projectId: z.string().min(1).nullable().optional(),
+    poolKind: z.enum(["bookmarks", "learnings"]).optional(),
+    title: z.string().max(200).optional(),
+    content: z.string().min(1).optional(),
+    summary: z.string().max(500).nullable().optional(),
+    category: z.string().max(60).optional(),
+    tags: z.array(z.string().min(1).max(40)).max(24).optional(),
+  }),
+  "memory.v2Forget": z
+    .object({
+      id: z.string().min(1).optional(),
+      uri: z.string().min(1).max(300).optional(),
+    })
+    .refine((v) => Boolean(v.id || v.uri), {
+      message: "Either id or uri is required",
+    }),
+  "memory.v2Consolidate": z
+    .object({
+      scope: z.string().max(300).optional(),
+      dryRun: z.boolean().optional().default(false),
+      similarityThreshold: z.number().min(0.25).max(1).optional(),
+    })
+    .optional()
+    .default({ dryRun: false }),
+
   // ---- Delta Extensions: Worktree & Local FS Read-Only Panel ----
   "worktree.listFiles": z.object({
     subAgentId: z.string().min(1),
@@ -1250,6 +1337,7 @@ export const RpcParamSchemas = {
         thinking: ThinkingLevelSchema.optional(),
         contextWindow: ContextWindowSchema.optional(),
         fastMode: z.boolean().optional(),
+        workMode: z.string().trim().min(1).max(64).nullable().optional(),
         systemPrompt: z.string().optional(),
         permissionMode: PermissionModeSchema.optional(),
         customAvatarUrl: z.string().nullable().optional(),
@@ -1265,6 +1353,7 @@ export const RpcParamSchemas = {
           defaultThinking: ThinkingLevelSchema.optional(),
           defaultContext: ContextWindowSchema.optional(),
           defaultFast: z.boolean().optional(),
+          defaultWorkMode: z.string().trim().min(1).max(64).nullable().optional(),
         }),
       )
       .optional(),
@@ -1328,6 +1417,14 @@ export const RpcParamSchemas = {
     strictMemoryInjectionGuard: z.boolean().optional(),
     allowProxyEnvInAnnaYaml: z.boolean().optional(),
   }),
+  "orchestration.listCooldowns": z.object({}).optional().default({}),
+  "orchestration.clearCooldowns": z
+    .object({
+      cli: CliDriverIdSchema.optional(),
+      modelId: z.string().trim().min(1).max(160).optional(),
+    })
+    .optional()
+    .default({}),
   "roleProfile.list": z.object({}).optional().default({}),
   "roleProfile.create": z.object({
     id: z.string().trim().min(1).max(80).optional(),
@@ -1719,6 +1816,7 @@ export const RpcParamSchemas = {
       statuses: z
         .array(
           z.enum([
+            "todo",
             "running",
             "blocked",
             "waiting",
@@ -1739,6 +1837,85 @@ export const RpcParamSchemas = {
   "taskCard.get": z.object({
     cardId: z.string().min(1),
   }),
+  "taskCard.createTodo": z.object({
+    projectId: z.string().min(1),
+    title: z.string().trim().min(1).max(200),
+    goalSummary: z.string().trim().max(400).nullable().optional(),
+    specMd: z.string().max(40_000).nullable().optional(),
+    kind: z.enum(["code", "non_code", "research", "ops"]).optional(),
+    checklist: z
+      .array(
+        z.union([
+          z.string().trim().min(1).max(200),
+          z.object({
+            title: z.string().trim().min(1).max(200),
+            summary: z.string().trim().max(200).optional(),
+          }),
+        ]),
+      )
+      .max(30)
+      .optional(),
+    roleId: z.string().trim().min(1).max(80).nullable().optional(),
+    workerCode: z.string().trim().min(1).max(60).nullable().optional(),
+    isolationMode: IsolationModeSchema.nullable().optional(),
+    cliDriver: CliDriverIdSchema.nullable().optional(),
+    modelId: z.string().trim().min(1).max(120).nullable().optional(),
+    thinking: ThinkingLevelSchema.nullable().optional(),
+    allowedPaths: z.array(z.string().trim().min(1).max(260)).max(32).optional(),
+  }),
+  "taskCard.updateTodo": z.object({
+    cardId: z.string().min(1),
+    title: z.string().trim().min(1).max(200).optional(),
+    goalSummary: z.string().trim().max(400).nullable().optional(),
+    specMd: z.string().max(40_000).nullable().optional(),
+    kind: z.enum(["code", "non_code", "research", "ops"]).optional(),
+    checklist: z
+      .array(
+        z.union([
+          z.string().trim().min(1).max(200),
+          z.object({
+            id: z.string().trim().min(1).optional(),
+            title: z.string().trim().min(1).max(200),
+            summary: z.string().trim().max(200).optional(),
+          }),
+        ]),
+      )
+      .max(30)
+      .optional(),
+    roleId: z.string().trim().min(1).max(80).nullable().optional(),
+    workerCode: z.string().trim().min(1).max(60).nullable().optional(),
+    isolationMode: IsolationModeSchema.nullable().optional(),
+    cliDriver: CliDriverIdSchema.nullable().optional(),
+    modelId: z.string().trim().min(1).max(120).nullable().optional(),
+    thinking: ThinkingLevelSchema.nullable().optional(),
+    allowedPaths: z.array(z.string().trim().min(1).max(260)).max(32).nullable().optional(),
+  }),
+  "taskCard.discardTodo": z.object({
+    cardId: z.string().min(1),
+    reason: z.string().trim().max(240).optional(),
+  }),
+  "taskCard.startTodo": z.object({
+    cardId: z.string().min(1),
+    roleId: z.string().trim().min(1).max(80).optional(),
+    workerCode: z.string().trim().min(1).max(60).optional(),
+    subAgentId: z.string().trim().min(1).optional(),
+    isolationMode: IsolationModeSchema.optional(),
+    cliDriver: CliDriverIdSchema.optional(),
+    modelId: z.string().trim().min(1).max(120).optional(),
+    thinking: ThinkingLevelSchema.optional(),
+    allowedPaths: z.array(z.string().trim().min(1).max(260)).max(32).optional(),
+    forceNewSlot: z.boolean().optional(),
+    autoStart: z.boolean().optional(),
+  }),
+  "taskCard.startTodos": z
+    .object({
+      cardIds: z.array(z.string().min(1)).min(1).max(30).optional(),
+      projectId: z.string().min(1).optional(),
+      forceNewSlot: z.boolean().optional(),
+      autoStart: z.boolean().optional(),
+    })
+    .optional()
+    .default({}),
   "taskCard.archiveExempt": z.object({
     cardId: z.string().min(1),
     channels: z.array(z.string().trim().min(1).max(60)).max(16).optional(),
@@ -2734,6 +2911,10 @@ export const RpcParamSchemas = {
     .object({
       targetUrl: z.string().trim().min(1).max(VISUAL_REVIEW_LIMITS.maxTargetChars).optional(),
       targetDir: z.string().trim().min(1).max(VISUAL_REVIEW_LIMITS.maxTargetChars).optional(),
+      targetNshDir: z.string().trim().min(1).max(VISUAL_REVIEW_LIMITS.maxTargetChars).optional(),
+      nshEntry: z.string().trim().min(1).max(240).optional(),
+      nshMode: z.enum(["native", "web"]).optional(),
+      browserMode: z.enum(["default", "app"]).optional(),
       conversationKey: z
         .string()
         .trim()
@@ -2752,9 +2933,14 @@ export const RpcParamSchemas = {
       openBrowserApp: z.boolean().optional(),
       autoSendToConversation: z.boolean().optional().default(false),
     })
-    .refine((v) => Boolean(v.targetUrl) !== Boolean(v.targetDir), {
-      message: "Specify exactly one of targetUrl or targetDir",
-    }),
+    .refine(
+      (v) =>
+        [Boolean(v.targetUrl), Boolean(v.targetDir), Boolean(v.targetNshDir)].filter(Boolean)
+          .length === 1,
+      {
+        message: "Specify exactly one of targetUrl, targetDir, or targetNshDir",
+      },
+    ),
   "visualReview.list": z
     .object({
       conversationKey: z
@@ -2967,8 +3153,10 @@ export interface RpcResultMap {
     message: MessageDTO | null;
     turnId: string | null;
     queued: ChatQueueItemDTO | null;
-    /** True when a steer request arrived while the active turn was already streaming reply text and was downgraded to priority queue. */
+    /** True when a steer request was safely downgraded to priority queue without aborting the active turn. */
     deferredToQueue?: boolean;
+    /** Structured reason when `deferredToQueue` is true (`replying` | `settling` | `driver_no_mid_turn_steer`). */
+    deferReason?: ChatQueueDeferReason;
   };
   "chat.newSession": {
     channel: "anna" | "project";
@@ -2994,8 +3182,10 @@ export interface RpcResultMap {
     conversationKey: string;
     items: ChatQueueItemDTO[];
     promoted: boolean;
-    /** True when promoting while the active turn was already streaming reply text moved the item to queue head without aborting. */
+    /** True when promoting safely moved the item to priority queue head without aborting the active turn. */
     deferredToQueue?: boolean;
+    /** Structured reason when `deferredToQueue` is true (`replying` | `settling` | `driver_no_mid_turn_steer`). */
+    deferReason?: ChatQueueDeferReason;
   };
   "chat.queue.update": { conversationKey: string; items: ChatQueueItemDTO[]; updated: boolean };
   "chat.history": { messages: MessageDTO[]; hasMore: boolean };
@@ -3006,9 +3196,11 @@ export interface RpcResultMap {
     previousCli: CliDriverId;
     previousModelId: string | null;
     previousThinking: ThinkingLevel | null;
+    previousWorkMode?: string | null;
     cli: CliDriverId;
     modelId: string | null;
     thinking: ThinkingLevel | null;
+    workMode?: string | null;
     cliChanged: boolean;
     pendingHandoff: PendingCliHandoffDTO | null;
     dividerMessage: MessageDTO | null;
@@ -3086,6 +3278,43 @@ export interface RpcResultMap {
   "memory.addProject": { version: number; item: ProjectMemoryItemDTO };
   "memory.updateProject": { version: number; item: ProjectMemoryItemDTO };
   "memory.deleteProject": { version: number };
+  "memory.v2List": {
+    nodes: MemoryNodeDTO[];
+    total: number;
+    l0Count: number;
+    l0Max: number;
+    v2Enabled: boolean;
+  };
+  "memory.v2Recall": {
+    hits: MemoryRecallHitDTO[];
+    query: string;
+    total: number;
+  };
+  "memory.v2Store": {
+    node: MemoryNodeDTO;
+    demotedFromL0: boolean;
+    supersededId?: string | null;
+    l0Count: number;
+    l0Max: number;
+  };
+  "memory.v2Update": {
+    node: MemoryNodeDTO;
+    demotedFromL0: boolean;
+    moved: boolean;
+    l0Count: number;
+    l0Max: number;
+  };
+  "memory.v2Forget": {
+    forgotten: boolean;
+    uri?: string;
+    id?: string;
+    l0Count: number;
+    l0Max: number;
+  };
+  "memory.v2Consolidate": MemoryConsolidateResultDTO & {
+    l0Count: number;
+    l0Max: number;
+  };
 
   // Delta Results
   "worktree.listFiles": {
@@ -3166,6 +3395,8 @@ export interface RpcResultMap {
   "theme.openDir": ThemeOpenDirResultDTO;
   "settings.get": { settings: AnnaSettingsDTO };
   "settings.update": { settings: AnnaSettingsDTO };
+  "orchestration.listCooldowns": { cooldowns: ModelCooldownEntryDTO[] };
+  "orchestration.clearCooldowns": { cleared: number; cooldowns: ModelCooldownEntryDTO[] };
   "roleProfile.list": { profiles: RoleProfileDTO[]; groups: RoleGroupDTO[] };
   "roleProfile.create": { profile: RoleProfileDTO; profiles: RoleProfileDTO[]; groups: RoleGroupDTO[] };
   "roleProfile.update": { profile: RoleProfileDTO; profiles: RoleProfileDTO[]; groups: RoleGroupDTO[] };
@@ -3300,6 +3531,15 @@ export interface RpcResultMap {
 
   "taskCard.list": { cards: TaskCardDTO[] };
   "taskCard.get": { card: TaskCardDTO };
+  "taskCard.createTodo": { card: TaskCardDTO };
+  "taskCard.updateTodo": { card: TaskCardDTO };
+  "taskCard.discardTodo": { card: TaskCardDTO };
+  "taskCard.startTodo": { card: TaskCardDTO; subAgent: SubAgentDTO; reusedExistingSlot: boolean };
+  "taskCard.startTodos": {
+    started: Array<{ card: TaskCardDTO; subAgent: SubAgentDTO; reusedExistingSlot: boolean }>;
+    failed: Array<{ cardId: string; code: string; error: string }>;
+    totalRequested: number;
+  };
   "taskCard.archiveExempt": { card: TaskCardDTO };
   "taskCard.exempt": { card: TaskCardDTO };
   "taskCard.confirmDelivery": { card: TaskCardDTO; subAgent: SubAgentDTO | null };

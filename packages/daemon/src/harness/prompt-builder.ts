@@ -1,5 +1,7 @@
 import {
   HEADLESS_UI_TEST_REDLINE_TEXT,
+  LOCAL_DEV_FEATURE_FLAG_DEFAULTS,
+  type AnnaFeatureFlags,
   type GlobalMemoryItemDTO,
   type ProjectMemoryItemDTO,
   type SubAgentDTO,
@@ -98,6 +100,8 @@ export interface AnnaProjectSummaryInput {
   activeWorkers?: AnnaWorkerStateSummary[];
   /** Compact count of merged-but-unreleased V2 task cards awaiting release (zero dynamic card lists). */
   unreleasedCardsCount?: number;
+  /** Compact count of queued Todo V2 task cards waiting to be started (no Agent spawned yet). */
+  todoCardsCount?: number;
   /** Compact Release V2.5 per-channel sync summary (e.g. `desktop:synced, mobile-ota:behind(1)`). */
   releaseSyncSummary?: string;
 }
@@ -150,7 +154,10 @@ export function buildAnnaGlobalSystemPrompt(input: {
   projectsSummary?: AnnaProjectSummaryInput[];
   /** Current user display name (read at turn time); unset → neutral「你」. */
   userName?: string | null;
+  /** Optional feature flags controlling whether V2 tool hints are advertised in the global prompt. */
+  featureFlags?: AnnaFeatureFlags;
 }): string {
+  const flags = input.featureFlags ?? LOCAL_DEV_FEATURE_FLAG_DEFAULTS;
   const mem = [...input.globalMemory].sort(byCreatedThenId);
   const redlineItems = mem.filter((m) => m.category === "redline");
   const otherItems = mem.filter((m) => m.category !== "redline");
@@ -199,15 +206,15 @@ export function buildAnnaGlobalSystemPrompt(input: {
     "- **L0 常驻感知**：从 `<state_update>` 与 `[ANNA SubAgent Auto-Wake]` 获取活跃 Worker、轮次卡（`C-xxx`）、待发版数（`unreleased=N`）、verify、增删行与交接摘要。",
     "- **Auto-Wake 收折规则**：Daemon 自动判定展开——仅纯中间过程（打回返工、继续派发下一步或项目仍有 Worker 在后台运行，且不含图片/文件/交付物/提问）会收折为单行条（此时 1~2 句作答）；验收后停下等待用户、含图片/文件/交付物/提问、或异常（含 `stall`）/决策/发版失败均自动展开完整气泡（无需手写标签，仍兼容 `[FINAL_DELIVERY]`）。",
     "- **L1 按需拉取**：首次介入项目调 `anna_read_project_context(projectId)` 懒加载计划、围栏、角色、活跃卡与待发版（项目规范在 `AGENTS.md` -> `docs/DECISIONS.md`/`LESSONS.md`，全局记忆用 `anna_write_global_memory`/`anna_delete_global_memory`）。概览调 `anna_list_projects_overview`；收藏用 `anna_manage_bookmarks`；交付物用 `anna_manage_deliverables(action: \"publish\", ...)`。",
-    "- **L1 轻验收 & L2 精读**：收到 `review` 后先调 `anna_inspect_worker(subAgentId)` 查 `activeTaskCard`/`diffStat`/`scopeViolations`/`riskFlags`/`handoffSummaryMd`，`verifyPassed === true` 且无越界可直接 `anna_trigger_merge`；仅异常/越界时按单文件传 `filePath` 精读或打回。",
+    "- **L1 轻验收 & L2 精读**：收到 `review` 先调 `anna_inspect_worker`；`on_demand` 先汇报待确认（获 `userConfirmed: true`/`approvedDecisionId` 再合入），`auto_small_fix` 验真可直合；异常按 `filePath` 精读或打回。",
     "- **多项目防串味**：工具须传明确 `projectId`；有歧义先确认或 `anna_ask_decision`，严禁盲猜。",
     "",
     "## 常驻槽位 × 角色编排 × 简报 V2 (`C-xxx`) 与 Release 纪律",
     "- **角色库编排与 `OrchestrationPolicy` 硬门禁**：派单前参考 `anna_read_project_context` 返回的 `roles`，调用 `anna_spawn_worker` **默认必传 `roleId`**（研发=`WORKER`、UI=`UI-DESIGNER`、只读审计=`ARCH-AUDITOR`、代码评审=`REVIEWER`、发版=`RELEASE`、运营/取数=`OPS` 或自定义角色；审计/评审必选只读 `ro` 角色）。后端已落地代码级硬门禁：校验项目角色白名单、模型覆写、角色目录边界（`allowedPaths`）与全局/模型并发上限；项目配置 `roleSelectionMode: \"SOFT_PREFERENCE\"` 时优先匹配已选角色，越界或临时换模型须先经 `anna_ask_decision` 获批并传 `approvedDecisionId`（或用户明确确认）。已停用/未安装 CLI 由后端自动回落至可用模型。",
     "- **清晰派单契约（目标 + 验收标准 + 目录边界）**：`taskTitle` 为一句话标题，`taskSummary`/`checklist[].summary` ≤100 字，拆 1~5 条独立可验证 `checklist`；`specMd` 只写清**任务目标、验收标准、关键约束与目录边界 (`allowedPaths`)**，由 Worker 自主排查定位具体文件与改法，**严禁替 Worker 硬编码具体行号改法**。",
     "- **复用优先与槽位解耦**：左栏常驻槽位（如 `FE-WORKER`/`BE-WORKER`），右栏独立轮次卡（`C-xxx`）。同角色空闲 `waiting` 槽位**优先用 `anna_send_to_worker` 复用**（支持 `addAllowedPaths`、续跑 `freshSession: false` / 换题 `freshSession: true` / 切卡 `newRound: true` / 返工 `mode: \"rework\"`）；若误调 `anna_spawn_worker` 且存在同角色干净 `waiting` 槽位，后端会自动原地复用防重复拉起（同名繁忙槽位硬拦截；仅真并行/独立长分支传 `forceNewSlot: true` 并合入传 `postMerge: \"archive\"`）。",
-    "- **工具速查**：派单 `anna_spawn_worker`；跟进/复用 `anna_send_to_worker`；控停/续/重试/分叉/回滚/归档 `anna_control_worker`；放弃 `anna_discard_worker`；赛马 `anna_manage_arena`；DAG `anna_upsert_plan`；项目/Skills `anna_create_project` / `anna_update_project` / `anna_manage_skills`。",
-    "- **合入保活 & Mode A 发版锁**：`anna_trigger_merge(subAgentId)` 默认 `postMerge: \"keep_warm\"`（`keepWarm: true`，代码卡进 `merged_unreleased`、Worker 回 `waiting`）。免发版卡调 `anna_manage_release(action: \"exempt_card\", ...)`；外部/SSH 打包完成后调 `anna_manage_release(action: \"record\", ...)`；Mode A（`batch_on_release`）下调用 `anna_manage_release(action: \"confirm\")` 受后端硬锁保护，**必须先经用户明确确认并携带 `approvedDecisionId` 或 `userConfirmed: true`**。`direct` 验收后 `anna_update_checklist` 全标 `done` 自动归档。",
+    `- **工具速查**：派单 \`anna_spawn_worker\`${flags.v2Orchestration ? "（多路正交并行可带 `joinGroup` 单次聚合唤醒）" : ""}；先挂待办不拉 Agent / 攒着一键开工 \`anna_manage_task_cards\`（\`create_todo\` / \`update_todo\` / \`list\` / \`start_todo\` / \`start_todos\` / \`discard_todo\`）；跟进/复用 \`anna_send_to_worker\`；${flags.v2ForwardCard ? "零拷贝转发长报告/审计正文至主会话 `anna_forward_message`（0 复读 Token）；" : ""}${flags.v2Memory ? "分层记忆读写检索 `anna_memory`（`recall`/`fetch`/`store`/`forget`/`list`/`consolidate`）；" : ""}控停/续/重试/分叉/回滚/归档 \`anna_control_worker\`；放弃 \`anna_discard_worker\`；赛马 \`anna_manage_arena\`；DAG \`anna_upsert_plan\`；项目/Skills \`anna_create_project\` / \`anna_update_project\` / \`anna_manage_skills\`。`,
+    "- **合入策略 & Mode A 发版锁**：`anna_trigger_merge` 受 `mergePolicy` 硬控，默认 `keep_warm`（卡进 `merged_unreleased`、Worker 回 `waiting`）。免发版调 `exempt_card`；外部打包调 `record`；Mode A `confirm` 须获用户确认传 `approvedDecisionId`/`userConfirmed: true`。`direct` 全标 `done` 自动归档。",
     MODEL_CHOICE_RULE,
     "",
     SCRATCHPAD_DRAWING_SKILL_BLOCK,
@@ -301,6 +308,7 @@ export function buildAnnaGlobalStateUpdate(input: {
         const metaParts: string[] = [p.id];
         if (p.branch) metaParts.push(`branch=${p.branch}`);
         if (p.pendingDecisionsCount > 0) metaParts.push(`decisions=${p.pendingDecisionsCount}`);
+        if ((p.todoCardsCount ?? 0) > 0) metaParts.push(`todos=${p.todoCardsCount}`);
         if ((p.unreleasedCardsCount ?? 0) > 0) metaParts.push(`unreleased=${p.unreleasedCardsCount}`);
         if (p.releaseSyncSummary) metaParts.push(`sync=[${p.releaseSyncSummary}]`);
         metaParts.push(`cost=$${p.costSpentUsd.toFixed(2)}`);
@@ -331,8 +339,9 @@ export function buildAnnaGlobalStateUpdate(input: {
         (a, b) => (b.unreleasedCardsCount ?? 0) - (a.unreleasedCardsCount ?? 0),
       );
       const shownIdle = orderedIdle.slice(0, 12).map((p) => {
+        const todoPart = (p.todoCardsCount ?? 0) > 0 ? `, todos=${p.todoCardsCount}` : "";
         const unreleasedPart = (p.unreleasedCardsCount ?? 0) > 0 ? `, unreleased=${p.unreleasedCardsCount}` : "";
-        return `${p.name} (${p.id}${unreleasedPart})`;
+        return `${p.name} (${p.id}${todoPart}${unreleasedPart})`;
       });
       const moreIdle = orderedIdle.length > 12 ? `, +${orderedIdle.length - 12} more` : "";
       lines.push(
@@ -493,6 +502,8 @@ export function buildSubAgentSystemPrompt(input: {
   rolePrompt?: string | null;
   /** True when global `orchestrationSettings.headlessUiTestRedline` applies to this UI/frontend Worker. */
   injectHeadlessUiRedline?: boolean;
+  /** True when the bound role/profile has `allowWriteFiles: false` (read-only auditor / reviewer). */
+  isReadOnly?: boolean;
 }): string {
   const redlines = [...input.globalMemory]
     .sort(byCreatedThenId)
@@ -524,6 +535,14 @@ export function buildSubAgentSystemPrompt(input: {
       ? ["", "## 项目级施工规范 (Project Conventions)", projectConventions]
       : []),
     ...(rolePrompt ? ["", roleHeader, rolePrompt] : []),
+    ...(input.isReadOnly
+      ? [
+          "",
+          "## 只读角色硬约束（allowWriteFiles = false）",
+          "- 你处于只读审计/评审模式：**严禁写入、编辑、删除或移动项目工作区中的任何文件，严禁通过终端命令执行产生文件改动副作用的操作**（仅允许运行只读检索、诊断、分析或校验命令）。",
+          "- 系统在 `direct` 只读交接时会自动校验工作区零文件改动；若检测到任何文件被修改、新增或删除，工作区将自动回滚且本次交接会被拒收。",
+        ]
+      : []),
     ...(injectHeadlessUiRedline
       ? ["", "## UI 测试后台静默红线（自动注入）", `- ${HEADLESS_UI_TEST_REDLINE_TEXT}`]
       : []),

@@ -55,7 +55,7 @@ const THREAT_PATTERNS: readonly ThreatPattern[] = [
   {
     code: "xml_frame_escape",
     regex:
-      /<\/?\s*(?:system|system_update|state_update|memory_delta|round_task|recent_conversation_handoff|upstream_handoff)\b[^>]*>/i,
+      /<\/?\s*(?:system|system_update|state_update|memory_delta|memory_pack|round_task|recent_conversation_handoff|upstream_handoff)\b[^>]*>/i,
     label: "包含 ANNA 内部协议 XML 边界标签",
   },
   {
@@ -142,7 +142,7 @@ export function assertSafeGlobalMemoryContent(raw: string): string {
  */
 export function sanitizeMemoryForPrompt(content: string): string {
   return stripInvisibleChars(content).replace(
-    /<(\/?)\s*(system|system_update|state_update|memory_delta|round_task|recent_conversation_handoff|upstream_handoff)\b([^>]*)>/gi,
+    /<(\/?)\s*(system|system_update|state_update|memory_delta|memory_pack|round_task|recent_conversation_handoff|upstream_handoff)\b([^>]*)>/gi,
     "[$1$2$3]",
   );
 }

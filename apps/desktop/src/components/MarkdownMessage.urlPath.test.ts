@@ -154,8 +154,8 @@ test("parseLocalFileReference extracts file:// paths, #L line ranges, :line:col 
     endLine: 50,
   });
 
-  expect(parseLocalFileReference("apps/desktop/src/App.tsx:15", "C:\\Workspace\\anna")).toEqual({
-    path: "C:\\Workspace\\anna\\apps\\desktop\\src\\App.tsx",
+  expect(parseLocalFileReference("apps/desktop/src/App.tsx:15", "C:\\Workspace\\ANNA")).toEqual({
+    path: "C:\\Workspace\\ANNA\\apps\\desktop\\src\\App.tsx",
     line: 15,
   });
 

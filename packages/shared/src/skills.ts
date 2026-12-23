@@ -1,7 +1,5 @@
-import type { CliDriverId } from "./domain.ts";
-
-/** Active CLI sync targets (Claude retired 2026-12-17; strictly excluded from write targets). */
-export type SkillCliTarget = Exclude<CliDriverId, "claude">;
+/** Active CLI sync targets (Skills symlink targets; Claude retired 2026-12-17). */
+export type SkillCliTarget = "antigravity" | "codex" | "opencode";
 
 export const ACTIVE_SKILL_CLI_TARGETS: readonly SkillCliTarget[] = [
   "antigravity",

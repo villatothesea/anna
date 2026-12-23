@@ -1,5 +1,6 @@
 import type {
   DecisionActionKind,
+  DecisionApprovalBindingDTO,
   DecisionCardDTO,
   DecisionKind,
   DecisionOptionDTO,
@@ -38,6 +39,8 @@ interface DecisionCardRow {
   resolved_from_channel: "anna" | "project" | "sub_agent" | null;
   trust_fingerprint: string | null;
   memory_entry_id: string | null;
+  approval_binding_json?: string | null;
+  approval_consumed_at?: number | null;
   created_at: number;
   resolved_at: number | null;
 }
@@ -88,6 +91,17 @@ export class DecisionRepo {
       resolvedFromChannel: row.resolved_from_channel,
       trustFingerprint: row.trust_fingerprint,
       memoryEntryId: row.memory_entry_id,
+      ...(row.approval_binding_json
+        ? {
+            approvalBinding: safeJsonParse<DecisionApprovalBindingDTO | null>(
+              row.approval_binding_json,
+              null,
+            ),
+          }
+        : {}),
+      ...(typeof row.approval_consumed_at === "number"
+        ? { approvalConsumedAt: row.approval_consumed_at }
+        : {}),
       createdAt: row.created_at,
       resolvedAt: row.resolved_at,
     };
@@ -150,6 +164,7 @@ export class DecisionRepo {
     options: DecisionOptionDTO[];
     recommendedOptionId?: string | null;
     trustFingerprint?: string | null;
+    approvalBinding?: DecisionApprovalBindingDTO | null;
   }): DecisionCardDTO {
     const id = input.id ?? this.nextDecisionId();
     const now = Date.now();
@@ -159,8 +174,8 @@ export class DecisionRepo {
            id, seq_id, project_id, sub_agent_id, source_kind, category, risk_level,
            kicker, title, description, command_preview, kind, action_hint, action_kind, external_url,
            action_instructions, risk_preview_json, options_json, recommended_option_id,
-           status, trust_fingerprint, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+           status, trust_fingerprint, approval_binding_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
       .run(
         id,
@@ -183,9 +198,22 @@ export class DecisionRepo {
         JSON.stringify(input.options),
         input.recommendedOptionId ?? null,
         input.trustFingerprint ?? null,
+        input.approvalBinding ? JSON.stringify(input.approvalBinding) : null,
         now,
       );
     return this.getById(id)!;
+  }
+
+  /** Atomically marks a resolved decision card's single-use approval token as consumed. */
+  public consumeApprovalToken(decisionId: string, now = Date.now()): boolean {
+    const res = this.sqlite.db
+      .query(
+        `UPDATE decision_cards
+         SET approval_consumed_at = ?
+         WHERE id = ? AND status = 'resolved' AND approval_consumed_at IS NULL`,
+      )
+      .run(now, decisionId);
+    return res.changes > 0;
   }
 
   public markResolved(input: {

@@ -194,6 +194,80 @@ export function cleanupStaleDirectBackups(
   return removed;
 }
 
+export interface DirectBackupDiffResult {
+  dirty: boolean;
+  modified: string[];
+  created: string[];
+  deleted: string[];
+  changedFiles: string[];
+}
+
+/**
+ * Compares the current files under `projectRoot` (within the backup's tracked scope) byte-for-byte
+ * against the pre-turn direct backup snapshot. Used to enforce zero-file-change handoff gating for
+ * read-only (`allowWriteFiles: false`) `direct` Workers.
+ */
+export function inspectDirectBackupChanges(input: {
+  backupDir: string;
+  projectRoot: string;
+}): DirectBackupDiffResult {
+  const manifestPath = join(input.backupDir, "manifest.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(`Direct backup manifest not found: ${manifestPath}`);
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as DirectBackupManifest;
+  const absRoot = resolve(input.projectRoot);
+  const filesRoot = join(input.backupDir, "files");
+  const originalSet = new Set(manifest.files);
+
+  const currentFiles: string[] = [];
+  if (existsSync(absRoot)) {
+    walkTrackedFiles(absRoot, manifest.allowedPaths, currentFiles);
+  }
+  const currentSet = new Set(currentFiles);
+
+  const created: string[] = [];
+  for (const rel of currentFiles) {
+    if (!originalSet.has(rel)) {
+      created.push(rel);
+    }
+  }
+
+  const modified: string[] = [];
+  const deleted: string[] = [];
+  for (const rel of manifest.files) {
+    const backupPath = join(filesRoot, rel);
+    const livePath = join(absRoot, rel);
+    if (!existsSync(livePath)) {
+      deleted.push(rel);
+      continue;
+    }
+    if (!existsSync(backupPath)) continue;
+    try {
+      const a = readFileSync(backupPath);
+      const b = readFileSync(livePath);
+      if (a.length !== b.length || !a.equals(b)) {
+        modified.push(rel);
+      }
+    } catch {
+      // If unreadable, conservatively treat as modified if live stat differs
+      if (!currentSet.has(rel)) deleted.push(rel);
+    }
+  }
+
+  created.sort();
+  modified.sort();
+  deleted.sort();
+  const changedFiles = Array.from(new Set([...modified, ...created, ...deleted])).sort();
+  return {
+    dirty: changedFiles.length > 0,
+    modified,
+    created,
+    deleted,
+    changedFiles,
+  };
+}
+
 export function rollbackDirectBackup(input: {
   backupDir: string;
   projectRoot: string;

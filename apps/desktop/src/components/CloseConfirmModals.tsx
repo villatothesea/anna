@@ -336,7 +336,7 @@ export function FullQuitConfirmModal(props: FullQuitConfirmModalProps) {
                   fontFamily: FONT_SANS,
                   fontSize: fs(12),
                   fontWeight: "600",
-                  color: props.palette().accentFg,
+                  color: props.palette().mode === "dark" ? "#18181B" : "#FFFFFF",
                 }}
               >
                 {t(props.locale(), "closeModal.fullQuitConfirm")}

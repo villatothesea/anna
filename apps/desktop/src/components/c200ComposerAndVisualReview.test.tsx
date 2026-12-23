@@ -54,7 +54,7 @@ test("ChatView renders HH:MM YYYY-MM-DD across user bubbles, assistant bubbles, 
         channel: "anna",
         projectId: null,
         senderKind: "human",
-        senderName: "Alex",
+        senderName: "VILLA",
         contentMd: "检查消息时间带日期格式",
         createdAt: tsHuman,
       },
@@ -330,12 +330,13 @@ test("Desktop Visual Review E2E: Composer entry opens modal, launches URL/Dir pr
     host: { handlers: { "anna.rpc": () => ({ ok: true }) } },
   });
 
-  // Modal is lazily unmounted initially
+  // Modal is lazily unmounted initially; Annotation Preview trigger lives in the vertical rail (removed from Composer)
   expect(app.layout("id:visual-review-modal")).toBeNull();
-  expect(app.layout("id:composer-visual-review-btn")).not.toBeNull();
+  expect(app.layout("id:composer-visual-review-btn")).toBeNull();
+  expect(app.layout("id:rail-visual-review-btn")).not.toBeNull();
 
-  // Open Visual Review modal from Composer toolbar
-  await app.press("id:composer-visual-review-btn");
+  // Open Visual Review modal from Sidebar Rail
+  await app.press("id:rail-visual-review-btn");
   expect(app.layout("id:visual-review-modal")).not.toBeNull();
 
   // Reject non-loopback URL with inline feedback
@@ -468,14 +469,28 @@ test("Desktop Visual Review E2E: Composer entry opens modal, launches URL/Dir pr
     },
   });
 
-  // Submission automatically stages into Composer without clobbering existing draft + attaches pin screenshot
+  // V2: Submission stages cleanly as a Composer Visual Review Capsule WITHOUT flooding the textarea + attaches screenshot
   const val = app.value("id:chat-composer-input") ?? "";
-  expect(val).toContain("请按以下落针批注调整：");
-  expect(val).toContain("主标题上方留白缩小 8px");
+  expect(val).toBe("请按以下落针批注调整：");
+  expect(app.layout("id:composer-visual-review-bar")).not.toBeNull();
+  expect(app.layout("id:composer-vr-capsule-vrsub-e2e-1")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("官网首屏走查");
+  expect(app.texts().join("\n")).toContain("1 条批注");
   expect(app.texts().join("\n")).toContain("visual-pin-#1.png");
 
+  // Clicking capsule opens native Overlay Markdown preview popover with full pin details
+  await app.press("id:composer-vr-preview-btn-vrsub-e2e-1");
+  expect(app.layout("id:composer-vr-popover-vrsub-e2e-1")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("主标题上方留白缩小 8px");
+
+  // Sending merges user draft + visual review capsule Markdown into sent message and clears capsule
+  await app.press("id:chat-send-btn");
+  expect(app.layout("id:composer-vr-capsule-vrsub-e2e-1")).toBeNull();
+  expect(app.texts().join("\n")).toContain("请按以下落针批注调整：");
+  expect(app.texts().join("\n")).toContain("主标题上方留白缩小 8px");
+
   // Reopen modal and close one active proxy session
-  await app.press("id:composer-visual-review-btn");
+  await app.press("id:rail-visual-review-btn");
   expect(app.layout("id:visual-review-close-demo-vrev-1")).not.toBeNull();
   await app.press("id:visual-review-close-demo-vrev-1");
   expect(app.layout("id:visual-review-session-demo-vrev-1")).toBeNull();
@@ -692,7 +707,7 @@ test("C-214 · VisualReviewModal isolates proxies by project with C-xxx badges a
   });
 
   // Open modal: defaults to Current Project (App-Core), isolating out API-Service session
-  await app.press("id:composer-visual-review-btn");
+  await app.press("id:rail-visual-review-btn");
   expect(app.layout("id:visual-review-session-vrev-app-core-1")).not.toBeNull();
   expect(app.layout("id:visual-review-session-card-vrev-app-core-1")).not.toBeNull();
   expect(app.layout("id:visual-review-session-vrev-api-svc-1")).toBeNull();
@@ -872,4 +887,226 @@ test("C-214 · BriefingV2Board task card reactively shows 1-click 打开批注�
     },
   });
   expect(app.layout("id:briefing-v2-card-visual-review-tc-vr-direct-214")).toBeNull();
+});
+
+test("C-249 V2 · Modal auto-discovers NSH & Web targets immediately on open, launches NSH independent hot preview (native & web), and Composer capsule supports remove & expand-to-draft", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    host: { handlers: { "anna.rpc": () => ({ ok: true }) } },
+  });
+
+  // 1. Open modal -> project auto-discovery fires immediately without switching tabs, showing NSH app + static targets
+  await app.press("id:rail-visual-review-btn");
+  expect(app.layout("id:visual-review-discovered-section")).not.toBeNull();
+  expect(app.layout("id:visual-review-discovered-chip-apps-desktop")).not.toBeNull();
+  expect(app.layout("id:visual-review-discovered-chip-apps-website")).not.toBeNull();
+
+  // One-click NSH Native Hot Preview launch
+  await app.press("id:visual-review-discovered-open-apps-desktop");
+  // One-click NSH Web + Pin Proxy launch
+  await app.press("id:visual-review-discovered-open-web-apps-desktop");
+
+  const rpcPosts = app.host
+    .posts()
+    .filter((p) => p.name === "anna.rpc")
+    .map((p) => p.data as { method: string; params: Record<string, unknown> });
+
+  expect(
+    rpcPosts.some(
+      (p) =>
+        p.method === "visualReview.open" &&
+        p.params.nshMode === "native" &&
+        typeof p.params.targetNshDir === "string" &&
+        p.params.targetNshDir.endsWith("apps\\desktop"),
+    ),
+  ).toBe(true);
+  expect(
+    rpcPosts.some(
+      (p) =>
+        p.method === "visualReview.open" &&
+        p.params.nshMode === "web" &&
+        typeof p.params.targetNshDir === "string" &&
+        p.params.targetNshDir.endsWith("apps\\desktop"),
+    ),
+  ).toBe(true);
+
+  await app.press("id:visual-review-modal-close");
+
+  // 2. Stage two visual review capsules: remove one, expand the other into Composer draft
+  const sendSub = async (submissionId: string, title: string, comment: string) => {
+    const summaryMd = formatVisualReviewSummaryMd({
+      title,
+      targetKind: "url",
+      targetUrl: "http://127.0.0.1:4179/",
+      pins: [
+        {
+          id: `pin-${submissionId}`,
+          index: 1,
+          x: 0.3,
+          y: 0.4,
+          selector: "main > section",
+          tagName: "section",
+          textSnippet: "Hero",
+          computedStyleSummary: "800x400px",
+          comment,
+          viewport: { width: 1280, height: 800 },
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    await app.host.send("anna.event", {
+      seqId: 0,
+      transient: true,
+      ts: Date.now(),
+      type: "visualReview.submitted",
+      payload: {
+        session: {
+          id: "demo-vrev-cap",
+          conversationKey: "anna:global",
+          projectId: "proj-app-core",
+          projectName: "App-Core",
+          subAgentId: null,
+          title,
+          targetKind: "url",
+          targetUrl: "http://127.0.0.1:4179/",
+          targetDir: null,
+          proxyUrl: "http://127.0.0.1:45123/",
+          proxyPort: 45123,
+          status: "active",
+          autoSendToConversation: false,
+          browserAppLaunched: true,
+          browserCommand: null,
+          pinCount: 0,
+          pins: [],
+          lastSubmission: null,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        submission: {
+          submissionId,
+          sessionId: "demo-vrev-cap",
+          conversationKey: "anna:global",
+          title,
+          targetKind: "url",
+          targetLabel: "http://127.0.0.1:4179/",
+          targetUrl: "http://127.0.0.1:4179/",
+          targetDir: null,
+          pageUrl: "/",
+          pins: [
+            {
+              id: `pin-${submissionId}`,
+              index: 1,
+              x: 0.3,
+              y: 0.4,
+              selector: "main > section",
+              tagName: "section",
+              textSnippet: "Hero",
+              computedStyleSummary: "800x400px",
+              comment,
+              viewport: { width: 1280, height: 800 },
+              createdAt: Date.now(),
+            },
+          ],
+          summaryMd,
+          note: null,
+          autoSent: false,
+          dispatchedMessageId: null,
+          dispatchedTurnId: null,
+          queued: false,
+          submittedAt: Date.now(),
+        },
+      },
+    });
+  };
+
+  await sendSub("vrsub-rem-1", "待移除批注", "这条将被移除");
+  await sendSub("vrsub-exp-2", "待展开批注", "这段展开到输入框编辑");
+
+  expect(app.layout("id:composer-vr-capsule-vrsub-rem-1")).not.toBeNull();
+  expect(app.layout("id:composer-vr-capsule-vrsub-exp-2")).not.toBeNull();
+
+  // Remove first capsule
+  await app.press("id:composer-vr-remove-vrsub-rem-1");
+  expect(app.layout("id:composer-vr-capsule-vrsub-rem-1")).toBeNull();
+  expect(app.layout("id:composer-vr-capsule-vrsub-exp-2")).not.toBeNull();
+
+  // Open preview popover & click "展开到输入框" on second capsule
+  await app.press("id:composer-vr-preview-btn-vrsub-exp-2");
+  expect(app.layout("id:composer-vr-expand-vrsub-exp-2")).not.toBeNull();
+  await app.press("id:composer-vr-expand-vrsub-exp-2");
+  expect(app.layout("id:composer-vr-capsule-vrsub-exp-2")).toBeNull();
+  expect(app.value("id:chat-composer-input") ?? "").toContain("这段展开到输入框编辑");
+});
+
+test("C-280: VisualReviewModal keeps single-row project pills, unclipped first discovered row, and separated footer breathing room with 12+ projects", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    host: { handlers: { "anna.rpc": () => ({ ok: true }) } },
+  });
+
+  // Seed 8 additional projects (12 total) to reproduce multi-row project pill crowding
+  for (let i = 1; i <= 8; i++) {
+    await app.host.send("anna.event", {
+      seqId: 98000 + i,
+      transient: false,
+      ts: Date.now() + i,
+      type: "project.created",
+      payload: {
+        project: {
+          id: `proj-extra-${i}`,
+          slug: `extra-proj-${i}`,
+          name: `ExtraProject-${i}`,
+          rootPath: `C:\\workspace\\extra-${i}`,
+          botKind: "dev",
+          isArchived: false,
+          memoryVersion: 1,
+          createdAt: Date.now() + i,
+          updatedAt: Date.now() + i,
+        },
+      },
+    });
+  }
+
+  await app.press("id:rail-visual-review-btn");
+
+  const modalBox = app.layout("id:visual-review-modal")!;
+  const topChromeBox = app.layout("id:visual-review-top-chrome")!;
+  const switcherBox = app.layout("id:visual-review-project-switcher")!;
+  const bodyScrollBox = app.layout("id:visual-review-body-scroll")!;
+  const discoveredSectionBox = app.layout("id:visual-review-discovered-section")!;
+  const discoveredHeaderBox = app.layout("id:visual-review-discovered-header")!;
+  const firstChipBox = app.layout("id:visual-review-discovered-chip-apps-desktop")!;
+  const footerBox = app.layout("id:visual-review-footer")!;
+  const launchBtnBox = app.layout("id:visual-review-launch-btn")!;
+  const cancelBtnBox = app.layout("id:visual-review-cancel-btn")!;
+
+  expect(modalBox).not.toBeNull();
+  expect(topChromeBox).not.toBeNull();
+  expect(switcherBox).not.toBeNull();
+  expect(bodyScrollBox).not.toBeNull();
+  expect(discoveredSectionBox).not.toBeNull();
+  expect(discoveredHeaderBox).not.toBeNull();
+  expect(firstChipBox).not.toBeNull();
+  expect(footerBox).not.toBeNull();
+  expect(launchBtnBox).not.toBeNull();
+  expect(cancelBtnBox).not.toBeNull();
+
+  // 1. Project switcher stays strictly single-row even with 12+ projects
+  expect(switcherBox.height).toBeLessThanOrEqual(32);
+
+  // 2. Top chrome & scroll body never overlap; discovered header + 1st row sit cleanly unclipped inside scroll viewport
+  expect(bodyScrollBox.y).toBeGreaterThanOrEqual(topChromeBox.y + topChromeBox.height - 0.5);
+  expect(discoveredSectionBox.y).toBeGreaterThanOrEqual(bodyScrollBox.y + 10);
+  expect(discoveredHeaderBox.y).toBeGreaterThanOrEqual(discoveredSectionBox.y + 8);
+  expect(firstChipBox.y).toBeGreaterThanOrEqual(discoveredHeaderBox.y + discoveredHeaderBox.height);
+  expect(firstChipBox.height).toBeGreaterThanOrEqual(30);
+
+  // 3. Footer is pinned outside the scroll body with clear top padding and comfortable bottom breathing room
+  expect(footerBox.y).toBeGreaterThanOrEqual(bodyScrollBox.y + bodyScrollBox.height - 0.5);
+  expect(launchBtnBox.y - footerBox.y).toBeGreaterThanOrEqual(10);
+  expect((modalBox.y + modalBox.height) - (launchBtnBox.y + launchBtnBox.height)).toBeGreaterThanOrEqual(12);
 });

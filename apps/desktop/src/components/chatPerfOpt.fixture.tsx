@@ -39,7 +39,7 @@ function makeBulkMessages(count: number): ChatMessage[] {
     out.push({
       id: `bulk-msg-${i}`,
       kind: isAssistant ? "anna" : "human",
-      sender: isAssistant ? "ANNA" : "Alex",
+      sender: isAssistant ? "ANNA" : "VILLA",
       subtag: "",
       text: richBody,
       time: `10:${String(i % 60).padStart(2, "0")}`,

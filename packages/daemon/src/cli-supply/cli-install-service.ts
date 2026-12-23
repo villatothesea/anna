@@ -1,9 +1,11 @@
-import type {
-  CliDriverId,
-  CliInstallPlanDTO,
-  CliInstallProgressDTO,
-  CliSupplyItemDTO,
+import {
+  CLI_OFFICIAL_URLS,
+  type CliDriverId,
+  type CliInstallPlanDTO,
+  type CliInstallProgressDTO,
+  type CliSupplyItemDTO,
 } from "@anna/shared";
+export { CLI_OFFICIAL_URLS };
 import type { EventJournal } from "../db/event-journal.ts";
 import type { Repositories } from "../db/repos/index.ts";
 import { Win32ProcessTreeGuard } from "../harness/win32-job.ts";
@@ -78,14 +80,6 @@ export function autoBindInitialDefaultsFromSupply(
   });
   return true;
 }
-
-/** Official websites / CLI documentation URLs for each supported CLI provider. */
-export const CLI_OFFICIAL_URLS: Readonly<Record<CliDriverId, string>> = {
-  antigravity: "https://antigravity.google/download",
-  claude: "https://docs.anthropic.com/en/docs/claude-code",
-  codex: "https://github.com/openai/codex",
-  opencode: "https://opencode.ai",
-};
 
 export interface CliInstallEnvironment {
   platform: NodeJS.Platform;
@@ -464,6 +458,499 @@ export function resolveCliInstallPlan(
             method: "npm",
             command: "npm install -g opencode-ai",
             argv: [npmBin, "install", "-g", "opencode-ai"],
+            platform,
+          };
+        }
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "grok": {
+      if (platform === "win32") {
+        if (env.hasPowershell) {
+          const command = "irm https://x.ai/cli/install.ps1 | iex";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: [psBin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            platform,
+          };
+        }
+      } else if (env.hasCurl) {
+        const command = "curl -fsSL https://x.ai/cli/install.sh | bash";
+        return {
+          cli,
+          officialUrl,
+          method: "official_script",
+          command,
+          argv: ["bash", "-lc", command],
+          platform,
+        };
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "devin": {
+      if (platform === "win32") {
+        if (env.hasPowershell) {
+          const command = "irm https://static.devin.ai/cli/setup.ps1 | iex";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: [psBin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g devin",
+            argv: [bunBin, "install", "-g", "devin"],
+            platform,
+          };
+        }
+        if (env.hasNpm) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g devin",
+            argv: [npmBin, "install", "-g", "devin"],
+            platform,
+          };
+        }
+      } else {
+        if (env.hasCurl) {
+          const command = "curl -fsSL https://cli.devin.ai/install.sh | bash";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: ["bash", "-lc", command],
+            platform,
+          };
+        }
+        if (env.hasNpm && env.hasNode) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g devin",
+            argv: [npmBin, "install", "-g", "devin"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g devin",
+            argv: [bunBin, "install", "-g", "devin"],
+            platform,
+          };
+        }
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "omp": {
+      if (platform === "win32") {
+        if (env.hasPowershell) {
+          const command = "irm https://omp.sh/install.ps1 | iex";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: [psBin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @oh-my-pi/pi-coding-agent",
+            argv: [bunBin, "install", "-g", "@oh-my-pi/pi-coding-agent"],
+            platform,
+          };
+        }
+      } else {
+        if (env.hasCurl) {
+          const command = "curl -fsSL https://omp.sh/install | sh";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: ["sh", "-c", command],
+            platform,
+          };
+        }
+        if (env.hasBrew) {
+          return {
+            cli,
+            officialUrl,
+            method: "brew",
+            command: "brew install can1357/tap/omp",
+            argv: [brewBin, "install", "can1357/tap/omp"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @oh-my-pi/pi-coding-agent",
+            argv: [bunBin, "install", "-g", "@oh-my-pi/pi-coding-agent"],
+            platform,
+          };
+        }
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "pi": {
+      if (platform === "win32") {
+        if (env.hasPowershell) {
+          const command = "irm https://pi.dev/install.ps1 | iex";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: [psBin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            platform,
+          };
+        }
+        if (env.hasNpm) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+            argv: [npmBin, "install", "-g", "--ignore-scripts", "@earendil-works/pi-coding-agent"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @earendil-works/pi-coding-agent",
+            argv: [bunBin, "install", "-g", "@earendil-works/pi-coding-agent"],
+            platform,
+          };
+        }
+      } else {
+        if (env.hasCurl) {
+          const command = "curl -fsSL https://pi.dev/install.sh | sh";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: ["sh", "-c", command],
+            platform,
+          };
+        }
+        if (env.hasNpm && env.hasNode) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+            argv: [npmBin, "install", "-g", "--ignore-scripts", "@earendil-works/pi-coding-agent"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @earendil-works/pi-coding-agent",
+            argv: [bunBin, "install", "-g", "@earendil-works/pi-coding-agent"],
+            platform,
+          };
+        }
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "gemini": {
+      if (platform !== "win32" && env.hasBrew) {
+        return {
+          cli,
+          officialUrl,
+          method: "brew",
+          command: "brew install gemini-cli",
+          argv: [brewBin, "install", "gemini-cli"],
+          platform,
+        };
+      }
+      if (env.hasNpm && (platform === "win32" || env.hasNode)) {
+        return {
+          cli,
+          officialUrl,
+          method: "npm",
+          command: "npm install -g @google/gemini-cli",
+          argv: [npmBin, "install", "-g", "@google/gemini-cli"],
+          platform,
+        };
+      }
+      if (env.hasBun) {
+        return {
+          cli,
+          officialUrl,
+          method: "bun",
+          command: "bun install -g @google/gemini-cli",
+          argv: [bunBin, "install", "-g", "@google/gemini-cli"],
+          platform,
+        };
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "qwen": {
+      if (platform === "win32") {
+        if (env.hasPowershell) {
+          const command =
+            "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: [psBin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            platform,
+          };
+        }
+        if (env.hasNpm) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g @qwen-code/qwen-code@latest",
+            argv: [npmBin, "install", "-g", "@qwen-code/qwen-code@latest"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @qwen-code/qwen-code@latest",
+            argv: [bunBin, "install", "-g", "@qwen-code/qwen-code@latest"],
+            platform,
+          };
+        }
+      } else {
+        if (env.hasCurl) {
+          const command =
+            "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: ["bash", "-lc", command],
+            platform,
+          };
+        }
+        if (env.hasBrew) {
+          return {
+            cli,
+            officialUrl,
+            method: "brew",
+            command: "brew install qwen-code",
+            argv: [brewBin, "install", "qwen-code"],
+            platform,
+          };
+        }
+        if (env.hasNpm && env.hasNode) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g @qwen-code/qwen-code@latest",
+            argv: [npmBin, "install", "-g", "@qwen-code/qwen-code@latest"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @qwen-code/qwen-code@latest",
+            argv: [bunBin, "install", "-g", "@qwen-code/qwen-code@latest"],
+            platform,
+          };
+        }
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "kimi": {
+      if (platform === "win32") {
+        if (env.hasPowershell) {
+          const command = "irm https://code.kimi.com/kimi-code/install.ps1 | iex";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: [psBin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            platform,
+          };
+        }
+        if (env.hasNpm) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g @moonshot-ai/kimi-code",
+            argv: [npmBin, "install", "-g", "@moonshot-ai/kimi-code"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @moonshot-ai/kimi-code",
+            argv: [bunBin, "install", "-g", "@moonshot-ai/kimi-code"],
+            platform,
+          };
+        }
+      } else {
+        if (env.hasCurl) {
+          const command = "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: ["bash", "-lc", command],
+            platform,
+          };
+        }
+        if (env.hasNpm && env.hasNode) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command: "npm install -g @moonshot-ai/kimi-code",
+            argv: [npmBin, "install", "-g", "@moonshot-ai/kimi-code"],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @moonshot-ai/kimi-code",
+            argv: [bunBin, "install", "-g", "@moonshot-ai/kimi-code"],
+            platform,
+          };
+        }
+      }
+      return { cli, officialUrl, method: "manual", command: null, argv: [], platform };
+    }
+
+    case "minimax": {
+      if (platform === "win32") {
+        if (env.hasPowershell) {
+          const command = "irm https://filecdn.minimax.chat/public/install.ps1 | iex";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: [psBin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            platform,
+          };
+        }
+        if (env.hasNpm) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command:
+              "npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3 --registry=https://registry.npmjs.org/",
+            argv: [
+              npmBin,
+              "install",
+              "-g",
+              "@minimax-ai/code",
+              "--allow-scripts=@minimax-ai/code,better-sqlite3",
+              "--registry=https://registry.npmjs.org/",
+            ],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @minimax-ai/code",
+            argv: [bunBin, "install", "-g", "@minimax-ai/code"],
+            platform,
+          };
+        }
+      } else {
+        if (env.hasCurl) {
+          const command = "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash";
+          return {
+            cli,
+            officialUrl,
+            method: "official_script",
+            command,
+            argv: ["bash", "-lc", command],
+            platform,
+          };
+        }
+        if (env.hasNpm && env.hasNode) {
+          return {
+            cli,
+            officialUrl,
+            method: "npm",
+            command:
+              "npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3 --registry=https://registry.npmjs.org/",
+            argv: [
+              npmBin,
+              "install",
+              "-g",
+              "@minimax-ai/code",
+              "--allow-scripts=@minimax-ai/code,better-sqlite3",
+              "--registry=https://registry.npmjs.org/",
+            ],
+            platform,
+          };
+        }
+        if (env.hasBun) {
+          return {
+            cli,
+            officialUrl,
+            method: "bun",
+            command: "bun install -g @minimax-ai/code",
+            argv: [bunBin, "install", "-g", "@minimax-ai/code"],
             platform,
           };
         }

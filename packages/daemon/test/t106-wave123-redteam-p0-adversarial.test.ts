@@ -505,7 +505,7 @@ describe("T106 Wave 1+2+3 Red-Team Adversarial P0 & P1 Regression Suite (Live An
       expect(statusRes.exitCode).toBe(0);
       const parsedStatus = JSON.parse(statusRes.stdout) as { port: number; mcpToolsCount: number };
       expect(parsedStatus.port).toBe(info.port);
-      expect(parsedStatus.mcpToolsCount).toBe(39);
+      expect(parsedStatus.mcpToolsCount).toBe(42);
 
       const profRes = await runAnnaCli(["profile", "ls", "--json"]);
       expect(profRes.exitCode).toBe(0);

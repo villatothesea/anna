@@ -17,6 +17,10 @@ const args = process.argv.slice(2);
 let entry = resolve(import.meta.dir, "../packages/daemon/src/index.ts");
 let outfile = "";
 let singleFile = true;
+let publicRelease =
+  process.env.ANNA_PUBLIC_RELEASE === "1" ||
+  process.env.ANNA_PUBLIC_RELEASE?.trim().toLowerCase() === "true" ||
+  process.env.ANNA_RELEASE_CHANNEL?.trim().toLowerCase() === "public";
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--entry" && args[i + 1]) {
@@ -27,6 +31,10 @@ for (let i = 0; i < args.length; i++) {
     singleFile = true;
   } else if (args[i] === "--splitting") {
     singleFile = false;
+  } else if (args[i] === "--public-release") {
+    publicRelease = true;
+  } else if (args[i] === "--local-release") {
+    publicRelease = false;
   }
 }
 
@@ -48,6 +56,9 @@ const result = await Bun.build({
   target: "bun",
   minify: true,
   splitting: !singleFile,
+  define: {
+    "globalThis.__ANNA_PUBLIC_RELEASE__": publicRelease ? "true" : "false",
+  },
   plugins: [
     {
       name: "anna-strip-unused-ajv",

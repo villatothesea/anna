@@ -7,6 +7,7 @@
 
 import { buildAuditStatsFromTurns } from "./auditUsage";
 import { todayIsoDate } from "./defaults";
+import type { Locale } from "../i18n";
 import {
   DEFAULT_FASTSH_PRESET,
   DEFAULT_ORCHESTRATION_SETTINGS,
@@ -345,7 +346,9 @@ function isoDateInCurrentMonth(dayOffsetFrom1: number): string {
   return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(clamped).padStart(2, "0")}`;
 }
 
-function buildShowcaseCalendarEvents(): CalendarEvent[] {
+function buildShowcaseCalendarEvents(locale: Locale = "zh"): CalendarEvent[] {
+  const en = locale === "en";
+  const bi = (zh: string, enText: string) => (en ? enText : zh);
   const swatches = CALENDAR_THEME_SWATCH_PALETTES[0]!.colors;
   const c = (idx: number) => swatches[idx % swatches.length]!.hex;
   const today = todayIsoDate();
@@ -356,9 +359,9 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       id: "cal-sc-01",
       date: isoDateInCurrentMonth(2),
       endDate: isoDateInCurrentMonth(4),
-      time: "全天",
+      time: bi("全天", "All Day"),
       allDay: true,
-      title: "Nebula v2.5 渲染管线架构评审周期",
+      title: bi("Nebula v2.5 渲染管线架构评审周期", "Nebula v2.5 Render Pipeline Architecture Review"),
       color: c(0),
       tag: "Milestone",
       botId: SHOWCASE_PROJECT_IDS.nebula,
@@ -369,7 +372,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(5),
       time: "10:00",
       endTime: "11:30",
-      title: "Orbit 边缘网关零停机切换方案定稿",
+      title: bi("Orbit 边缘网关零停机切换方案定稿", "Orbit Edge Gateway Zero-Downtime Cutover Sign-Off"),
       color: c(1),
       tag: "Review",
       botId: SHOWCASE_PROJECT_IDS.orbit,
@@ -380,7 +383,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(8),
       time: "14:30",
       endTime: "16:00",
-      title: "Kite Studio 矢量吸附精度压测",
+      title: bi("Kite Studio 矢量吸附精度压测", "Kite Studio Vector Snapping Precision Stress Test"),
       color: c(2),
       tag: "QA",
       botId: SHOWCASE_PROJECT_IDS.kite,
@@ -390,9 +393,9 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       id: "cal-sc-04",
       date: isoDateInCurrentMonth(10),
       endDate: isoDateInCurrentMonth(12),
-      time: "全天",
+      time: bi("全天", "All Day"),
       allDay: true,
-      title: "Pulse Mobile 3.2 双端封版与 TestFlight 回归",
+      title: bi("Pulse Mobile 3.2 双端封版与 TestFlight 回归", "Pulse Mobile 3.2 Freeze & TestFlight Regression"),
       color: c(3),
       tag: "Release",
       botId: SHOWCASE_PROJECT_IDS.pulse,
@@ -403,7 +406,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(13),
       time: "16:00",
       endTime: "17:00",
-      title: "Atlas Docs 全文检索索引增量发布",
+      title: bi("Atlas Docs 全文检索索引增量发布", "Atlas Docs Full-Text Search Index Rollout"),
       color: c(4),
       tag: "Ship",
       botId: SHOWCASE_PROJECT_IDS.atlas,
@@ -414,7 +417,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(Math.max(1, todayDay - 2)),
       time: "09:30",
       endTime: "10:30",
-      title: "Nebula PBR 级联阴影 Shader 验收评审",
+      title: bi("Nebula PBR 级联阴影 Shader 验收评审", "Nebula PBR Cascade Shadow Shader Review"),
       color: c(5),
       tag: "Review",
       botId: SHOWCASE_PROJECT_IDS.nebula,
@@ -425,7 +428,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: today,
       time: "10:00",
       endTime: "11:00",
-      title: "Orbit Cloud 新加坡边缘节点 100% 切流决策",
+      title: bi("Orbit Cloud 新加坡边缘节点 100% 切流决策", "Orbit Cloud Singapore Edge 100% Traffic Cutover"),
       color: c(1),
       tag: "Decision",
       botId: SHOWCASE_PROJECT_IDS.orbit,
@@ -436,7 +439,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: today,
       time: "14:00",
       endTime: "15:30",
-      title: "Kite Studio v1.6.1 Desktop + Web 联合发版窗口",
+      title: bi("Kite Studio v1.6.1 Desktop + Web 联合发版窗口", "Kite Studio v1.6.1 Desktop + Web Release Window"),
       color: c(2),
       tag: "Release",
       botId: SHOWCASE_PROJECT_IDS.kite,
@@ -447,7 +450,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: today,
       time: "17:00",
       endTime: "18:00",
-      title: "Pulse Mobile iOS / Android 商店包签名验收",
+      title: bi("Pulse Mobile iOS / Android 商店包签名验收", "Pulse Mobile iOS / Android Store Signing Sign-Off"),
       color: c(6),
       tag: "Ship",
       botId: SHOWCASE_PROJECT_IDS.pulse,
@@ -458,7 +461,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(Math.min(28, todayDay + 1)),
       time: "11:00",
       endTime: "12:00",
-      title: "Craft Notes 产品发布周刊 #42 定稿审校",
+      title: bi("Craft Notes 产品发布周刊 #42 定稿审校", "Craft Notes Product Release Weekly #42 Final Edit"),
       color: c(7),
       tag: "Editorial",
       botId: SHOWCASE_PROJECT_IDS.craft,
@@ -468,9 +471,9 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       id: "cal-sc-11",
       date: isoDateInCurrentMonth(Math.min(28, todayDay + 2)),
       endDate: isoDateInCurrentMonth(Math.min(28, todayDay + 4)),
-      time: "全天",
+      time: bi("全天", "All Day"),
       allDay: true,
-      title: "Nebula Engine WebGPU Compute 管线基准冲刺",
+      title: bi("Nebula Engine WebGPU Compute 管线基准冲刺", "Nebula Engine WebGPU Compute Benchmark Sprint"),
       color: c(0),
       tag: "Sprint",
       botId: SHOWCASE_PROJECT_IDS.nebula,
@@ -481,7 +484,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(Math.min(28, todayDay + 3)),
       time: "15:00",
       endTime: "16:30",
-      title: "跨项目 API 契约与 Telemetry 指标对齐",
+      title: bi("跨项目 API 契约与 Telemetry 指标对齐", "Cross-Project API Contract & Telemetry Alignment"),
       color: c(4),
       tag: "Sync",
       botId: "anna",
@@ -492,7 +495,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(Math.min(28, todayDay + 5)),
       time: "10:30",
       endTime: "11:30",
-      title: "Atlas Docs v2.2 多语言交互式演练场上新",
+      title: bi("Atlas Docs v2.2 多语言交互式演练场上新", "Atlas Docs v2.2 Multilingual Playground Launch"),
       color: c(3),
       tag: "Docs",
       botId: SHOWCASE_PROJECT_IDS.atlas,
@@ -503,7 +506,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(26),
       time: "14:00",
       endTime: "15:30",
-      title: "月底全线版本冻结与安全基线审计",
+      title: bi("月底全线版本冻结与安全基线审计", "Month-End Release Freeze & Security Baseline Audit"),
       color: c(5),
       tag: "Freeze",
       botId: "anna",
@@ -514,7 +517,7 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
       date: isoDateInCurrentMonth(28),
       time: "16:00",
       endTime: "17:00",
-      title: "月度工程效能复盘 & 下月路线图排期",
+      title: bi("月度工程效能复盘 & 下月路线图排期", "Monthly Engineering Retro & Next-Month Roadmap"),
       color: c(6),
       tag: "Retro",
       botId: "anna",
@@ -523,7 +526,8 @@ function buildShowcaseCalendarEvents(): CalendarEvent[] {
   ];
 }
 
-function buildShowcaseDiffs(now: number): Record<string, ShowcaseDiffSpec> {
+function buildShowcaseDiffs(now: number, locale: Locale = "zh"): Record<string, ShowcaseDiffSpec> {
+  const en = locale === "en";
   const nebulaGpuPatch1 = `diff --git a/crates/nebula-render/src/frame_graph.rs b/crates/nebula-render/src/frame_graph.rs
 --- a/crates/nebula-render/src/frame_graph.rs
 +++ b/crates/nebula-render/src/frame_graph.rs
@@ -752,7 +756,9 @@ function buildShowcaseDiffs(now: number): Record<string, ShowcaseDiffSpec> {
           lineIndex: 125,
           oldLine: null,
           newLine: 126,
-          commentText: "SmallVec<8> 避免了热路径上的堆分配，顺便在 D3D12 后端核对一下 split barrier 兼容。",
+          commentText: en
+            ? "SmallVec<8> eliminates heap allocations on the hot path—also verify split-barrier parity on the D3D12 backend."
+            : "SmallVec<8> 避免了热路径上的堆分配，顺便在 D3D12 后端核对一下 split barrier 兼容。",
           status: "sent",
           createdAt: now - 14 * 60_000,
         },
@@ -786,7 +792,9 @@ function buildShowcaseDiffs(now: number): Record<string, ShowcaseDiffSpec> {
           lineIndex: 31,
           oldLine: null,
           newLine: 32,
-          commentText: "局部模块失效后热重载耗时从 420ms 降至 34ms，已验证通过。",
+          commentText: en
+            ? "Scoped module invalidation drops hot-reload time from 420ms to 34ms—verified green."
+            : "局部模块失效后热重载耗时从 420ms 降至 34ms，已验证通过。",
           status: "fixed",
           createdAt: now - 42 * 60_000,
         },
@@ -882,16 +890,46 @@ function buildShowcaseDiffs(now: number): Record<string, ShowcaseDiffSpec> {
   return map;
 }
 
-function buildShowcaseVirtualFiles(): Record<
+function buildShowcaseVirtualFiles(locale: Locale = "zh"): Record<
   string,
   { name: string; kind: "md" | "code"; language: string; content: string }
 > {
+  const en = locale === "en";
   return {
     "docs/nebula-render-architecture-review.md": {
       name: "nebula-render-architecture-review.md",
       kind: "md",
       language: "markdown",
-      content: `# Nebula Engine 渲染管线架构评审报告
+      content: en
+        ? `# Nebula Engine Render Pipeline Architecture Review
+
+> Release: **v2.5-rc1** · Workers: \`GPU-OPT\` / \`SHADER-QA\` · Status: **All Targets Met**
+
+## 1. Key Optimization Findings
+
+Replacing per-resource immediate barriers with **FrameGraph Coalesced Barriers** alongside **DrawIndirect instanced batching** substantially reduced GPU pipeline bubbles and driver submit overhead in 4K / 120Hz urban scenes:
+
+| Metric | Baseline (v2.4) | Optimized (v2.5-rc1) | Delta |
+| --- | --- | --- | --- |
+| DrawCalls / Frame | 1,840 | **214** | **-88.4%** |
+| Frame P99 Render Time | 11.8 ms | **6.2 ms** | **-47.5%** |
+| Pipeline Barriers / Frame | 68 | **14** | **-79.4%** |
+| Shader Hot-Reload Time | 420 ms | **34 ms** | **-91.9%** |
+
+## 2. Pipeline Topology
+
+\`\`\`text
+Scene Cull (Compute) ──▶ DrawIndirect Buffer ──▶ Coalesced Barrier
+                                                       │
+Shadow Cascades (4x) ──▶ G-Buffer Instanced PBR ───────┴──▶ ToneMap & Present
+\`\`\`
+
+## 3. Risks & Next Steps
+
+- **Vulkan / D3D12 Sync Validation**: Zero validation layer warnings; merge \`C-041\` next to trigger Nightly regression.
+- **Transient VRAM Budget**: RenderTarget reuse reached 91%, cutting peak 4K VRAM by 148 MB.
+`
+        : `# Nebula Engine 渲染管线架构评审报告
 
 > 评审版本：**v2.5-rc1** · 负责 Worker：\`GPU-OPT\` / \`SHADER-QA\` · 状态：**核心指标全部达标**
 
@@ -924,7 +962,45 @@ Shadow Cascades (4x) ──▶ G-Buffer Instanced PBR ───────┴�
       name: "kite-canvas-interactive-preview.html",
       kind: "code",
       language: "html",
-      content: `<!doctype html>
+      content: en
+        ? `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kite Studio · Constraint Snapping & Boolean Ops Prototype</title>
+    <style>
+      :root { --bg: #16231f; --panel: #1d2c27; --accent: #d9ae3e; --ink: #f2f5f4; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+      .stage { display: grid; grid-template-columns: 240px 1fr; height: 100vh; }
+      .sidebar { padding: 20px; background: var(--panel); border-right: 1px solid #2b3f38; }
+      .canvas { position: relative; display: grid; place-items: center; }
+      .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: var(--accent); color: #111816; font-weight: 700; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <main class="stage">
+      <aside class="sidebar">
+        <span class="badge">Kite Studio v1.6.1</span>
+        <h3>Boolean Modes</h3>
+        <ul>
+          <li>Union · Merge Paths</li>
+          <li>Subtract · Clip Difference</li>
+          <li>Intersect · Overlap Contour</li>
+          <li>Snap Grid · 4px Smart Guides</li>
+        </ul>
+      </aside>
+      <section class="canvas">
+        <svg width="420" height="280" viewBox="0 0 420 280">
+          <rect x="64" y="54" width="160" height="140" rx="20" fill="#2f7d63" fill-opacity="0.45" stroke="#6fe0bf" stroke-width="2" />
+          <circle cx="246" cy="144" r="76" fill="#d9ae3e" fill-opacity="0.35" stroke="#f0c674" stroke-width="2" />
+          <line x1="224" y1="20" x2="224" y2="260" stroke="#e27b58" stroke-dasharray="4 4" />
+        </svg>
+      </section>
+    </main>
+  </body>
+</html>
+`
+        : `<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
@@ -966,7 +1042,25 @@ Shadow Cascades (4x) ──▶ G-Buffer Instanced PBR ───────┴�
       name: "orbit-gateway-perf-benchmark.md",
       kind: "md",
       language: "markdown",
-      content: `# Orbit Cloud 边缘网关零停机压测对比报告
+      content: en
+        ? `# Orbit Cloud Edge Gateway Zero-Downtime Benchmark
+
+> Edge Nodes: **Singapore-Edge-01 / Tokyo-Edge-02** · Load: **12,000 RPS sustained for 15 min**
+
+## Benchmark Summary
+
+| Metric | Baseline (v1.9.1) | Canary (v1.9.2-canary) | SLO Gate | Verdict |
+| --- | --- | --- | --- | --- |
+| P50 End-to-End Latency | 4.8 ms | **3.9 ms** | ≤ 6.0 ms | PASS |
+| P99 End-to-End Latency | 16.2 ms | **11.4 ms** | ≤ 18.0 ms | PASS |
+| Blue-Green Cutover 5xx | 0.012% | **0.000%** | ≤ 0.002% | PASS |
+| Resident Memory / Pod | 142 MB | **118 MB** | ≤ 160 MB | PASS |
+
+## Recommendation
+
+The 20% Singapore canary has held steady for 45 minutes with zero TCP resets (TCP RST = 0). Approve the pending decision card to promote traffic to **100%** while keeping a 15-minute rollback snapshot.
+`
+        : `# Orbit Cloud 边缘网关零停机压测对比报告
 
 > 测试节点：**Singapore-Edge-01 / Tokyo-Edge-02** · 并发模型：**12,000 RPS 持续 15 分钟**
 
@@ -985,6 +1079,72 @@ Shadow Cascades (4x) ──▶ G-Buffer Instanced PBR ───────┴�
 `,
     },
   };
+}
+
+const ROLE_GROUP_EN: Record<string, string> = {
+  rgrp_coding: "Engineering",
+  rgrp_ungrouped: "Ungrouped",
+};
+
+const ROLE_PROFILE_EN: Record<string, { name: string; description: string; rolePrompt: string }> = {
+  WORKER: {
+    name: "Engineer",
+    description: "Isolated Worktree feature development, bug fixes & unit test delivery",
+    rolePrompt:
+      "You are a project engineering Worker operating in an isolated Git Worktree. Complete feature implementation, bug fixes, and unit tests, run typecheck and headless tests, and submit a concise handoff summary.",
+  },
+  RELEASE: {
+    name: "Release Engineer",
+    description: "Direct-mode build packaging, artifact verification & release settlement (no source edits)",
+    rolePrompt:
+      "You are a Release Engineer responsible for building packages, verifying prebuilt artifacts, and settling releases in direct mode. Never modify business source code during release tasks.",
+  },
+  "UI-DESIGNER": {
+    name: "UI Designer",
+    description: "Desktop/Mobile UI implementation, Solar Linear icons & Nord visual guidelines",
+    rolePrompt:
+      "You are a UI visual & frontend interaction Worker. Use Solar Linear icons consistently (no mixed system emoji), follow restrained Nord palette and card standards, and ship headless component tests.",
+  },
+  "ARCH-AUDITOR": {
+    name: "Architecture Auditor",
+    description: "Read-only architecture deep-dive, performance/memory profiling & design evaluation",
+    rolePrompt:
+      "You are an Architecture & Performance Auditor. Operate strictly read-only without modifying source code, and ground every conclusion in verified code facts and live quantitative measurements.",
+  },
+  REVIEWER: {
+    name: "Code Reviewer",
+    description: "Read-only code review, regression boundary audit & engineering redline checks",
+    rolePrompt:
+      "You are a Code Reviewer focused on type safety, incremental SQLite backward compatibility, cross-client protocol parity, state-machine boundaries, and zero dead code. Provide concise actionable reviews without editing code.",
+  },
+  OPS: {
+    name: "Operations Specialist",
+    description: "Analytics queries, growth analysis, content & deployment ops coordination",
+    rolePrompt:
+      "You are an Operations Specialist responsible for analytics queries, growth analysis, content drafting, and deployment coordination. Base conclusions on real data and follow isolated workspace verification rules.",
+  },
+};
+
+function buildShowcaseRoleGroups(locale: Locale) {
+  if (locale !== "en") return DEFAULT_ROLE_GROUP_SEEDS;
+  return DEFAULT_ROLE_GROUP_SEEDS.map((g) => ({
+    ...g,
+    name: ROLE_GROUP_EN[g.id] ?? g.name,
+  }));
+}
+
+function buildShowcaseRoleProfiles(locale: Locale) {
+  if (locale !== "en") return DEFAULT_ROLE_PROFILE_SEEDS;
+  return DEFAULT_ROLE_PROFILE_SEEDS.map((r) => {
+    const tr = ROLE_PROFILE_EN[r.code];
+    if (!tr) return r;
+    return {
+      ...r,
+      name: tr.name,
+      description: tr.description,
+      rolePrompt: tr.rolePrompt,
+    };
+  });
 }
 
 export interface ShowcaseDataset {
@@ -1012,15 +1172,17 @@ const SHOWCASE_MIN_MS = 60_000;
 const SHOWCASE_HOUR_MS = 60 * SHOWCASE_MIN_MS;
 const SHOWCASE_DAY_MS = 24 * SHOWCASE_HOUR_MS;
 
-export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
+export function createShowcaseDataset(now = Date.now(), locale: Locale = "zh"): ShowcaseDataset {
+  const en = locale === "en";
+  const bi = (zh: string, enText: string) => (en ? enText : zh);
   const min = SHOWCASE_MIN_MS;
   const hour = SHOWCASE_HOUR_MS;
   const day = SHOWCASE_DAY_MS;
 
   const botGroups = [
-    { id: "grp-core", name: "核心引擎与基建", kind: "dev", collapsed: false, sortOrder: 0 },
-    { id: "grp-apps", name: "跨端产品", kind: "dev", collapsed: false, sortOrder: 1 },
-    { id: "grp-content", name: "内容与日常", kind: "daily", collapsed: false, sortOrder: 2 },
+    { id: "grp-core", name: bi("核心引擎与基建", "Core Engine & Infra"), kind: "dev", collapsed: false, sortOrder: 0 },
+    { id: "grp-apps", name: bi("跨端产品", "Cross-Platform Apps"), kind: "dev", collapsed: false, sortOrder: 1 },
+    { id: "grp-content", name: bi("内容与日常", "Content & Daily"), kind: "daily", collapsed: false, sortOrder: 2 },
   ];
 
   const cliSupply = [
@@ -1035,7 +1197,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "gemini-4-neon",
           label: "Gemini 4 Neon",
-          badge: "主力",
+          badge: bi("主力", "Main"),
           thinkingLevels: ["low", "medium", "high"],
           contextWindows: ["200k", "1m"],
           supports1M: true,
@@ -1044,7 +1206,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "gemini-4-carbon",
           label: "Gemini 4 Carbon",
-          badge: "架构",
+          badge: bi("架构", "Arch"),
           thinkingLevels: ["medium", "high", "extra"],
           contextWindows: ["200k", "1m"],
           supports1M: true,
@@ -1053,7 +1215,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "gemini-4-flash",
           label: "Gemini 4 Flash",
-          badge: "极速",
+          badge: bi("极速", "Fast"),
           thinkingLevels: ["off", "low", "medium"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1072,7 +1234,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "gpt-5.4",
           label: "GPT-5.4",
-          badge: "代码",
+          badge: bi("代码", "Code"),
           thinkingLevels: ["low", "medium", "high", "extra"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1081,7 +1243,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "gpt-5.4-codex",
           label: "GPT-5.4 Codex",
-          badge: "工程",
+          badge: bi("工程", "Eng"),
           thinkingLevels: ["low", "medium", "high", "extra"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1090,7 +1252,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "gpt-5.4-mini",
           label: "GPT-5.4 Mini",
-          badge: "轻量",
+          badge: bi("轻量", "Lite"),
           thinkingLevels: ["off", "low", "medium"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1109,7 +1271,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "deepseek-r2",
           label: "DeepSeek R2",
-          badge: "推理",
+          badge: bi("推理", "Reason"),
           thinkingLevels: ["low", "medium", "high"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1118,7 +1280,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "qwen3-coder",
           label: "Qwen3 Coder",
-          badge: "编码",
+          badge: bi("编码", "Code"),
           thinkingLevels: ["off", "low", "medium", "high"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1127,7 +1289,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "glm-4.7",
           label: "GLM-4.7",
-          badge: "均衡",
+          badge: bi("均衡", "Balanced"),
           thinkingLevels: ["off", "low", "medium"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1136,7 +1298,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "kimi-k2.5",
           label: "Kimi K2.5",
-          badge: "长文",
+          badge: bi("长文", "Long"),
           thinkingLevels: ["low", "medium", "high"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1155,7 +1317,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "claude-opus-4-6",
           label: "Claude Opus 4.6",
-          badge: "主力",
+          badge: bi("主力", "Main"),
           thinkingLevels: ["low", "medium", "high", "extra"],
           contextWindows: ["200k", "1m"],
           supports1M: true,
@@ -1164,7 +1326,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "claude-sonnet-4-6",
           label: "Claude Sonnet 4.6",
-          badge: "均衡",
+          badge: bi("均衡", "Balanced"),
           thinkingLevels: ["low", "medium", "high"],
           contextWindows: ["200k", "1m"],
           supports1M: true,
@@ -1173,7 +1335,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "claude-haiku-4-5",
           label: "Claude Haiku 4.5",
-          badge: "极速",
+          badge: bi("极速", "Fast"),
           thinkingLevels: ["off", "low", "medium"],
           contextWindows: ["200k"],
           supports1M: false,
@@ -1188,7 +1350,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       {
         id: "acct-agy-1",
         label: "Studio Ultra",
-        accountEmail: "studio@example.com",
+        accountEmail: "studio@nebula.dev",
         planLabel: "Google AI Ultra",
         isActive: true,
         lastLoginAt: now - 3 * hour,
@@ -1198,7 +1360,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       {
         id: "acct-claude-1",
         label: "Studio Max",
-        accountEmail: "claude@example.com",
+        accountEmail: "claude@nebula.dev",
         planLabel: "Claude Max",
         isActive: true,
         lastLoginAt: now - 2 * hour,
@@ -1208,7 +1370,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       {
         id: "acct-codex-1",
         label: "Eng Pro",
-        accountEmail: "eng@example.com",
+        accountEmail: "eng@nebula.dev",
         planLabel: "ChatGPT Pro",
         isActive: true,
         lastLoginAt: now - 5 * hour,
@@ -1261,7 +1423,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "sdk",
           name: "Rust / WebGPU SDK",
-          description: "核心渲染引擎 Crate 与 WGSL 着色器包",
+          description: bi("核心渲染引擎 Crate 与 WGSL 着色器包", "Core renderer crate & WGSL shader bundle"),
           mode: "script",
           kind: "public",
           settlesCards: true,
@@ -1269,8 +1431,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         },
         {
           id: "cli",
-          name: "Nebula CLI 工具链",
-          description: "离线 Shader 编译与场景诊断 CLI",
+          name: bi("Nebula CLI 工具链", "Nebula CLI Toolchain"),
+          description: bi("离线 Shader 编译与场景诊断 CLI", "Offline shader compiler & scene diagnostics CLI"),
           mode: "script",
           kind: "local",
           settlesCards: true,
@@ -1285,7 +1447,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           {
             id: "sdk",
             name: "Rust / WebGPU SDK",
-            description: "核心渲染引擎 Crate",
+            description: bi("核心渲染引擎 Crate", "Core renderer crate"),
             mode: "script",
             kind: "public",
             source: "declared",
@@ -1300,8 +1462,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           },
           {
             id: "cli",
-            name: "Nebula CLI 工具链",
-            description: "离线 Shader 编译 CLI",
+            name: bi("Nebula CLI 工具链", "Nebula CLI Toolchain"),
+            description: bi("离线 Shader 编译 CLI", "Offline shader compiler CLI"),
             mode: "script",
             kind: "local",
             source: "declared",
@@ -1321,8 +1483,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           id: SHOWCASE_AGENT_IDS.nebulaGpu,
           handle: "gpu-opt",
           code: "GPU-OPT",
-          taskTitle: "优化 WebGPU 实例化渲染管线与 FrameGraph 屏障合并",
-          taskSummary: "合并 FrameGraph 管线屏障并落地 DrawIndirect 实例化批处理，P99 帧时降至 6.2ms",
+          taskTitle: bi("优化 WebGPU 实例化渲染管线与 FrameGraph 屏障合并", "Optimize WebGPU instanced rendering & FrameGraph barrier coalescing"),
+          taskSummary: bi("合并 FrameGraph 管线屏障并落地 DrawIndirect 实例化批处理，P99 帧时降至 6.2ms", "Coalesced FrameGraph barriers + DrawIndirect instancing, cutting P99 frame time to 6.2ms"),
           branch: "wt/nebula-gpu-framegraph",
           worktreePath: "D:/Workspace/nebula-engine/.worktrees/wt-gpu-opt",
           portOffset: 10100,
@@ -1340,9 +1502,9 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           verifyPassed: true,
           allowedPaths: ["crates/nebula-render/**"],
           checklist: [
-            { id: "chk-n1", title: "重构 FrameGraph 资源状态追踪器", status: "done", updatedAt: now - 45 * min },
-            { id: "chk-n2", title: "实现 DrawIndirect 实例化合批管线", status: "done", updatedAt: now - 18 * min },
-            { id: "chk-n3", title: "验证 Vulkan & D3D12 屏障同步无竞争", status: "running", updatedAt: now - 3 * min },
+            { id: "chk-n1", title: bi("重构 FrameGraph 资源状态追踪器", "Refactor FrameGraph resource state tracker"), status: "done", updatedAt: now - 45 * min },
+            { id: "chk-n2", title: bi("实现 DrawIndirect 实例化合批管线", "Implement DrawIndirect instanced batching"), status: "done", updatedAt: now - 18 * min },
+            { id: "chk-n3", title: bi("验证 Vulkan & D3D12 屏障同步无竞争", "Verify race-free Vulkan & D3D12 barrier sync"), status: "running", updatedAt: now - 3 * min },
           ],
           createdAt: now - 95 * min,
           updatedAt: now - 2 * min,
@@ -1351,8 +1513,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           id: SHOWCASE_AGENT_IDS.nebulaShader,
           handle: "shader-qa",
           code: "SHADER-QA",
-          taskTitle: "统一 PBR 阴影级联采样与热重载缓存",
-          taskSummary: "修复远裁剪面级联分裂精度，着色器局部失效热重载提速至 34ms",
+          taskTitle: bi("统一 PBR 阴影级联采样与热重载缓存", "Unify PBR cascade shadow splits & hot-reload cache"),
+          taskSummary: bi("修复远裁剪面级联分裂精度，着色器局部失效热重载提速至 34ms", "Fixed far-plane cascade precision; scoped shader invalidation speeds hot reload to 34ms"),
           branch: "wt/nebula-pbr-cascades",
           worktreePath: "D:/Workspace/nebula-engine/.worktrees/wt-shader-qa",
           portOffset: 10200,
@@ -1371,9 +1533,9 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           verifyDurationMs: 14_800,
           allowedPaths: ["crates/nebula-render/**"],
           checklist: [
-            { id: "chk-ns1", title: "修复对数/线性混合级联边界保护", status: "review", updatedAt: now - 36 * min },
-            { id: "chk-ns2", title: "实现按模块哈希的局部着色器缓存失效", status: "review", updatedAt: now - 22 * min },
-            { id: "chk-ns3", title: "跑通 4K 渲染回归测试与快照比对", status: "review", updatedAt: now - 12 * min },
+            { id: "chk-ns1", title: bi("修复对数/线性混合级联边界保护", "Guard log/linear hybrid cascade bounds"), status: "review", updatedAt: now - 36 * min },
+            { id: "chk-ns2", title: bi("实现按模块哈希的局部着色器缓存失效", "Add hash-scoped shader cache invalidation"), status: "review", updatedAt: now - 22 * min },
+            { id: "chk-ns3", title: bi("跑通 4K 渲染回归测试与快照比对", "Pass 4K offscreen regression & snapshot diff"), status: "review", updatedAt: now - 12 * min },
           ],
           createdAt: now - 140 * min,
           updatedAt: now - 11 * min,
@@ -1412,8 +1574,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       releaseProfiles: [
         {
           id: "edge-gateway",
-          name: "Edge Gateway 镜像",
-          description: "全球边缘节点 Helm Chart 与容器镜像",
+          name: bi("Edge Gateway 镜像", "Edge Gateway Image"),
+          description: bi("全球边缘节点 Helm Chart 与容器镜像", "Global edge POP Helm chart & container image"),
           mode: "script",
           kind: "public",
           settlesCards: true,
@@ -1427,8 +1589,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         channels: [
           {
             id: "edge-gateway",
-            name: "Edge Gateway 镜像",
-            description: "边缘网关容器镜像",
+            name: bi("Edge Gateway 镜像", "Edge Gateway Image"),
+            description: bi("边缘网关容器镜像", "Edge gateway container image"),
             mode: "script",
             kind: "public",
             source: "declared",
@@ -1448,8 +1610,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           id: SHOWCASE_AGENT_IDS.orbitRollout,
           handle: "gw-ops",
           code: "GW-OPS",
-          taskTitle: "实现零停机蓝绿切换与边缘限流器熔断",
-          taskSummary: "原子权重切换 + 120s SLO 自动熔断，新加坡节点 20% 灰度压测零 5xx",
+          taskTitle: bi("实现零停机蓝绿切换与边缘限流器熔断", "Implement zero-downtime blue-green cutover & edge circuit breaker"),
+          taskSummary: bi("原子权重切换 + 120s SLO 自动熔断，新加坡节点 20% 灰度压测零 5xx", "Atomic weight promotion + 120s SLO breaker; 20% Singapore canary passed with 0% 5xx"),
           branch: "wt/orbit-zero-downtime-canary",
           worktreePath: "D:/Workspace/orbit-cloud/.worktrees/wt-gw-ops",
           portOffset: 10300,
@@ -1467,9 +1629,9 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           verifyPassed: true,
           allowedPaths: ["services/gateway/**", "deploy/**"],
           checklist: [
-            { id: "chk-o1", title: "落地原子权重切换与自动快照", status: "done", updatedAt: now - 52 * min },
-            { id: "chk-o2", title: "新加坡节点 20% 流量 12k RPS 压测", status: "running", updatedAt: now - 6 * min },
-            { id: "chk-o3", title: "等待决策拍板后切换 100% 流量", status: "pending", updatedAt: now - 6 * min },
+            { id: "chk-o1", title: bi("落地原子权重切换与自动快照", "Ship atomic weight switch & auto-snapshot"), status: "done", updatedAt: now - 52 * min },
+            { id: "chk-o2", title: bi("新加坡节点 20% 流量 12k RPS 压测", "Run 12k RPS load test on 20% SG canary"), status: "running", updatedAt: now - 6 * min },
+            { id: "chk-o3", title: bi("等待决策拍板后切换 100% 流量", "Await sign-off before promoting to 100%"), status: "pending", updatedAt: now - 6 * min },
           ],
           createdAt: now - 110 * min,
           updatedAt: now - 4 * min,
@@ -1507,8 +1669,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       releaseProfiles: [
         {
           id: "desktop",
-          name: "桌面端安装包",
-          description: "Windows / macOS 原生设计器",
+          name: bi("桌面端安装包", "Desktop Installer"),
+          description: bi("Windows / macOS 原生设计器", "Native Windows / macOS vector studio"),
           mode: "script",
           kind: "public",
           settlesCards: true,
@@ -1516,8 +1678,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         },
         {
           id: "web",
-          name: "Web 协作画布",
-          description: "浏览器实时协同预览端",
+          name: bi("Web 协作画布", "Web Canvas"),
+          description: bi("浏览器实时协同预览端", "Real-time browser collaboration canvas"),
           mode: "script",
           kind: "public",
           settlesCards: true,
@@ -1525,8 +1687,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         },
         {
           id: "preview",
-          name: "DEV 预览构建",
-          description: "内部试玩与设计走查包",
+          name: bi("DEV 预览构建", "DEV Preview Build"),
+          description: bi("内部试玩与设计走查包", "Internal playground & design QA build"),
           mode: "script",
           kind: "preview",
           settlesCards: false,
@@ -1539,8 +1701,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         channels: [
           {
             id: "desktop",
-            name: "桌面端安装包",
-            description: "Windows / macOS 原生设计器",
+            name: bi("桌面端安装包", "Desktop Installer"),
+            description: bi("Windows / macOS 原生设计器", "Native Windows / macOS vector studio"),
             mode: "script",
             kind: "public",
             source: "declared",
@@ -1555,8 +1717,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           },
           {
             id: "web",
-            name: "Web 协作画布",
-            description: "浏览器实时协同预览端",
+            name: bi("Web 协作画布", "Web Canvas"),
+            description: bi("浏览器实时协同预览端", "Real-time browser collaboration canvas"),
             mode: "script",
             kind: "public",
             source: "declared",
@@ -1576,8 +1738,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           id: SHOWCASE_AGENT_IDS.kiteCanvas,
           handle: "canvas-fe",
           code: "CANVAS-FE",
-          taskTitle: "矢量布尔运算与约束吸附引擎重构",
-          taskSummary: "包围盒早退优化与 4px 智能吸附求解已合入主分支，待发布双端",
+          taskTitle: bi("矢量布尔运算与约束吸附引擎重构", "Refactor vector boolean ops & smart snapping solver"),
+          taskSummary: bi("包围盒早退优化与 4px 智能吸附求解已合入主分支，待发布双端", "Bounding-box early-out & 4px guide solver merged to main; ready for Desktop + Web release"),
           branch: "wt/kite-boolean-snap",
           worktreePath: "D:/Workspace/kite-studio/.worktrees/wt-canvas-fe",
           portOffset: 10400,
@@ -1596,8 +1758,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           verifyPassed: true,
           allowedPaths: ["packages/canvas-core/**"],
           checklist: [
-            { id: "chk-k1", title: "Bezier 布尔并集与包围盒早退剪枝", status: "done", updatedAt: now - 3 * hour },
-            { id: "chk-k2", title: "4px 约束吸附导轨求解器重构", status: "done", updatedAt: now - 2 * hour },
+            { id: "chk-k1", title: bi("Bezier 布尔并集与包围盒早退剪枝", "Bezier boolean union & bounds pruning"), status: "done", updatedAt: now - 3 * hour },
+            { id: "chk-k2", title: bi("4px 约束吸附导轨求解器重构", "Refactor 4px constraint guide solver"), status: "done", updatedAt: now - 2 * hour },
           ],
           createdAt: now - 5 * hour,
           updatedAt: now - 90 * min,
@@ -1636,7 +1798,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "ios",
           name: "iOS App Store",
-          description: "TestFlight 与 App Store 正式包",
+          description: bi("TestFlight 与 App Store 正式包", "TestFlight & App Store production build"),
           mode: "agent",
           kind: "public",
           settlesCards: true,
@@ -1645,7 +1807,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         {
           id: "android",
           name: "Android APK",
-          description: "Google Play 与直装签名包",
+          description: bi("Google Play 与直装签名包", "Google Play & direct signed APK"),
           mode: "script",
           kind: "public",
           settlesCards: true,
@@ -1660,7 +1822,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           {
             id: "ios",
             name: "iOS App Store",
-            description: "TestFlight 与正式包",
+            description: bi("TestFlight 与正式包", "TestFlight & release build"),
             mode: "agent",
             kind: "public",
             source: "declared",
@@ -1676,7 +1838,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           {
             id: "android",
             name: "Android APK",
-            description: "签名安装包",
+            description: bi("签名安装包", "Signed APK package"),
             mode: "script",
             kind: "public",
             source: "declared",
@@ -1696,8 +1858,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           id: SHOWCASE_AGENT_IDS.pulseSync,
           handle: "mobile-fe",
           code: "MOBILE-FE",
-          taskTitle: "离线同步队列与 iOS/Android 推送冷启动优化",
-          taskSummary: "批量幂等队列与 NotificationService 快捷角标已合入，待发 iOS & Android 双端",
+          taskTitle: bi("离线同步队列与 iOS/Android 推送冷启动优化", "Optimize offline sync queue & mobile push cold start"),
+          taskSummary: bi("批量幂等队列与 NotificationService 快捷角标已合入，待发 iOS & Android 双端", "Idempotent batch queue & fast-path badge cache merged; ready for iOS & Android release"),
           branch: "wt/pulse-offline-push",
           worktreePath: "D:/Workspace/pulse-mobile/.worktrees/wt-mobile-fe",
           portOffset: 10500,
@@ -1716,8 +1878,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           verifyPassed: true,
           allowedPaths: ["apps/mobile/**"],
           checklist: [
-            { id: "chk-p1", title: "离线同步队列幂等批量重试", status: "done", updatedAt: now - 4 * hour },
-            { id: "chk-p2", title: "iOS / Android 推送冷启动路径精简", status: "done", updatedAt: now - 3 * hour },
+            { id: "chk-p1", title: bi("离线同步队列幂等批量重试", "Idempotent batch retry for offline sync queue"), status: "done", updatedAt: now - 4 * hour },
+            { id: "chk-p2", title: bi("iOS / Android 推送冷启动路径精简", "Trim iOS / Android push cold-start path"), status: "done", updatedAt: now - 3 * hour },
           ],
           createdAt: now - 6 * hour,
           updatedAt: now - 3 * hour,
@@ -1755,8 +1917,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       releaseProfiles: [
         {
           id: "web",
-          name: "文档站线上部署",
-          description: "静态站点与全文检索索引发布",
+          name: bi("文档站线上部署", "Docs Site Deploy"),
+          description: bi("静态站点与全文检索索引发布", "Static docs site & full-text search index deploy"),
           mode: "script",
           kind: "public",
           settlesCards: true,
@@ -1770,8 +1932,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
         channels: [
           {
             id: "web",
-            name: "文档站线上部署",
-            description: "静态站点与检索索引",
+            name: bi("文档站线上部署", "Docs Site Deploy"),
+            description: bi("静态站点与检索索引", "Static site & search index"),
             mode: "script",
             kind: "public",
             source: "declared",
@@ -1791,8 +1953,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           id: SHOWCASE_AGENT_IDS.atlasSearch,
           handle: "docs-eng",
           code: "DOCS-ENG",
-          taskTitle: "多语言全文检索索引与 OpenAPI 自动生成",
-          taskSummary: "Orama 词干分词索引构建完成，线上 v2.1.4 已同步",
+          taskTitle: bi("多语言全文检索索引与 OpenAPI 自动生成", "Multilingual full-text search index & OpenAPI codegen"),
+          taskSummary: bi("Orama 词干分词索引构建完成，线上 v2.1.4 已同步", "Orama stemmed search index built; production v2.1.4 synced"),
           branch: "wt/atlas-orama-search",
           worktreePath: "D:/Workspace/atlas-docs/.worktrees/wt-docs-eng",
           portOffset: 10600,
@@ -1810,7 +1972,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           verifyPassed: true,
           allowedPaths: ["src/**", "docs/**"],
           checklist: [
-            { id: "chk-a1", title: "构建中英文双语 Orama 倒排索引", status: "done", updatedAt: now - 29 * hour },
+            { id: "chk-a1", title: bi("构建中英文双语 Orama 倒排索引", "Build bilingual ZH/EN Orama search index"), status: "done", updatedAt: now - 29 * hour },
           ],
           createdAt: now - 32 * hour,
           updatedAt: now - 28 * hour,
@@ -1853,8 +2015,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
           code: "EDITOR",
           agentRole: "companion",
           bypassOrchestrator: true,
-          taskTitle: "产品发布周刊与设计方法论长文润色",
-          taskSummary: "第 42 期产品设计周刊初稿与配图提纲已整理完成",
+          taskTitle: bi("产品发布周刊与设计方法论长文润色", "Product release weekly & design essays polish"),
+          taskSummary: bi("第 42 期产品设计周刊初稿与配图提纲已整理完成", "Issue #42 product design weekly draft & figure outline ready"),
           branch: "direct",
           portOffset: 0,
           isolationMode: "direct",
@@ -1889,24 +2051,24 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "code",
-      title: "优化 WebGPU 实例化渲染管线与 FrameGraph 屏障合并",
-      goalSummary: "将单帧 Pipeline Barrier 由 68 次合并至 14 次，并落地 DrawIndirect 实例化批处理",
+      title: bi("优化 WebGPU 实例化渲染管线与 FrameGraph 屏障合并", "Optimize WebGPU instanced rendering & FrameGraph barrier coalescing"),
+      goalSummary: bi("将单帧 Pipeline Barrier 由 68 次合并至 14 次，并落地 DrawIndirect 实例化批处理", "Coalesce per-frame pipeline barriers from 68 down to 14 and ship DrawIndirect instanced batching"),
       items: [
         {
           id: "chk-n1",
-          title: "重构 FrameGraph 资源状态追踪器",
+          title: bi("重构 FrameGraph 资源状态追踪器", "Refactor FrameGraph resource state tracker"),
           checked: true,
           updatedAt: now - 45 * min,
         },
         {
           id: "chk-n2",
-          title: "实现 DrawIndirect 实例化合批管线",
+          title: bi("实现 DrawIndirect 实例化合批管线", "Implement DrawIndirect instanced batching"),
           checked: true,
           updatedAt: now - 18 * min,
         },
         {
           id: "chk-n3",
-          title: "验证 Vulkan & D3D12 屏障同步无竞争",
+          title: bi("验证 Vulkan & D3D12 屏障同步无竞争", "Verify race-free Vulkan & D3D12 barrier sync"),
           checked: false,
           updatedAt: now - 3 * min,
         },
@@ -1914,7 +2076,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       feedbackMd: null,
       status: "running",
       livePhase: "coding",
-      liveSummary: "已完成 DrawIndirect 批处理合批，正在校验 Vulkan/D3D12 屏障依赖",
+      liveSummary: bi("已完成 DrawIndirect 批处理合批，正在校验 Vulkan/D3D12 屏障依赖", "DrawIndirect batching complete; verifying Vulkan/D3D12 barrier dependencies"),
       baseCommit: "8f3a10c",
       headCommit: "d41e9a2",
       cardBaseCommit: "8f3a10c",
@@ -1952,33 +2114,35 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "code",
-      title: "统一 PBR 阴影级联采样与热重载缓存",
-      goalSummary: "保护近/远裁剪面级联分裂并按模块依赖哈希局部失效着色器缓存",
+      title: bi("统一 PBR 阴影级联采样与热重载缓存", "Unify PBR cascade shadow splits & hot-reload cache"),
+      goalSummary: bi("保护近/远裁剪面级联分裂并按模块依赖哈希局部失效着色器缓存", "Guard near/far cascade splits and invalidate shader cache selectively by module hash"),
       items: [
         {
           id: "chk-ns1",
-          title: "修复对数/线性混合级联边界保护",
+          title: bi("修复对数/线性混合级联边界保护", "Guard log/linear hybrid cascade bounds"),
           checked: true,
           updatedAt: now - 36 * min,
         },
         {
           id: "chk-ns2",
-          title: "实现按模块哈希的局部着色器缓存失效",
+          title: bi("实现按模块哈希的局部着色器缓存失效", "Add hash-scoped shader cache invalidation"),
           checked: true,
           updatedAt: now - 22 * min,
         },
         {
           id: "chk-ns3",
-          title: "跑通 4K 渲染回归测试与快照比对",
+          title: bi("跑通 4K 渲染回归测试与快照比对", "Pass 4K offscreen regression & snapshot diff"),
           checked: true,
           updatedAt: now - 12 * min,
         },
       ],
-      feedbackMd:
+      feedbackMd: bi(
         "- 完成 PBR 阴影级联近/远裁剪面保护与按模块哈希的局部缓存失效\n- 热重载耗时由 420ms 降至 34ms，16 组 4K 离屏回归验证全绿",
+        "- Shipped PBR cascade near/far clip guards and hash-scoped shader invalidation\n- Hot-reload dropped from 420ms to 34ms; all 16 4K offscreen regression snapshots passed",
+      ),
       status: "review",
       livePhase: "testing",
-      liveSummary: "已提交交付并跑通 4K 离屏快照校验，等待合入验收",
+      liveSummary: bi("已提交交付并跑通 4K 离屏快照校验，等待合入验收", "Handoff submitted with 4K offscreen snapshots green—ready for merge review"),
       baseCommit: "8f3a10c",
       headCommit: "b72c4e8",
       cardBaseCommit: "8f3a10c",
@@ -2016,24 +2180,24 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "code",
-      title: "实现零停机蓝绿切换与边缘限流器熔断",
-      goalSummary: "原子化灰度权重切换并接入 120s SLO 自动回滚保护",
+      title: bi("实现零停机蓝绿切换与边缘限流器熔断", "Implement zero-downtime blue-green cutover & edge circuit breaker"),
+      goalSummary: bi("原子化灰度权重切换并接入 120s SLO 自动回滚保护", "Atomic canary weight promotion with 120s SLO automatic rollback guard"),
       items: [
         {
           id: "chk-o1",
-          title: "落地原子权重切换与自动快照",
+          title: bi("落地原子权重切换与自动快照", "Ship atomic weight switch & auto-snapshot"),
           checked: true,
           updatedAt: now - 52 * min,
         },
         {
           id: "chk-o2",
-          title: "新加坡节点 20% 流量 12k RPS 压测",
+          title: bi("新加坡节点 20% 流量 12k RPS 压测", "Run 12k RPS load test on 20% SG canary"),
           checked: true,
           updatedAt: now - 6 * min,
         },
         {
           id: "chk-o3",
-          title: "等待决策拍板后切换 100% 流量",
+          title: bi("等待决策拍板后切换 100% 流量", "Await sign-off before promoting to 100%"),
           checked: false,
           updatedAt: now - 6 * min,
         },
@@ -2041,7 +2205,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       feedbackMd: null,
       status: "running",
       livePhase: "testing",
-      liveSummary: "灰度权重 20% 流量压测通过，P99 延迟稳定在 11.4ms",
+      liveSummary: bi("灰度权重 20% 流量压测通过，P99 延迟稳定在 11.4ms", "20% canary load test passed with P99 steady at 11.4ms"),
       baseCommit: "4c9b2e1",
       headCommit: "9e1a6b3",
       cardBaseCommit: "4c9b2e1",
@@ -2080,13 +2244,13 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "code",
-      title: "矢量布尔运算与 4px 智能约束吸附重构",
-      goalSummary: "引入包围盒早退剪枝与自适应曲线细分容差，复杂画板拖拽稳定 120FPS",
+      title: bi("矢量布尔运算与 4px 智能约束吸附重构", "Refactor vector boolean ops & 4px smart constraint snapping"),
+      goalSummary: bi("引入包围盒早退剪枝与自适应曲线细分容差，复杂画板拖拽稳定 120FPS", "Bounding-box early-out pruning & adaptive Bezier flattening hold 120FPS on dense canvases"),
       items: [
-        { id: "chk-k1", title: "Bezier 布尔并集与包围盒早退剪枝", checked: true, updatedAt: now - 3 * hour },
-        { id: "chk-k2", title: "4px 约束吸附导轨求解器重构", checked: true, updatedAt: now - 2 * hour },
+        { id: "chk-k1", title: bi("Bezier 布尔并集与包围盒早退剪枝", "Bezier boolean union & bounds pruning"), checked: true, updatedAt: now - 3 * hour },
+        { id: "chk-k2", title: bi("4px 约束吸附导轨求解器重构", "Refactor 4px constraint guide solver"), checked: true, updatedAt: now - 2 * hour },
       ],
-      feedbackMd: "矢量布尔引擎与吸附求解重构已合入主分支，准备打包 Desktop + Web v1.6.1。",
+      feedbackMd: bi("矢量布尔引擎与吸附求解重构已合入主分支，准备打包 Desktop + Web v1.6.1。", "Vector boolean & snapping solver merged to main—ready to release Desktop + Web v1.6.1."),
       status: "merged_unreleased",
       baseCommit: "a21d09f",
       headCommit: "c71e8a4",
@@ -2125,12 +2289,12 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "code",
-      title: "离线同步队列幂等批量重试与指数退避",
-      goalSummary: "弱网环境自动合并 24 条变更批量提交，零重复写入",
+      title: bi("离线同步队列幂等批量重试与指数退避", "Idempotent batch retry & exponential backoff for offline sync"),
+      goalSummary: bi("弱网环境自动合并 24 条变更批量提交，零重复写入", "Coalesce up to 24 offline mutations into idempotent batches with zero duplicate writes"),
       items: [
-        { id: "chk-p1", title: "离线队列幂等批次发送与失败回滚", checked: true, updatedAt: now - 4 * hour },
+        { id: "chk-p1", title: bi("离线队列幂等批次发送与失败回滚", "Idempotent batch flush & failure re-queue"), checked: true, updatedAt: now - 4 * hour },
       ],
-      feedbackMd: "批量幂等队列单测与弱网回放全绿，已合入集成主干。",
+      feedbackMd: bi("批量幂等队列单测与弱网回放全绿，已合入集成主干。", "Batch idempotency unit tests & flaky-network replay passed; merged to main."),
       status: "merged_unreleased",
       baseCommit: "e17f44a",
       headCommit: "d82a10e",
@@ -2166,12 +2330,12 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: "tc-pulse-034",
       releaseId: null,
       kind: "code",
-      title: "iOS / Android 推送冷启动首屏耗时优化",
-      goalSummary: "快捷缓存角标与延迟初始化非核心 SDK，冷启动缩短 340ms",
+      title: bi("iOS / Android 推送冷启动首屏耗时优化", "Optimize iOS / Android push cold-start latency"),
+      goalSummary: bi("快捷缓存角标与延迟初始化非核心 SDK，冷启动缩短 340ms", "Fast-path badge cache & deferred non-critical SDK init cut cold start by 340ms"),
       items: [
-        { id: "chk-p2", title: "iOS NotificationService 快速路径角标读取", checked: true, updatedAt: now - 2 * hour },
+        { id: "chk-p2", title: bi("iOS NotificationService 快速路径角标读取", "Fast-path unread badge read in iOS NotificationService"), checked: true, updatedAt: now - 2 * hour },
       ],
-      feedbackMd: "双端冷启动 P90 降至 610ms，待打包 v3.2.1 提审。",
+      feedbackMd: bi("双端冷启动 P90 降至 610ms，待打包 v3.2.1 提审。", "Mobile cold-start P90 down to 610ms; queued for v3.2.1 store release."),
       status: "merged_unreleased",
       baseCommit: "d82a10e",
       headCommit: "f93c71b",
@@ -2208,10 +2372,10 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "non_code",
-      title: "补充 WebGPU RenderPass 内存生命周期规范与避坑指南",
-      goalSummary: "沉淀 RenderTarget 复用约定与屏障调试工具用法",
+      title: bi("补充 WebGPU RenderPass 内存生命周期规范与避坑指南", "Document WebGPU RenderPass memory lifecycle & pitfalls"),
+      goalSummary: bi("沉淀 RenderTarget 复用约定与屏障调试工具用法", "Codify RenderTarget reuse conventions and barrier debugging workflow"),
       items: [],
-      feedbackMd: "已更新 docs/render-pass-lifecycle.md 并校验示例代码。",
+      feedbackMd: bi("已更新 docs/render-pass-lifecycle.md 并校验示例代码。", "Updated docs/render-pass-lifecycle.md and verified all code samples."),
       status: "archived",
       baseCommit: "7a1c02b",
       headCommit: "802f9d1",
@@ -2239,10 +2403,10 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "non_code",
-      title: "补齐中英文 OpenAPI 3.1 鉴权示例与错误码速查表",
-      goalSummary: "统一双语 SDK 快速上手章节",
+      title: bi("补齐中英文 OpenAPI 3.1 鉴权示例与错误码速查表", "Complete bilingual OpenAPI 3.1 auth examples & error code index"),
+      goalSummary: bi("统一双语 SDK 快速上手章节", "Align bilingual SDK quickstart sections"),
       items: [],
-      feedbackMd: "双语文档链接校验 0 断链，已归档。",
+      feedbackMd: bi("双语文档链接校验 0 断链，已归档。", "Bilingual docs link check passed with 0 broken links; archived."),
       status: "archived",
       baseCommit: "6a4d22e",
       headCommit: "7b5c912",
@@ -2270,10 +2434,10 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       fromCardId: null,
       releaseId: null,
       kind: "non_code",
-      title: "Q4 设计系统演进专栏终稿定稿与双语摘要",
-      goalSummary: "整理自然撞色主题与低噪信息密度方法论文章",
+      title: bi("Q4 设计系统演进专栏终稿定稿与双语摘要", "Finalize Q4 Design Systems essay & bilingual abstract"),
+      goalSummary: bi("整理自然撞色主题与低噪信息密度方法论文章", "Refine natural contrasting palette & calm information density essay"),
       items: [],
-      feedbackMd: "终稿 4,200 字及双语导语已定稿归档。",
+      feedbackMd: bi("终稿 4,200 字及双语导语已定稿归档。", "Final 4,200-word manuscript and bilingual intro archived."),
       status: "archived",
       baseCommit: null,
       headCommit: null,
@@ -2302,7 +2466,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       code: "R-018",
       status: "released",
       profileId: "web",
-      profileName: "文档站线上部署",
+      profileName: bi("文档站线上部署", "Docs Site Deploy"),
       profileMode: "script",
       profileKind: "public",
       settlesCards: true,
@@ -2314,7 +2478,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       channels: ["web"],
       cardIds: ["tc-atlas-022"],
       untrackedCommits: [],
-      summaryMd: "上线 Orama 中英文全文检索索引，首屏检索响应降至 12ms。",
+      summaryMd: bi("上线 Orama 中英文全文检索索引，首屏检索响应降至 12ms。", "Shipped bilingual Orama full-text search index with 12ms median query latency."),
       artifacts: [],
       errorMessage: null,
       createdAt: now - 28 * hour,
@@ -2341,7 +2505,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       channels: ["sdk", "cli"],
       cardIds: [],
       untrackedCommits: [],
-      summaryMd: "发布 v2.4.0 稳定版：支持多线程命令录制与 WGSL 校验管线。",
+      summaryMd: bi("发布 v2.4.0 稳定版：支持多线程命令录制与 WGSL 校验管线。", "Released v2.4.0 stable: multi-threaded command encoding and WGSL validation pipeline."),
       artifacts: [],
       errorMessage: null,
       createdAt: now - 30 * hour,
@@ -2356,7 +2520,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       code: "R-009",
       status: "released",
       profileId: "edge-gateway",
-      profileName: "Edge Gateway 镜像",
+      profileName: bi("Edge Gateway 镜像", "Edge Gateway Image"),
       profileMode: "script",
       profileKind: "public",
       settlesCards: true,
@@ -2368,7 +2532,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       channels: ["edge-gateway"],
       cardIds: [],
       untrackedCommits: [],
-      summaryMd: "亚太与欧洲 14 个边缘 POP 节点升级 HTTP/3 QUIC 连接池。",
+      summaryMd: bi("亚太与欧洲 14 个边缘 POP 节点升级 HTTP/3 QUIC 连接池。", "Upgraded HTTP/3 QUIC connection pools across 14 APAC & EU edge POPs."),
       artifacts: [],
       errorMessage: null,
       createdAt: now - 42 * hour,
@@ -2383,7 +2547,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       code: "R-006",
       status: "released",
       profileId: "desktop",
-      profileName: "桌面端安装包",
+      profileName: bi("桌面端安装包", "Desktop Installer"),
       profileMode: "script",
       profileKind: "public",
       settlesCards: true,
@@ -2395,7 +2559,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       channels: ["desktop", "web"],
       cardIds: [],
       untrackedCommits: [],
-      summaryMd: "Kite Studio 1.6.0 正式发布：支持变量字体与双端组件库同步。",
+      summaryMd: bi("Kite Studio 1.6.0 正式发布：支持变量字体与双端组件库同步。", "Kite Studio 1.6.0 shipped: variable font support and Desktop/Web library sync."),
       artifacts: [],
       errorMessage: null,
       createdAt: now - 3 * day,
@@ -2422,7 +2586,7 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       channels: ["ios", "android"],
       cardIds: [],
       untrackedCommits: [],
-      summaryMd: "Pulse Mobile 3.2.0 双端上架：新增实时脉搏卡片与深色主题同步。",
+      summaryMd: bi("Pulse Mobile 3.2.0 双端上架：新增实时脉搏卡片与深色主题同步。", "Pulse Mobile 3.2.0 live on iOS & Android: live telemetry cards and dark theme sync."),
       artifacts: [],
       errorMessage: null,
       createdAt: now - 4 * day,
@@ -2440,8 +2604,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       projectName: "Nebula Engine",
       subAgentId: SHOWCASE_AGENT_IDS.nebulaGpu,
       workerCode: "GPU-OPT",
-      title: "Nebula Engine 渲染管线架构评审报告",
-      summary: "FrameGraph 屏障合并与 DrawIndirect 合批实测：P99 帧时 11.8ms → 6.2ms",
+      title: bi("Nebula Engine 渲染管线架构评审报告", "Nebula Engine Render Pipeline Architecture Review"),
+      summary: bi("FrameGraph 屏障合并与 DrawIndirect 合批实测：P99 帧时 11.8ms → 6.2ms", "Coalesced FrameGraph barriers & DrawIndirect batching: P99 frame time 11.8ms → 6.2ms"),
       path: "docs/nebula-render-architecture-review.md",
       kind: "doc",
       status: "pending",
@@ -2456,8 +2620,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       projectName: "Kite Studio",
       subAgentId: SHOWCASE_AGENT_IDS.kiteCanvas,
       workerCode: "CANVAS-FE",
-      title: "Kite Studio 约束吸附交互原型页",
-      summary: "包含布尔并集轮廓预览与 4px 导轨吸附交互演示（可直接预览源码）",
+      title: bi("Kite Studio 约束吸附交互原型页", "Kite Studio Constraint Snapping Interactive Prototype"),
+      summary: bi("包含布尔并集轮廓预览与 4px 导轨吸附交互演示（可直接预览源码）", "Includes boolean union contour preview and 4px smart guide snapping demo"),
       path: "prototypes/kite-canvas-interactive-preview.html",
       kind: "web",
       status: "pending",
@@ -2472,8 +2636,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       projectName: "Orbit Cloud",
       subAgentId: SHOWCASE_AGENT_IDS.orbitRollout,
       workerCode: "GW-OPS",
-      title: "Orbit 边缘网关零停机压测对比报告",
-      summary: "12,000 RPS 连续压测对比：P99 11.4ms、蓝绿切换 0.000% 5xx、内存 -17%",
+      title: bi("Orbit 边缘网关零停机压测对比报告", "Orbit Edge Gateway Zero-Downtime Benchmark Report"),
+      summary: bi("12,000 RPS 连续压测对比：P99 11.4ms、蓝绿切换 0.000% 5xx、内存 -17%", "12,000 RPS sustained benchmark: P99 11.4ms, 0.000% 5xx cutover, -17% RAM"),
       path: "reports/orbit-gateway-perf-benchmark.md",
       kind: "doc",
       status: "pending",
@@ -2488,8 +2652,8 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       projectName: "Atlas Docs",
       subAgentId: SHOWCASE_AGENT_IDS.atlasSearch,
       workerCode: "DOCS-ENG",
-      title: "Atlas Docs v2.1.4 检索索引验收清单",
-      summary: "双语词干分词覆盖率与死链扫描报告",
+      title: bi("Atlas Docs v2.1.4 检索索引验收清单", "Atlas Docs v2.1.4 Search Index Verification Checklist"),
+      summary: bi("双语词干分词覆盖率与死链扫描报告", "Bilingual stemming coverage & zero-broken-link audit report"),
       path: "docs/nebula-render-architecture-review.md",
       kind: "doc",
       status: "archived",
@@ -2507,9 +2671,11 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       projectId: SHOWCASE_PROJECT_IDS.orbit,
       subAgentId: SHOWCASE_AGENT_IDS.orbitRollout,
       kicker: "ORBIT CLOUD · GW-OPS",
-      title: "将新加坡边缘节点灰度比例从 20% 提升至 100%？",
-      description:
+      title: bi("将新加坡边缘节点灰度比例从 20% 提升至 100%？", "Promote Singapore edge canary from 20% to 100%?"),
+      description: bi(
         "12,000 RPS 连续压测 45 分钟，P99 延迟稳定在 11.4ms（阈值 18ms），蓝绿切换期间 5xx 为 0.000%，内存较基线下降 24 MB。",
+        "45 min sustained at 12,000 RPS: P99 holds steady at 11.4ms (gate 18ms), 0.000% 5xx during cutover, and resident RAM down 24 MB.",
+      ),
       commandPreview: "orbit-ctl rollout promote --region sg-edge-01 --weight 100 --keep-snapshot 15m",
       status: "pending",
       chosenOptionId: null,
@@ -2518,19 +2684,19 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       options: [
         {
           id: "promote-100",
-          label: "立即切至 100% 并保留 15 分钟回滚快照",
-          sub: "推荐 · 指标全绿，SLO 熔断器持续守护",
+          label: bi("立即切至 100% 并保留 15 分钟回滚快照", "Promote to 100% now with 15-min rollback snapshot"),
+          sub: bi("推荐 · 指标全绿，SLO 熔断器持续守护", "Recommended · All SLO gates green, circuit breaker active"),
           rec: true,
         },
         {
           id: "hold-50",
-          label: "先切至 50% 观察 1 小时",
-          sub: "稳健步进 · 适合高峰前二次确认",
+          label: bi("先切至 50% 观察 1 小时", "Step up to 50% and observe for 1 hour"),
+          sub: bi("稳健步进 · 适合高峰前二次确认", "Conservative ramp · extra check before peak traffic"),
         },
         {
           id: "pause-export",
-          label: "保持 20% 并导出火焰图",
-          sub: "暂缓放量 · 仅追加采样分析",
+          label: bi("保持 20% 并导出火焰图", "Hold at 20% and export flamegraph"),
+          sub: bi("暂缓放量 · 仅追加采样分析", "Pause promotion · gather additional profile traces"),
         },
       ],
     },
@@ -2562,9 +2728,12 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       seqId: 101,
       channel: "anna",
       senderKind: "human",
-      senderName: "你",
+      senderName: bi("你", "You"),
       subtag: "",
-      contentMd: "同步一下今天 Nebula、Orbit 和跨端产品的并行进度，顺便把架构评审和压测报告注册成交付物。",
+      contentMd: bi(
+        "同步一下今天 Nebula、Orbit 和跨端产品的并行进度，顺便把架构评审和压测报告注册成交付物。",
+        "Sync today's parallel progress across Nebula, Orbit, and our cross-platform apps, and register the architecture review and benchmark reports as deliverables.",
+      ),
       createdAt: now - 42 * min,
     },
     {
@@ -2574,7 +2743,26 @@ export function createShowcaseDataset(now = Date.now()): ShowcaseDataset {
       senderKind: "anna",
       senderName: "ANNA",
       subtag: "Global Console",
-      contentMd: `已汇总各项目实时状态，并将 3 份交付物同步至右侧简报：
+      contentMd: en
+        ? `Live status across all active projects is synced, and 3 deliverables have been surfaced in the right briefing pane:
+
+| Project | Active Workers | Current Stage | Key Metric |
+| --- | --- | --- | --- |
+| **Nebula Engine** | \`GPU-OPT\` · \`SHADER-QA\` | Running + Review | P99 Frame **6.2ms** (-47.5%) |
+| **Orbit Cloud** | \`GW-OPS\` | 20% Canary Passed | 12k RPS · **0.000% 5xx** |
+| **Kite Studio** | \`CANVAS-FE\` | Merged · Ready | Desktop + Web pending |
+| **Pulse Mobile** | \`MOBILE-FE\` | Merged · Ready | iOS + Android pending |
+
+Per-pass resource barriers are now coalesced into a single batch submit to keep the hot render path clean:
+
+\`\`\`rust
+if !batch.is_empty() {
+    cmd.pipeline_barriers(&batch);
+}
+\`\`\`
+
+The **Deliverables** shelf on the right now pins the architecture review, interactive prototype, and gateway benchmark—click any item to preview directly.`
+        : `已汇总各项目实时状态，并将 3 份交付物同步至右侧简报：
 
 | 项目 | 活跃 Worker | 当前阶段 | 核心指标 |
 | --- | --- | --- | --- |
@@ -2605,9 +2793,9 @@ if !batch.is_empty() {
           "turn-anna-1",
           { kind: "anna", id: "anna", name: "ANNA", projectId: null },
           [
-            { toolName: "anna_list_workers", summary: "读取 6 个项目下 7 个 Worker 实时状态", durationMs: 120 },
-            { toolName: "anna_register_deliverable", summary: "登记架构评审报告与压测对比报告 (3 项)", durationMs: 85 },
-            { toolName: "anna_read_release_sync", summary: "核对多端通道水位与待发卡片", durationMs: 94 },
+            { toolName: "anna_list_workers", summary: bi("读取 6 个项目下 7 个 Worker 实时状态", "Read live status of 7 workers across 6 projects"), durationMs: 120 },
+            { toolName: "anna_register_deliverable", summary: bi("登记架构评审报告与压测对比报告 (3 项)", "Registered architecture review & benchmark reports (3 items)"), durationMs: 85 },
+            { toolName: "anna_read_release_sync", summary: bi("核对多端通道水位与待发卡片", "Checked multi-channel release status & pending cards"), durationMs: 94 },
           ],
           now - 41 * min,
         ),
@@ -2621,8 +2809,10 @@ if !batch.is_empty() {
       senderName: "ANNA",
       subtag: "Auto-Wake",
       projectId: SHOWCASE_PROJECT_IDS.nebula,
-      contentMd:
+      contentMd: bi(
         "SHADER-QA 已完成 C-041（统一 PBR 阴影级联采样与热重载缓存），16 组 4K 离屏回归全绿，已进入待验收队列。",
+        "SHADER-QA finished C-041 (PBR cascade shadow splits & hot-reload cache): all 16 4K offscreen regressions passed and entered the review queue.",
+      ),
       createdAt: now - 14 * min,
       meta: {
         cli: "antigravity",
@@ -2631,7 +2821,10 @@ if !batch.is_empty() {
         routedFrom: "subagent_autowake",
         visibility: "collapsed",
         backgroundAutoWake: true,
-        autoWakeSummary: "SHADER-QA 提交 C-041 交付（+184 / -62），16 组 4K 离屏回归全绿，等待合入验收",
+        autoWakeSummary: bi(
+          "SHADER-QA 提交 C-041 交付（+184 / -62），16 组 4K 离屏回归全绿，等待合入验收",
+          "SHADER-QA submitted C-041 handoff (+184 / -62): 16 4K offscreen snapshots green, ready for merge review",
+        ),
         autoWakeCardCodes: ["C-041"],
         projectId: SHOWCASE_PROJECT_IDS.nebula,
         projectName: "Nebula Engine",
@@ -2642,9 +2835,12 @@ if !batch.is_empty() {
       seqId: 104,
       channel: "anna",
       senderKind: "human",
-      senderName: "你",
+      senderName: bi("你", "You"),
       subtag: "",
-      contentMd: "Kite Studio 和 Pulse Mobile 今天下午准备一起发版，帮我确认下待发通道和 Orbit 的放量时机。",
+      contentMd: bi(
+        "Kite Studio 和 Pulse Mobile 今天下午准备一起发版，帮我确认下待发通道和 Orbit 的放量时机。",
+        "We're shipping Kite Studio and Pulse Mobile this afternoon—confirm their pending channels and whether Orbit is ready to promote.",
+      ),
       createdAt: now - 8 * min,
     },
     {
@@ -2654,7 +2850,13 @@ if !batch.is_empty() {
       senderKind: "anna",
       senderName: "ANNA",
       subtag: "Global Console",
-      contentMd: `双端发版前检查已完成，**均满足一键发版条件**：
+      contentMd: en
+        ? `Pre-release checks are complete—**all targets are clear for one-click release**:
+
+- **Kite Studio (\`v1.6.0 → v1.6.1\`)**: Includes \`C-019\` (boolean engine + 4px snapping refactor) across **Desktop Installer** and **Web Canvas**. Trigger either or both from the Briefing pane.
+- **Pulse Mobile (\`v3.2.0 → v3.2.1\`)**: Includes \`C-034\` / \`C-035\` (offline batch sync + push cold-start optimization) ready on **iOS App Store** and **Android APK**.
+- **Orbit Cloud**: The 20% Singapore edge canary passed with zero errors. Approve the decision card below and I'll direct \`GW-OPS\` to promote to 100%.`
+        : `双端发版前检查已完成，**均满足一键发版条件**：
 
 - **Kite Studio (\`v1.6.0 → v1.6.1\`)**：包含 \`C-019\`（布尔引擎 + 4px 吸附重构），受影响通道为 **桌面端安装包** 与 **Web 协作画布**，右侧简报点击「去发版」即可分别或并行触发。
 - **Pulse Mobile (\`v3.2.0 → v3.2.1\`)**：包含 \`C-034\` / \`C-035\`（离线批量同步 + 推送冷启动优化），**iOS App Store** 与 **Android APK** 双端同步待发。
@@ -2672,8 +2874,8 @@ if !batch.is_empty() {
           "turn-anna-2",
           { kind: "anna", id: "anna", name: "ANNA", projectId: null },
           [
-            { toolName: "release.preview", summary: "预检 Kite Studio (2 通道) & Pulse Mobile (2 通道)", durationMs: 140 },
-            { toolName: "telemetry.probeRegionSlo", summary: "读取 Orbit sg-edge-01 最近 45 分钟 P99/5xx", durationMs: 110 },
+            { toolName: "release.preview", summary: bi("预检 Kite Studio (2 通道) & Pulse Mobile (2 通道)", "Previewed Kite Studio (2 channels) & Pulse Mobile (2 channels)"), durationMs: 140 },
+            { toolName: "telemetry.probeRegionSlo", summary: bi("读取 Orbit sg-edge-01 最近 45 分钟 P99/5xx", "Read 45-min P99/5xx SLO telemetry for Orbit sg-edge-01"), durationMs: 110 },
           ],
           now - 7 * min,
         ),
@@ -2694,7 +2896,10 @@ if !batch.is_empty() {
         senderKind: "human",
         senderName: "ANNA",
         subtag: "Dispatch",
-        contentMd: "请在 `wt/nebula-gpu-framegraph` 中合并 FrameGraph 屏障并启用 DrawIndirect 实例化合批，目标 4K P99 ≤ 7ms。",
+        contentMd: bi(
+          "请在 `wt/nebula-gpu-framegraph` 中合并 FrameGraph 屏障并启用 DrawIndirect 实例化合批，目标 4K P99 ≤ 7ms。",
+          "Coalesce FrameGraph barriers and enable DrawIndirect instanced batching in `wt/nebula-gpu-framegraph`, targeting 4K P99 ≤ 7ms.",
+        ),
         createdAt: now - 90 * min,
       },
       {
@@ -2706,7 +2911,21 @@ if !batch.is_empty() {
         senderKind: "worker",
         senderName: "GPU-OPT",
         subtag: "Nebula Engine",
-        contentMd: `已完成热点采样，原管线每帧触发 **68 次独立 \`pipeline_barrier\`**，占驱动 CPU 时间的 31%。
+        contentMd: en
+          ? `Profiling complete: the original pass emitted **68 individual \`pipeline_barrier\` calls per frame**, accounting for 31% of driver CPU time.
+
+I refactored \`ResourceStateTracker\` to coalesce adjacent read/write transitions on a stack \`SmallVec<[BarrierDesc; 8]>\`:
+
+\`\`\`rust
+for access in pass.resource_accesses() {
+    if let Some(transition) = tracker.transition(access.handle, access.desired_state) {
+        batch.push(transition);
+    }
+}
+\`\`\`
+
+Next up: wiring indirect instanced batching into \`instanced_pbr.wgsl\`.`
+          : `已完成热点采样，原管线每帧触发 **68 次独立 \`pipeline_barrier\`**，占驱动 CPU 时间的 31%。
 
 我先重构了 \`ResourceStateTracker\`，用栈上 \`SmallVec<[BarrierDesc; 8]>\` 聚合相邻读/写转换：
 
@@ -2734,7 +2953,7 @@ for access in pass.resource_accesses() {
             },
             [
               { toolName: "fastsh.run", summary: "cargo bench --bench frame_graph_4k", durationMs: 1840 },
-              { toolName: "edit_file", summary: "更新 crates/nebula-render/src/frame_graph.rs", durationMs: 65 },
+              { toolName: "edit_file", summary: bi("更新 crates/nebula-render/src/frame_graph.rs", "Updated crates/nebula-render/src/frame_graph.rs"), durationMs: 65 },
             ],
             now - 52 * min,
           ),
@@ -2747,9 +2966,12 @@ for access in pass.resource_accesses() {
         projectId: SHOWCASE_PROJECT_IDS.nebula,
         subAgentId: SHOWCASE_AGENT_IDS.nebulaGpu,
         senderKind: "human",
-        senderName: "你",
+        senderName: bi("你", "You"),
         subtag: "",
-        contentMd: "顺手对比一下 Vulkan 和 D3D12 两个后端的显存和 P99 指标。",
+        contentMd: bi(
+          "顺手对比一下 Vulkan 和 D3D12 两个后端的显存和 P99 指标。",
+          "Compare peak VRAM and P99 frame time across both Vulkan and D3D12 backends as well.",
+        ),
         createdAt: now - 22 * min,
       },
       {
@@ -2761,7 +2983,16 @@ for access in pass.resource_accesses() {
         senderKind: "worker",
         senderName: "GPU-OPT",
         subtag: "Nebula Engine",
-        contentMd: `双后端 4K 城市场景实测结果如下：
+        contentMd: en
+          ? `4K urban scene benchmark across both backends:
+
+| Backend | DrawCalls | P99 Frame | Peak Transient RT VRAM |
+| --- | --- | --- | --- |
+| **Vulkan 1.3** | 214 | **6.1 ms** | 312 MB |
+| **Direct3D 12** | 214 | **6.2 ms** | 318 MB |
+
+Running the final 300-frame Validation Layer sync regression now—will hand off as soon as it finishes.`
+          : `双后端 4K 城市场景实测结果如下：
 
 | 后端 | DrawCalls | P99 帧时 | 临时 RT 显存峰值 |
 | --- | --- | --- | --- |
@@ -2787,7 +3018,10 @@ for access in pass.resource_accesses() {
         senderKind: "human",
         senderName: "ANNA",
         subtag: "Dispatch",
-        contentMd: "修复 PBR 级联阴影近平面边界闪烁，并把着色器热重载从全量失效改为模块级局部失效。",
+        contentMd: bi(
+          "修复 PBR 级联阴影近平面边界闪烁，并把着色器热重载从全量失效改为模块级局部失效。",
+          "Fix PBR cascade shadow near-plane flicker and replace full shader cache clears with module-scoped invalidation.",
+        ),
         createdAt: now - 135 * min,
       },
       {
@@ -2799,7 +3033,11 @@ for access in pass.resource_accesses() {
         senderKind: "worker",
         senderName: "SHADER-QA",
         subtag: "Nebula Engine",
-        contentMd: `已定位根因：当相机动态贴近室内墙面时 \`near\` 被推至 \`0.002\`，导致对数分裂出现极薄切片。
+        contentMd: en
+          ? `Root cause isolated: when the camera slides near interior walls, \`near\` dropped to \`0.002\`, collapsing the logarithmic split into razor-thin slices.
+
+Added \`safe_near = near.max(0.01)\` clamping and indexed \`ShaderHotCache\` by module dependency hash—hot-reloading \`pbr_common.wgsl\` dropped from **420ms → 34ms**.`
+          : `已定位根因：当相机动态贴近室内墙面时 \`near\` 被推至 \`0.002\`，导致对数分裂出现极薄切片。
 
 已增加 \`safe_near = near.max(0.01)\` 保护，并给 \`ShaderHotCache\` 加入了模块依赖哈希索引，修改 \`pbr_common.wgsl\` 时热重载耗时从 **420ms → 34ms**。`,
         createdAt: now - 45 * min,
@@ -2818,7 +3056,12 @@ for access in pass.resource_accesses() {
         senderKind: "worker",
         senderName: "SHADER-QA",
         subtag: "Handoff",
-        contentMd: `**C-041 交付自验完成**：
+        contentMd: en
+          ? `**C-041 Self-Verification Complete**:
+- \`cargo test -p nebula-render -- --nocapture\` passed (48/48)
+- 16 4K offscreen PBR golden-image diffs passed with SSIM ≥ **0.9994**
+- Diff is ready in the right-pane review panel for inspection and merge.`
+          : `**C-041 交付自验完成**：
 - \`cargo test -p nebula-render -- --nocapture\` 全部通过（48/48）
 - 16 组 4K 离屏 PBR 黄金图比对 SSIM ≥ **0.9994**
 - Diff 已就绪，可直接在右侧代码评审面板查看修改明细并合入。`,
@@ -2840,7 +3083,10 @@ for access in pass.resource_accesses() {
         senderKind: "human",
         senderName: "ANNA",
         subtag: "Dispatch",
-        contentMd: "为 Orbit 边缘网关补齐蓝绿原子权重切换与 120s SLO 自动熔断，并在新加坡节点跑 20% 流量压测。",
+        contentMd: bi(
+          "为 Orbit 边缘网关补齐蓝绿原子权重切换与 120s SLO 自动熔断，并在新加坡节点跑 20% 流量压测。",
+          "Ship atomic blue-green weight promotion and a 120s SLO circuit breaker for Orbit Edge Gateway, then load-test 20% traffic in Singapore.",
+        ),
         createdAt: now - 105 * min,
       },
       {
@@ -2852,7 +3098,18 @@ for access in pass.resource_accesses() {
         senderKind: "worker",
         senderName: "GW-OPS",
         subtag: "Orbit Cloud",
-        contentMd: `已完成 \`CanaryRolloutController.promoteWeight\` 的原子切换与快照留存逻辑，并把 Helm \`drainTimeoutSec\` 从 15s 提升至 30s，避免长连接被强拆：
+        contentMd: en
+          ? `Implemented atomic weight updates and pre-cutover snapshots in \`CanaryRolloutController.promoteWeight\`, and raised Helm \`drainTimeoutSec\` from 15s to 30s to avoid dropping long-lived streams:
+
+\`\`\`yaml
+rollout:
+  strategy: blueGreen
+  drainTimeoutSec: 30
+  circuitBreaker:
+    maxP99Ms: 18
+    maxErrorRate: 0.002
+\`\`\``
+          : `已完成 \`CanaryRolloutController.promoteWeight\` 的原子切换与快照留存逻辑，并把 Helm \`drainTimeoutSec\` 从 15s 提升至 30s，避免长连接被强拆：
 
 \`\`\`yaml
 rollout:
@@ -2878,7 +3135,10 @@ rollout:
         senderKind: "worker",
         senderName: "GW-OPS",
         subtag: "Orbit Cloud",
-        contentMd: `新加坡边缘节点 20% 流量 12,000 RPS 压测已持续 45 分钟，P99 **11.4ms**、5xx **0.000%**、内存下降 24MB。已发起全量切流决策卡，等待拍板后执行 100% 切流。`,
+        contentMd: bi(
+          `新加坡边缘节点 20% 流量 12,000 RPS 压测已持续 45 分钟，P99 **11.4ms**、5xx **0.000%**、内存下降 24MB。已发起全量切流决策卡，等待拍板后执行 100% 切流。`,
+          `Singapore edge 20% canary held 12,000 RPS for 45 minutes: P99 **11.4ms**, 5xx **0.000%**, RAM -24 MB. Sent a promotion decision card awaiting sign-off for 100% cutover.`,
+        ),
         createdAt: now - 5 * min,
         meta: {
           cli: "antigravity",
@@ -2895,9 +3155,12 @@ rollout:
         projectId: SHOWCASE_PROJECT_IDS.kite,
         subAgentId: SHOWCASE_AGENT_IDS.kiteCanvas,
         senderKind: "human",
-        senderName: "你",
+        senderName: bi("你", "You"),
         subtag: "",
-        contentMd: "多图层同时拖拽时布尔预览偶尔掉帧，帮我重构一下路径合并和 4px 吸附求解。",
+        contentMd: bi(
+          "多图层同时拖拽时布尔预览偶尔掉帧，帮我重构一下路径合并和 4px 吸附求解。",
+          "Boolean previews occasionally drop frames during multi-layer drags—refactor path union and the 4px snapping solver.",
+        ),
         createdAt: now - 4 * hour,
       },
       {
@@ -2909,7 +3172,16 @@ rollout:
         senderKind: "worker",
         senderName: "CANVAS-FE",
         subtag: "Kite Studio",
-        contentMd: `已给 \`computeUnionPath\` 增加包围盒不相交早退分支，并根据视口缩放比计算自适应曲线细分容差：
+        contentMd: en
+          ? `Added a disjoint bounding-box early-out in \`computeUnionPath\` and adaptive curve flattening based on viewport zoom:
+
+| Layer Count | Before | After |
+| --- | --- | --- |
+| 50 compound paths | 14.6 ms | **2.1 ms** |
+| 200 compound paths | 58.2 ms | **5.4 ms** |
+
+\`C-019\` is merged to main and the interactive HTML prototype is registered in Deliverables.`
+          : `已给 \`computeUnionPath\` 增加包围盒不相交早退分支，并根据视口缩放比计算自适应曲线细分容差：
 
 | 图层数 | 重构前耗时 | 重构后耗时 |
 | --- | --- | --- |
@@ -2935,7 +3207,10 @@ rollout:
         senderKind: "human",
         senderName: "ANNA",
         subtag: "Dispatch",
-        contentMd: "优化 Pulse Mobile 弱网离线同步与 iOS/Android 推送冷启动耗时。",
+        contentMd: bi(
+          "优化 Pulse Mobile 弱网离线同步与 iOS/Android 推送冷启动耗时。",
+          "Optimize Pulse Mobile flaky-network offline sync and iOS/Android push cold-start latency.",
+        ),
         createdAt: now - 5 * hour,
       },
       {
@@ -2947,7 +3222,13 @@ rollout:
         senderKind: "worker",
         senderName: "MOBILE-FE",
         subtag: "Pulse Mobile",
-        contentMd: `已完成两轮合入（\`C-034\` + \`C-035\`）：
+        contentMd: en
+          ? `Completed and merged both rounds (\`C-034\` + \`C-035\`):
+1. \`OfflineSyncQueue\` now flushes idempotent batches of 24 with failure re-queue & exponential backoff;
+2. \`PulsePushService.swift\` reads unread badges via the fast-path local cache, cutting cold-start P90 by **340ms**.
+
+Both iOS & Android channels are ready for v3.2.1 release.`
+          : `已完成两轮合入（\`C-034\` + \`C-035\`）：
 1. \`OfflineSyncQueue\` 改为 24 条幂等批次发送，失败自动回插队列并指数退避；
 2. \`PulsePushService.swift\` 使用本地快路径读取未读角标，双端冷启动 P90 缩短 **340ms**。
 
@@ -2968,9 +3249,12 @@ rollout:
         projectId: SHOWCASE_PROJECT_IDS.atlas,
         subAgentId: SHOWCASE_AGENT_IDS.atlasSearch,
         senderKind: "human",
-        senderName: "你",
+        senderName: bi("你", "You"),
         subtag: "",
-        contentMd: "帮我升级 Atlas Docs 的全文检索，让中英文 API 关键词都能毫秒级命中。",
+        contentMd: bi(
+          "帮我升级 Atlas Docs 的全文检索，让中英文 API 关键词都能毫秒级命中。",
+          "Upgrade Atlas Docs full-text search so both Chinese and English API queries return in milliseconds.",
+        ),
         createdAt: now - 31 * hour,
       },
       {
@@ -2982,7 +3266,10 @@ rollout:
         senderKind: "worker",
         senderName: "DOCS-ENG",
         subtag: "Atlas Docs",
-        contentMd: `已启用 Orama 词干分词索引并完成 OpenAPI 3.1 文档自动生成，线上 **v2.1.4 (R-018)** 已同步，平均检索响应 12ms。随时待命下一批文档需求。`,
+        contentMd: bi(
+          `已启用 Orama 词干分词索引并完成 OpenAPI 3.1 文档自动生成，线上 **v2.1.4 (R-018)** 已同步，平均检索响应 12ms。随时待命下一批文档需求。`,
+          `Enabled Orama stemmed indexing and automated OpenAPI 3.1 docs generation—production **v2.1.4 (R-018)** is live with 12ms average query time.`,
+        ),
         createdAt: now - 28 * hour,
         meta: {
           cli: "antigravity",
@@ -2999,9 +3286,12 @@ rollout:
         projectId: SHOWCASE_PROJECT_IDS.craft,
         subAgentId: SHOWCASE_AGENT_IDS.craftEditor,
         senderKind: "human",
-        senderName: "你",
+        senderName: bi("你", "You"),
         subtag: "",
-        contentMd: "这周第 42 期产品周刊我想写「高密度工具软件如何保持呼吸感」，帮我列一版克制的结构提纲。",
+        contentMd: bi(
+          "这周第 42 期产品周刊我想写「高密度工具软件如何保持呼吸感」，帮我列一版克制的结构提纲。",
+          "For issue #42 of our weekly essay, I want to write about keeping calm breathing room in dense developer tools—draft a restrained outline.",
+        ),
         createdAt: now - 5 * hour,
       },
       {
@@ -3013,7 +3303,17 @@ rollout:
         senderKind: "worker",
         senderName: "EDITOR",
         subtag: "Craft Notes",
-        contentMd: `这是一版面向设计师与工程师读者的 3 段式提纲：
+        contentMd: en
+          ? `Here is a 3-part outline tailored for designers and engineers:
+
+| Section | Core Thesis | Visual Companion |
+| --- | --- | --- |
+| **1. Restrained Color Hierarchy** | Anchor chrome in low-saturation rails; reserve accents for live status and primary actions | Forest / Ocean palette comparison |
+| **2. Density & Breathing Room** | Fold process chatter and pin conclusions to cut eye-travel fatigue | Briefing V2 card before/after |
+| **3. Tactile Physics** | 120FPS inertial motion and pixel-crisp rules reduce long-session strain | Sidebar drag & smooth view glides |
+
+I can polish the intro and section one in bilingual copy next if you'd like.`
+          : `这是一版面向设计师与工程师读者的 3 段式提纲：
 
 | 章节 | 核心论点 | 配图建议 |
 | --- | --- | --- |
@@ -3144,21 +3444,21 @@ rollout:
     {
       id: "gmem-1",
       category: "preference",
-      content: "面向用户的回复保持简洁高信噪比，优先呈现量化指标与结论表格。",
+      content: bi("面向用户的回复保持简洁高信噪比，优先呈现量化指标与结论表格。", "Keep user-facing replies concise and high-signal, favoring quantified metrics and summary tables."),
       versionAdded: 12,
       createdAt: now - 6 * day,
     },
     {
       id: "gmem-2",
       category: "redline",
-      content: "所有桌面端与渲染测试一律无头静默运行，严禁弹出前台窗口或抢占焦点。",
+      content: bi("所有桌面端与渲染测试一律无头静默运行，严禁弹出前台窗口或抢占焦点。", "Run all desktop and render tests silently in headless mode—never steal window focus."),
       versionAdded: 18,
       createdAt: now - 4 * day,
     },
     {
       id: "gmem-3",
       category: "preference",
-      content: "常规开发任务默认使用 Gemini 4 Neon，架构审计与压测评估使用 Gemini 4 Carbon。",
+      content: bi("常规开发任务默认使用 Gemini 4 Neon，架构审计与压测评估使用 Gemini 4 Carbon。", "Route standard engineering to Gemini 4 Neon and architecture/perf audits to Gemini 4 Carbon."),
       versionAdded: 21,
       createdAt: now - 2 * day,
     },
@@ -3167,7 +3467,7 @@ rollout:
   const hooks = [
     {
       id: "hk-1",
-      name: "Worktree 创建后同步依赖缓存",
+      name: bi("Worktree 创建后同步依赖缓存", "Sync dependency cache after Worktree setup"),
       scope: "global",
       event: "worktree.setup",
       actionType: "powershell",
@@ -3179,7 +3479,7 @@ rollout:
     },
     {
       id: "hk-2",
-      name: "待拍板决策桌面通知",
+      name: bi("待拍板决策桌面通知", "Desktop alert for pending decisions"),
       scope: "global",
       event: "decision.created",
       actionType: "notification",
@@ -3194,11 +3494,11 @@ rollout:
   const schedules = [
     {
       id: "sch-1",
-      name: "每日晨间跨项目简报汇总",
+      name: bi("每日晨间跨项目简报汇总", "Daily morning cross-project briefing digest"),
       targetKind: "anna",
       triggerKind: "cron",
       cronExpr: "0 9 * * 1-5",
-      prompt: "汇总昨日已合入任务卡与今日待发版通道水位，输出精简晨报。",
+      prompt: bi("汇总昨日已合入任务卡与今日待发版通道水位，输出精简晨报。", "Summarize yesterday's merged cards and today's pending release channels into a crisp morning briefing."),
       enabled: true,
       sessionMode: "reuse",
       resultsTo: "debrief",
@@ -3209,12 +3509,12 @@ rollout:
     },
     {
       id: "sch-2",
-      name: "Nebula 夜间 4K 渲染回归巡检",
+      name: bi("Nebula 夜间 4K 渲染回归巡检", "Nebula nightly 4K render regression patrol"),
       targetKind: "project",
       projectId: SHOWCASE_PROJECT_IDS.nebula,
       triggerKind: "cron",
       cronExpr: "30 2 * * *",
-      prompt: "拉取主干最新提交运行无头 4K 渲染基准，若 P99 > 7.5ms 自动告警。",
+      prompt: bi("拉取主干最新提交运行无头 4K 渲染基准，若 P99 > 7.5ms 自动告警。", "Pull latest main and run headless 4K render benchmarks; alert automatically if P99 exceeds 7.5ms."),
       enabled: true,
       sessionMode: "fresh",
       resultsTo: "bot",
@@ -3229,21 +3529,21 @@ rollout:
     {
       id: "sk-render-bench",
       name: "render-bench",
-      description: "无头离屏 GPU 帧时与屏障采样分析技能",
+      description: bi("无头离屏 GPU 帧时与屏障采样分析技能", "Headless offscreen GPU frame-time & barrier profiling skill"),
       source: "project-agents",
       path: "D:/Workspace/nebula-engine/.agents/skills/render-bench/SKILL.md",
     },
     {
       id: "sk-zero-downtime",
       name: "zero-downtime-rollout",
-      description: "边缘网关蓝绿切流与 SLO 自动熔断检查清单",
+      description: bi("边缘网关蓝绿切流与 SLO 自动熔断检查清单", "Blue-green edge cutover & SLO circuit-breaker checklist"),
       source: "global-agents",
       path: "~/.agents/skills/zero-downtime-rollout/SKILL.md",
     },
     {
       id: "sk-release-notes",
       name: "release-notes-composer",
-      description: "根据已合入 C-xxx 卡片自动生成中英文发布日志",
+      description: bi("根据已合入 C-xxx 卡片自动生成中英文发布日志", "Generate bilingual release notes from merged C-xxx round cards"),
       source: "anna-managed",
       path: "~/.agents/skills/release-notes-composer/SKILL.md",
     },
@@ -3366,7 +3666,7 @@ rollout:
         status: "ok",
         title: "anna_register_deliverable",
         toolName: "anna_register_deliverable",
-        detail: "登记架构评审报告与压测对比报告 (3 项)",
+        detail: bi("登记架构评审报告与压测对比报告 (3 项)", "Registered architecture review & benchmark reports (3 items)"),
         durationMs: 85,
       },
     },
@@ -3404,13 +3704,13 @@ rollout:
         status: "ok",
         title: "anna_ask_decision",
         toolName: "anna_ask_decision",
-        detail: "发起新加坡边缘节点 100% 切流拍板卡",
+        detail: bi("发起新加坡边缘节点 100% 切流拍板卡", "Requested 100% cutover decision for Singapore edge POP"),
         durationMs: 42,
       },
     },
   ];
 
-  const diffs = buildShowcaseDiffs(now);
+  const diffs = buildShowcaseDiffs(now, locale);
   const commitToAgent: Record<string, string> = {
     d41e9a2: SHOWCASE_AGENT_IDS.nebulaGpu,
     b72c4e8: SHOWCASE_AGENT_IDS.nebulaShader,
@@ -3442,7 +3742,7 @@ rollout:
       accentTheme: "coral-orange",
       cornerRadius: 6,
       cornerStyle: "rounded",
-      locale: "zh",
+      locale,
       userName: "",
       showProcessInChat: false,
       uiAnimationsEnabled: true,
@@ -3480,8 +3780,8 @@ rollout:
     },
     cliSupply,
     cliAccounts,
-    roleProfiles: DEFAULT_ROLE_PROFILE_SEEDS,
-    roleGroups: DEFAULT_ROLE_GROUP_SEEDS,
+    roleProfiles: buildShowcaseRoleProfiles(locale),
+    roleGroups: buildShowcaseRoleGroups(locale),
     botGroups,
     projects,
     recentAnnaMessages: annaMessages,
@@ -3490,7 +3790,7 @@ rollout:
     globalMemory,
     hooks,
     schedules,
-    calendarEvents: buildShowcaseCalendarEvents(),
+    calendarEvents: buildShowcaseCalendarEvents(locale),
     deliverables,
     taskCards,
     releases,
@@ -3508,15 +3808,15 @@ rollout:
     lanPort: 48219,
     lanUrls: ["http://192.168.10.24:48219"],
     relayEnabled: true,
-    relayUrl: "wss://relay.example.com",
-    relayUrls: ["wss://relay.example.com"],
-    preferredRelayUrl: "wss://relay.example.com",
-    activeRelayUrl: "wss://relay.example.com",
+    relayUrl: "wss://relay.anna.studio",
+    relayUrls: ["wss://relay.anna.studio"],
+    preferredRelayUrl: "wss://relay.anna.studio",
+    activeRelayUrl: "wss://relay.anna.studio",
     relaySecretConfigured: true,
     relayStatus: "connected",
     relayError: null,
     pairedDevicesCount: 1,
-    mobileUrl: "https://m.example.com/#showcase",
+    mobileUrl: "https://m.anna.studio/#showcase",
   };
 
   const remoteDevices: PairedDeviceDTO[] = [
@@ -3583,7 +3883,7 @@ rollout:
     {
       id: "mcp-github",
       name: "github-enterprise",
-      description: "Issue / PR 查询与分支保护检查（只读）",
+      description: bi("Issue / PR 查询与分支保护检查（只读）", "Read-only Issue / PR queries & branch protection checks"),
       enabled: true,
       transport: "stdio",
       command: "npx",
@@ -3599,7 +3899,7 @@ rollout:
     {
       id: "mcp-metrics",
       name: "orbit-telemetry",
-      description: "边缘节点 SLO 与 P99 延迟只读查询",
+      description: bi("边缘节点 SLO 与 P99 延迟只读查询", "Read-only edge POP SLO & P99 latency queries"),
       enabled: true,
       transport: "http",
       command: null,
@@ -3640,7 +3940,7 @@ rollout:
     usage,
     auditEntries,
     auditFinishedTurns,
-    virtualFiles: buildShowcaseVirtualFiles(),
+    virtualFiles: buildShowcaseVirtualFiles(locale),
     remoteConfig,
     remoteDevices,
     remotePeers,
@@ -3650,27 +3950,64 @@ rollout:
   };
 }
 
+export interface ShowcaseMockTransport extends AnnaClient {
+  getLocale: () => Locale;
+  setLocale: (next: Locale) => void;
+  getSnapshotForLocale: (locale?: Locale) => Record<string, unknown>;
+}
+
 /**
  * Pure in-memory `AnnaClient` transport for `ANNA_SHOWCASE=1`.
  * Never opens sockets, never invokes `fetch`, never spawns `bun` / `annad`, and never touches disk.
  */
-export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient {
-  const data = createShowcaseDataset(opts?.now ?? Date.now());
+export function createShowcaseMockTransport(opts?: {
+  now?: number;
+  locale?: Locale;
+}): ShowcaseMockTransport {
+  const baseNow = opts?.now ?? Date.now();
+  let currentLocale: Locale = opts?.locale === "en" ? "en" : "zh";
+  let data = createShowcaseDataset(baseNow, currentLocale);
   let seqId = 600;
   let connected = false;
   let eventHandler: ((ev: unknown) => void) | null = null;
   const replyTimers = new Set<ReturnType<typeof setTimeout>>();
 
-  const settingsRef = data.snapshot.settings as Record<string, unknown>;
-  const projectsRef = data.snapshot.projects as Array<Record<string, unknown>>;
-  const taskCardsRef = data.snapshot.taskCards as TaskCardRecord[];
-  const releasesRef = data.snapshot.releases as ReleaseRecord[];
-  const deliverablesRef = data.snapshot.deliverables as DeliverableItem[];
-  const calendarRef = data.snapshot.calendarEvents as CalendarEvent[];
-  const pendingDecisionsRef = data.snapshot.pendingDecisions as Array<Record<string, unknown>>;
-  const globalMemoryRef = data.snapshot.globalMemory as Array<Record<string, unknown>>;
-  const botGroupsRef = data.snapshot.botGroups as Array<Record<string, unknown>>;
-  const systemStateRef = data.snapshot.systemState as Record<string, unknown>;
+  let settingsRef = data.snapshot.settings as Record<string, unknown>;
+  let projectsRef = data.snapshot.projects as Array<Record<string, unknown>>;
+  let taskCardsRef = data.snapshot.taskCards as TaskCardRecord[];
+  let releasesRef = data.snapshot.releases as ReleaseRecord[];
+  let deliverablesRef = data.snapshot.deliverables as DeliverableItem[];
+  let calendarRef = data.snapshot.calendarEvents as CalendarEvent[];
+  let pendingDecisionsRef = data.snapshot.pendingDecisions as Array<Record<string, unknown>>;
+  let globalMemoryRef = data.snapshot.globalMemory as Array<Record<string, unknown>>;
+  let botGroupsRef = data.snapshot.botGroups as Array<Record<string, unknown>>;
+  let systemStateRef = data.snapshot.systemState as Record<string, unknown>;
+
+  function switchDatasetLocale(next: Locale) {
+    const normalized: Locale = next === "en" ? "en" : "zh";
+    if (normalized === currentLocale) return;
+    const prevSettings = settingsRef;
+    currentLocale = normalized;
+    data = createShowcaseDataset(baseNow, currentLocale);
+    settingsRef = data.snapshot.settings as Record<string, unknown>;
+    // Preserve interactive runtime settings (theme, provider toggles, etc.) across live locale switches
+    if (prevSettings.providerConfigs && typeof prevSettings.providerConfigs === "object") {
+      settingsRef.providerConfigs = prevSettings.providerConfigs;
+    }
+    if (typeof prevSettings.surfaceTheme === "string") settingsRef.surfaceTheme = prevSettings.surfaceTheme;
+    if (typeof prevSettings.accentTheme === "string") settingsRef.accentTheme = prevSettings.accentTheme;
+    if (typeof prevSettings.cornerRadius === "number") settingsRef.cornerRadius = prevSettings.cornerRadius;
+    settingsRef.locale = currentLocale;
+    projectsRef = data.snapshot.projects as Array<Record<string, unknown>>;
+    taskCardsRef = data.snapshot.taskCards as TaskCardRecord[];
+    releasesRef = data.snapshot.releases as ReleaseRecord[];
+    deliverablesRef = data.snapshot.deliverables as DeliverableItem[];
+    calendarRef = data.snapshot.calendarEvents as CalendarEvent[];
+    pendingDecisionsRef = data.snapshot.pendingDecisions as Array<Record<string, unknown>>;
+    globalMemoryRef = data.snapshot.globalMemory as Array<Record<string, unknown>>;
+    botGroupsRef = data.snapshot.botGroups as Array<Record<string, unknown>>;
+    systemStateRef = data.snapshot.systemState as Record<string, unknown>;
+  }
 
   const runtimeInfo: DaemonRuntimeInfo = {
     pid: 24801,
@@ -3812,7 +4149,10 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
       channels: channelIds,
       cardIds: pendingCards.map((c) => c.id),
       untrackedCommits: [],
-      summaryMd: `Showcase 内存演示发布完成（${chosenProfile?.name ?? channelIds.join(", ")}）。`,
+      summaryMd:
+        currentLocale === "en"
+          ? `Showcase in-memory release completed (${chosenProfile?.name ?? channelIds.join(", ")}).`
+          : `Showcase 内存演示发布完成（${chosenProfile?.name ?? channelIds.join(", ")}）。`,
       artifacts: [],
       errorMessage: null,
       createdAt: nowTs,
@@ -3876,7 +4216,7 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
       ...(projectId ? { projectId } : {}),
       ...(subAgentId ? { subAgentId } : {}),
       senderKind: "human",
-      senderName: "你",
+      senderName: currentLocale === "en" ? "You" : "你",
       subtag: "",
       contentMd: text,
       createdAt: nowTs,
@@ -3902,9 +4242,14 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
         senderKind: isWorker ? "worker" : "anna",
         senderName: isWorker ? "WORKER" : "ANNA",
         subtag: isWorker ? "Showcase Worker" : "Global Console",
-        contentMd: isWorker
-          ? `收到指令：「${text.slice(0, 80)}」。当前为 **Showcase 纯前端演示模式**，所有交互均在内存中即时响应，零后台进程与磁盘写入。`
-          : `已收到：「${text.slice(0, 80)}」。\n\n当前运行于 **ANNA Showcase 纯前端模式**——你可以自由切换 8 套自然撞色主题、16 色彩虹强调色、明暗模式、中英文、简报 V2、代码 Diff 与 8 色日历来截取不同风格的宣传图。`,
+        contentMd:
+          currentLocale === "en"
+            ? isWorker
+              ? `Received instruction: "${text.slice(0, 80)}". Running in **Showcase in-memory demo mode**—all interactions respond instantly with zero background processes or disk writes.`
+              : `Received: "${text.slice(0, 80)}".\n\nRunning in **ANNA Showcase in-memory mode**—switch freely across 8 natural themes, 16 accents, Light/Dark modes, ZH/EN, Briefing V2, native DiffView, and the 8-color calendar.`
+            : isWorker
+              ? `收到指令：「${text.slice(0, 80)}」。当前为 **Showcase 纯前端演示模式**，所有交互均在内存中即时响应，零后台进程与磁盘写入。`
+              : `已收到：「${text.slice(0, 80)}」。\n\n当前运行于 **ANNA Showcase 纯前端模式**——你可以自由切换 8 套自然撞色主题、16 色彩虹强调色、明暗模式、中英文、简报 V2、代码 Diff 与 8 色日历来截取不同风格的宣传图。`,
         createdAt: Date.now(),
         meta: {
           cli: "antigravity",
@@ -3971,7 +4316,10 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
               code: "GPU-OPT",
               projectId: SHOWCASE_PROJECT_IDS.nebula,
               projectName: "Nebula Engine",
-              taskTitle: "优化 WebGPU 实例化渲染管线与 FrameGraph 屏障合并",
+              taskTitle:
+                currentLocale === "en"
+                  ? "Optimize WebGPU instanced rendering & FrameGraph barrier coalescing"
+                  : "优化 WebGPU 实例化渲染管线与 FrameGraph 屏障合并",
               cliDriver: "antigravity",
             },
             {
@@ -3979,7 +4327,10 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
               code: "GW-OPS",
               projectId: SHOWCASE_PROJECT_IDS.orbit,
               projectName: "Orbit Cloud",
-              taskTitle: "实现零停机蓝绿切换与边缘限流器熔断",
+              taskTitle:
+                currentLocale === "en"
+                  ? "Implement zero-downtime blue-green cutover & edge circuit breaker"
+                  : "实现零停机蓝绿切换与边缘限流器熔断",
               cliDriver: "antigravity",
             },
           ],
@@ -4026,6 +4377,9 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
         return { opened: true, path: "showcase://themes" };
 
       case "settings.update": {
+        if (params.locale === "zh" || params.locale === "en") {
+          switchDatasetLocale(params.locale);
+        }
         Object.assign(settingsRef, params);
         return { ok: true, settings: { ...settingsRef } };
       }
@@ -4370,7 +4724,10 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
           path: reqPath || "README.md",
           name: (reqPath.split("/").pop() || "README.md"),
           kind: "md",
-          content: `# Showcase Preview\n\n虚拟文件 \`${reqPath}\`（纯前端内存演示模式，未访问本地磁盘）。`,
+          content:
+            currentLocale === "en"
+              ? `# Showcase Preview\n\nVirtual file \`${reqPath}\` (in-memory demo mode; no local disk access).`
+              : `# Showcase Preview\n\n虚拟文件 \`${reqPath}\`（纯前端内存演示模式，未访问本地磁盘）。`,
           language: "markdown",
         };
       }
@@ -4445,11 +4802,39 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
             {
               id: "pmem-1",
               category: "verified_fact",
-              content: "所有业务改动必须在隔离 Git Worktree 中验证通过后再合入主干。",
+              content:
+                currentLocale === "en"
+                  ? "All business code changes must be verified inside an isolated Git Worktree before merging to main."
+                  : "所有业务改动必须在隔离 Git Worktree 中验证通过后再合入主干。",
               versionAdded: 10,
               createdAt: data.now - 3 * SHOWCASE_DAY_MS,
             },
           ],
+        };
+
+      case "memory.v2List":
+        return {
+          nodes: [],
+          total: 0,
+          l0Count: 0,
+          l0Max: 8,
+          v2Enabled: true,
+        };
+
+      case "memory.v2Recall":
+        return { hits: [], query: String(params.query ?? ""), total: 0 };
+
+      case "memory.v2Consolidate":
+        return {
+          dryRun: Boolean(params.dryRun),
+          expiredCount: 0,
+          supersededCount: 0,
+          dedupedCount: 0,
+          l0DemotedCount: 0,
+          durationMs: 0.4,
+          actions: [],
+          l0Count: 0,
+          l0Max: 8,
         };
 
       case "skills.list":
@@ -4577,6 +4962,18 @@ export function createShowcaseMockTransport(opts?: { now?: number }): AnnaClient
   }
 
   return {
+    getLocale() {
+      return currentLocale;
+    },
+    setLocale(next: Locale) {
+      switchDatasetLocale(next);
+    },
+    getSnapshotForLocale(locale?: Locale) {
+      if (locale && locale !== currentLocale) {
+        switchDatasetLocale(locale);
+      }
+      return data.snapshot;
+    },
     get wsUrl() {
       return runtimeInfo.wsUrl;
     },

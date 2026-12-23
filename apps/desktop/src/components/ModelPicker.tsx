@@ -177,7 +177,7 @@ export function ModelPicker(props: ModelPickerProps) {
 
   return (
     <View
-      testID={props.idPrefix ? `${props.idPrefix}-model-picker` : "anna-model-picker"}
+      testID={props.idPrefix ? `${props.idPrefix}-model-picker` : "paseo-model-picker"}
       style={{
         width: props.embedded ? "100%" : 396,
         maxWidth: props.embedded ? 440 : 410,

@@ -20,6 +20,24 @@ import {
   isAbsoluteDeliverablePath,
   resolveDeliverableLocalPath,
 } from "../../../../packages/shared/src/deliverables";
+import {
+  resolveAnnaFeatureFlags,
+  type AnnaFeatureFlags,
+} from "../../../../packages/shared/src/feature-flags";
+import {
+  CLI_DRIVER_IDS,
+  isCliDriverId,
+  MEMORY_L0_MAX_ITEMS,
+  resolveCliWorkModes,
+  resolveDefaultCliWorkMode,
+  type ChatQueueDeferReason,
+  type CliWorkModeOptionDTO,
+} from "../../../../packages/shared/src/domain";
+import {
+  buildMemoryNodeUri,
+  extractMemoryNodeSlug,
+  matchesMemorySearchQuery,
+} from "../../../../packages/shared/src/memory-tree";
 import type { PluginSidechatContext } from "../../../../packages/shared/src/plugin-protocol";
 import {
   normalizeQuotaDisplayConfig,
@@ -65,9 +83,23 @@ import {
   type MatteGrainConfig,
 } from "../theme/matteGrain";
 import {
+  DEFAULT_SCENE_BACKDROP_CONFIG,
+  hydrateSceneBackdropConfig,
+  normalizeSceneBackdropConfig,
+  persistSceneBackdropConfig,
+  readCachedSceneBackdropConfig,
+  type SceneBackdropConfig,
+} from "../theme/sceneBackdrop";
+import {
+  findLightboxItemIndex,
+  lightboxItemKey,
+  stepLightboxIndex,
+} from "./lightboxGallery";
+import {
   createDaemonRespawnWatchdog,
   DAEMON_RESPAWN_COOLDOWN_MS,
   DAEMON_RESPAWN_FAILURE_THRESHOLD,
+  hasActiveLocalDaemonLock,
   probeLocalDaemonHealth,
   probeLocalDaemonHealthDetailed,
   readLocalDaemonDiscovery,
@@ -80,9 +112,12 @@ import {
   hasUnsyncedLegacyTriRolePreset,
   isBootThemePrefsHydrated,
   markBootThemePresetSynced,
+  persistBootLocale,
   persistBootThemeCatalog,
   persistBootThemeField,
+  readCachedBootLocale,
   readCachedBootThemePrefs,
+  syncBootLocale,
   syncBootThemeField,
   THEME_ACCENT_STORAGE_KEY,
   THEME_CORNER_RADIUS_STORAGE_KEY,
@@ -172,6 +207,7 @@ import {
   BOT_KIND_DEFAULTS,
   CLI_DISPLAY_NAME,
   createCleanGlobalState,
+  createCleanProviderStub,
   createCleanSettings,
   createDefaultCliPricing,
   createEmptySentinelProject,
@@ -195,6 +231,8 @@ import {
   resolveRoleGroupIds,
   resolveRoleIdAlias,
   sanitizeProjectRoleOverrides,
+  sanitizeRoleAllowedPaths,
+  type ModelCooldownEntryDTO,
   type OrchestrationSettingsDTO,
   type OrchestrationSettingsPatchDTO,
   type ProjectRoleOverrideDTO,
@@ -217,6 +255,8 @@ import type {
   AnnaRouteReceipt,
   AnnaRouteTarget,
   ChatQueueItem,
+  ConversationSteerMode,
+  QueueActionNotice,
   ChatRoutedFrom,
   AnnaClientConfig,
   AnnaSettings,
@@ -236,8 +276,15 @@ import type {
   BotKind,
   BotTemplatePresetSchedule,
   DispatchCardMeta,
+  ForwardedFromMeta,
   HandoffDeliveryCardMeta,
   IsolationMode,
+  MemoryConsolidateActionDTO,
+  MemoryConsolidateResultDTO,
+  MemoryDomain,
+  MemoryLayer,
+  MemoryNodeDTO,
+  MemoryRecallHitDTO,
   CalendarEvent,
   CenterTab,
   ChatAttachment,
@@ -403,8 +450,12 @@ const DEFAULT_WS_URL = "ws://127.0.0.1:48219/ws";
 export const USER_NAME_MAX_LENGTH = 40;
 /** Duration (ms) before BootSplash shows the gentle offline fallback with Retry / Enter Now actions. */
 export const BOOT_OFFLINE_THRESHOLD_MS = 9000;
-/** Lightweight upper bound (ms) for Stage 4 CLI provider & quota sync during initial boot. */
-export const BOOT_PROVIDERS_MAX_WAIT_MS = 1200;
+/**
+ * Stage 4 CLI provider & quota sync is non-blocking on cold boot (0ms hard gate):
+ * `cli.usage` refreshes asynchronously in the background so slow/expired CLIs (e.g. `claude /usage`)
+ * never hold back workspace first paint.
+ */
+export const BOOT_PROVIDERS_MAX_WAIT_MS = 0;
 /** Per-driver RPC timeout (ms) for `cli.usage` (exceeds daemon's 40s agy / 25s claude probe limits). */
 export const LOCAL_USAGE_RPC_TIMEOUT_MS = 45_000;
 /** Lightweight one-shot delayed retry (ms) when initial `cli.usage` fails or returns a degraded empty shell. */
@@ -1022,10 +1073,6 @@ function normalizeRpcRole(tag: string): "WORKER" | "DESIGNER" | "REVIEWER" | "TE
   return "WORKER";
 }
 
-function isCliDriverId(v: unknown): v is CliDriverId {
-  return v === "claude" || v === "antigravity" || v === "codex" || v === "opencode";
-}
-
 function isThinkingLevel(v: unknown): v is ThinkingLevel {
   return v === "off" || v === "low" || v === "medium" || v === "high" || v === "extra";
 }
@@ -1040,6 +1087,8 @@ interface ParsedAnnaBotSettings {
   thinking?: ThinkingLevel;
   context?: ContextWindow;
   fast?: boolean;
+  hasWorkMode: boolean;
+  workMode?: string | null;
   systemPrompt?: string;
   hasCustomAvatarUrl: boolean;
   customAvatarUrl?: string | null;
@@ -1072,6 +1121,12 @@ function parseAnnaBotSettings(
       : typeof annaCfg?.fast === "boolean"
         ? annaCfg.fast
         : undefined;
+  const hasWorkMode = Boolean(annaCfg && "workMode" in annaCfg);
+  const workMode = hasWorkMode
+    ? typeof annaCfg?.workMode === "string" && annaCfg.workMode.trim().length > 0
+      ? annaCfg.workMode.trim()
+      : null
+    : undefined;
   const systemPrompt =
     typeof annaCfg?.systemPrompt === "string" ? annaCfg.systemPrompt : undefined;
   const hasCustomAvatarUrl = Boolean(annaCfg && "customAvatarUrl" in annaCfg);
@@ -1084,6 +1139,8 @@ function parseAnnaBotSettings(
     ...(thinking ? { thinking } : {}),
     ...(context ? { context } : {}),
     ...(fast !== undefined ? { fast } : {}),
+    hasWorkMode,
+    ...(hasWorkMode ? { workMode } : {}),
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
     hasCustomAvatarUrl,
     ...(hasCustomAvatarUrl ? { customAvatarUrl } : {}),
@@ -1319,10 +1376,7 @@ function parseTurnSummary(raw: unknown): AgentTurnSummary | null {
   return {
     turnId: t.turnId,
     scope,
-    cli:
-      t.cli === "claude" || t.cli === "antigravity" || t.cli === "codex" || t.cli === "opencode"
-        ? t.cli
-        : "claude",
+    cli: isCliDriverId(t.cli) ? t.cli : "claude",
     startedAt: typeof t.startedAt === "number" ? t.startedAt : Date.now(),
     endedAt: typeof t.endedAt === "number" ? t.endedAt : null,
     status,
@@ -1571,6 +1625,78 @@ export function isLocalUsageStaleOrMissing(params: {
   const hasAnyConcrete = Object.values(usage).some((entry) => hasConcreteLocalUsage(entry));
   if (!hasAnyConcrete || lastSuccessAt === null) return true;
   return now - lastSuccessAt >= staleAfterMs;
+}
+
+const BOOT_STAGE_RANK: Record<BootStageKey, number> = {
+  "boot.stage.connecting": 1,
+  "boot.stage.offline": 2,
+  "boot.stage.handshake": 3,
+  "boot.stage.history": 4,
+  "boot.stage.providers": 5,
+  "boot.stage.ready": 6,
+};
+
+export interface BootProgressUpdate {
+  percent: number;
+  stageKey: BootStageKey;
+  detail?: string;
+  error?: string | null;
+  ready?: boolean;
+  bypassed?: boolean;
+  /** Explicit user-initiated Retry may transition `offline` -> `connecting` without regressing percent. */
+  allowStageReset?: boolean;
+}
+
+/**
+ * Pure monotonic state transition for cold-start BootSplash progress.
+ * Guarantees `percent` never moves backward within a boot session and prevents background
+ * auto-reconnect loops from flickering `14% offline` back to `12% connecting` (Step 1 double-run).
+ * Returns `null` when the transition is regressive or an exact no-op.
+ */
+export function resolveMonotonicBootProgress(
+  prev: BootProgress,
+  next: BootProgressUpdate,
+): BootProgress | null {
+  if (prev.ready) return null;
+  const clampedPct = Math.max(0, Math.min(100, Math.round(next.percent)));
+  if (next.ready) {
+    return {
+      ready: true,
+      percent: 100,
+      stageKey: "boot.stage.ready",
+      ...(next.detail !== undefined ? { detail: next.detail } : {}),
+      error: next.error ?? null,
+      ...(next.bypassed ? { bypassed: true } : {}),
+    };
+  }
+  const prevRank = BOOT_STAGE_RANK[prev.stageKey] ?? 0;
+  const nextRank = BOOT_STAGE_RANK[next.stageKey] ?? 0;
+  const monotonicPct = Math.max(prev.percent, clampedPct);
+
+  if (!next.allowStageReset && next.stageKey !== "boot.stage.offline" && nextRank < prevRank) {
+    return null;
+  }
+
+  const nextDetail = next.detail;
+  const nextError = next.error ?? null;
+  if (
+    prev.stageKey === next.stageKey &&
+    prev.percent === monotonicPct &&
+    prev.detail === nextDetail &&
+    prev.error === nextError &&
+    Boolean(prev.bypassed) === Boolean(next.bypassed)
+  ) {
+    return null;
+  }
+
+  return {
+    ready: false,
+    percent: monotonicPct,
+    stageKey: next.stageKey,
+    ...(nextDetail !== undefined ? { detail: nextDetail } : {}),
+    error: nextError,
+    ...(next.bypassed ? { bypassed: true } : {}),
+  };
 }
 
 /** Background periodic quota polling only runs while connected in live mode with a visible window. */
@@ -2337,6 +2463,8 @@ export interface CreateAnnaStoreOptions {
   bootProvidersMaxWaitMs?: number;
   /** Optional daemon respawn callback override (primarily for deterministic unit tests). */
   ensureDaemonRunning?: () => Promise<boolean> | boolean;
+  /** Optional override for `annad.lock` active check (tests); defaults to reading local `annad.lock`. */
+  hasActiveDaemonLock?: () => Promise<boolean> | boolean;
   /** Optional daemon health probe override (returns true if daemon is alive). */
   probeDaemonHealth?: () => Promise<boolean>;
   /** Minimum cooldown (ms) between respawn attempts (default DAEMON_RESPAWN_COOLDOWN_MS = 5000). */
@@ -2532,8 +2660,19 @@ export function createAnnaStore(
   /** `instanceId` of the daemon boot we last synced with; a restarted daemon must send a full snapshot. */
   let lastDaemonInstanceId: string | undefined;
   const breakerActive = signal(false);
-  const initialLocale: Locale = isDemoMode ? "zh" : DEFAULT_LOCALE;
+  const featureFlags = signal<AnnaFeatureFlags>(resolveAnnaFeatureFlags());
+  const modelCooldowns = signal<ModelCooldownEntryDTO[]>([]);
+  const memoryV2Nodes = signal<MemoryNodeDTO[]>(
+    isDemoMode ? (getDemoFixtures()?.createInitialDemoMemoryV2Nodes?.() ?? []) : [],
+  );
+  const memoryV2Loaded = signal<boolean>(isDemoMode);
+  const memoryV2Loading = signal<boolean>(false);
+  const memoryV2LastConsolidate = signal<MemoryConsolidateResultDTO | null>(null);
+  let lastMemoryV2FetchAt = 0;
+  const preloadedLocale = isDemoMode || isShowcaseMode ? null : readCachedBootLocale();
+  const initialLocale: Locale = isDemoMode ? "zh" : (preloadedLocale ?? DEFAULT_LOCALE);
   const locale = signal<Locale>(initialLocale);
+  let localeTouchedLocally = false;
   setGlobalI18nLocale(initialLocale);
 
   // Real startup progress state machine (immediately ready in demoMode; real 5-stage async pipeline otherwise)
@@ -2544,27 +2683,14 @@ export function createAnnaStore(
       : { ready: false, percent: 8, stageKey: "boot.stage.connecting", error: null },
   );
 
-  function updateBootProgress(next: {
-    percent: number;
-    stageKey: BootStageKey;
-    detail?: string;
-    error?: string | null;
-    ready?: boolean;
-    bypassed?: boolean;
-  }) {
+  function updateBootProgress(next: BootProgressUpdate) {
     if (bootCompleted) return;
-    const clampedPct = Math.max(0, Math.min(100, Math.round(next.percent)));
-    if (next.ready) {
+    const resolved = resolveMonotonicBootProgress(untracked(bootProgress), next);
+    if (!resolved) return;
+    if (resolved.ready) {
       bootCompleted = true;
     }
-    bootProgress.set({
-      ready: Boolean(next.ready),
-      percent: next.ready ? 100 : clampedPct,
-      stageKey: next.ready ? "boot.stage.ready" : next.stageKey,
-      ...(next.detail !== undefined ? { detail: next.detail } : {}),
-      error: next.error ?? null,
-      ...(next.bypassed ? { bypassed: true } : {}),
-    });
+    bootProgress.set(resolved);
   }
 
   function dismissBootSplash() {
@@ -2579,12 +2705,14 @@ export function createAnnaStore(
     });
   }
 
-  if (!isShowcaseMode) {
+  if (!isShowcaseMode && !isDemoMode && !isBootThemePrefsHydrated()) {
     void Storage.getItem("anna.locale")
       .then((saved) => {
+        if (localeTouchedLocally) return;
         if (saved === "zh" || saved === "en") {
           locale.set(saved);
           setGlobalI18nLocale(saved);
+          syncBootLocale(saved);
         }
       })
       .catch(() => {});
@@ -2644,11 +2772,40 @@ export function createAnnaStore(
     }
   }
 
+  // Optional Scene Backdrop layer (default strictly OFF; Home/Chat independent image + adaptive scrim)
+  const sceneBackdrop = signal<SceneBackdropConfig>(
+    isDemoMode || isShowcaseMode
+      ? { ...DEFAULT_SCENE_BACKDROP_CONFIG }
+      : readCachedSceneBackdropConfig(),
+  );
+  let sceneBackdropTouchedLocally = false;
+  if (!isDemoMode && !isShowcaseMode) {
+    void hydrateSceneBackdropConfig()
+      .then((hydrated) => {
+        if (sceneBackdropTouchedLocally) return;
+        sceneBackdrop.set(hydrated);
+      })
+      .catch(() => {});
+  }
+
+  function setSceneBackdrop(patch: Partial<SceneBackdropConfig>) {
+    sceneBackdropTouchedLocally = true;
+    const next = normalizeSceneBackdropConfig({
+      ...untracked(sceneBackdrop),
+      ...patch,
+    });
+    sceneBackdrop.set(next);
+    if (!isDemoMode && !isShowcaseMode) {
+      persistSceneBackdropConfig(next);
+    }
+  }
+
   function setLocale(next: Locale) {
     if (next !== "zh" && next !== "en") return;
+    localeTouchedLocally = true;
     locale.set(next);
     setGlobalI18nLocale(next);
-    void Storage.setItem("anna.locale", next).catch(() => {});
+    persistBootLocale(next);
     client.sendRpc("settings.update", { locale: next });
   }
 
@@ -2761,6 +2918,8 @@ export function createAnnaStore(
   const workerRouteReceipt = signal<WorkerRouteReceipt | null>(null);
   // Borderless fullscreen image lightbox state.
   const lightboxImage = signal<ImageLightboxItem | null>(null);
+  const lightboxGallery = signal<ImageLightboxItem[]>([]);
+  const lightboxIndex = signal<number>(-1);
   // Turn summaries (`chat.activity`) by turnId, for the audit ledger's per-turn cache detail.
   const auditTurnSummaries = signal<Record<string, AgentTurnSummary>>({});
 
@@ -2837,6 +2996,10 @@ export function createAnnaStore(
   const fileTreeOpen = computed(() => rightPaneOpen() && rightView().kind === "files");
   const calendarOpen = computed(() => rightPaneOpen() && rightView().kind === "calendar");
   const auditOpen = computed(() => rightPaneOpen() && rightView().kind === "audit");
+  const sideChatOpen = computed(() => rightPaneOpen() && rightView().kind === "side_chat");
+  const sideChatFocusSeq = signal(0);
+  let lastNonSideRightView: RightPaneViewState = { kind: "overview" };
+  let lastNonSideRightPaneOpen = true;
   const scratchpadEventListeners = new Set<(event: ScratchpadIncomingEvent) => void>();
   const liveAssistantMessageListeners = new Set<(event: LiveAssistantMessageEvent) => void>();
   // Single source of truth for Settings routing: which sub-tab is shown.
@@ -3716,6 +3879,172 @@ export function createAnnaStore(
     return res?.card ?? null;
   }
 
+  async function createTodoTaskCard(input: {
+    projectId: string;
+    title: string;
+    goalSummary?: string | null;
+    specMd?: string | null;
+    kind?: TaskCardRecord["kind"];
+    checklist?: Array<string | { title: string; summary?: string }>;
+    roleId?: string | null;
+    workerCode?: string | null;
+    isolationMode?: "worktree" | "direct" | null;
+    cliDriver?: TaskCardRecord["cliDriver"];
+    modelId?: string | null;
+    thinking?: TaskCardRecord["thinking"];
+    allowedPaths?: string[];
+  }): Promise<TaskCardRecord | null> {
+    const projectId = input.projectId.trim();
+    const title = input.title.trim();
+    if (!projectId || !title) return null;
+    if (isDemoMode) {
+      return getDemoSimulator()?.createTodoTaskCard({ ...input, projectId, title }) ?? null;
+    }
+    const res = await client.callRpc<{ card: TaskCardRecord }>("taskCard.createTodo", {
+      projectId,
+      title,
+      ...(input.goalSummary !== undefined ? { goalSummary: input.goalSummary } : {}),
+      ...(input.specMd !== undefined ? { specMd: input.specMd } : {}),
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.checklist && input.checklist.length > 0 ? { checklist: input.checklist } : {}),
+      ...(input.roleId !== undefined ? { roleId: input.roleId } : {}),
+      ...(input.workerCode !== undefined ? { workerCode: input.workerCode } : {}),
+      ...(input.isolationMode !== undefined ? { isolationMode: input.isolationMode } : {}),
+      ...(input.cliDriver !== undefined ? { cliDriver: input.cliDriver } : {}),
+      ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+      ...(input.thinking !== undefined ? { thinking: input.thinking } : {}),
+      ...(input.allowedPaths && input.allowedPaths.length > 0
+        ? { allowedPaths: input.allowedPaths }
+        : {}),
+    });
+    if (res?.card) upsertTaskCardInSignal(res.card);
+    return res?.card ?? null;
+  }
+
+  async function updateTodoTaskCard(input: {
+    cardId: string;
+    title?: string;
+    goalSummary?: string | null;
+    specMd?: string | null;
+    checklist?: Array<string | { id?: string; title: string; summary?: string }>;
+    roleId?: string | null;
+    workerCode?: string | null;
+    isolationMode?: "worktree" | "direct" | null;
+    allowedPaths?: string[] | null;
+  }): Promise<TaskCardRecord | null> {
+    const cardId = input.cardId.trim();
+    if (!cardId) return null;
+    if (isDemoMode) {
+      return getDemoSimulator()?.updateTodoTaskCard({ ...input, cardId }) ?? null;
+    }
+    const res = await client.callRpc<{ card: TaskCardRecord }>("taskCard.updateTodo", {
+      cardId,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.goalSummary !== undefined ? { goalSummary: input.goalSummary } : {}),
+      ...(input.specMd !== undefined ? { specMd: input.specMd } : {}),
+      ...(input.checklist !== undefined ? { checklist: input.checklist } : {}),
+      ...(input.roleId !== undefined ? { roleId: input.roleId } : {}),
+      ...(input.workerCode !== undefined ? { workerCode: input.workerCode } : {}),
+      ...(input.isolationMode !== undefined ? { isolationMode: input.isolationMode } : {}),
+      ...(input.allowedPaths !== undefined ? { allowedPaths: input.allowedPaths } : {}),
+    });
+    if (res?.card) upsertTaskCardInSignal(res.card);
+    return res?.card ?? null;
+  }
+
+  async function discardTodoTaskCard(
+    cardId: string,
+    reason?: string,
+  ): Promise<TaskCardRecord | null> {
+    const trimmed = cardId.trim();
+    if (!trimmed) return null;
+    if (isDemoMode) {
+      return getDemoSimulator()?.discardTodoTaskCard(trimmed) ?? null;
+    }
+    const res = await client.callRpc<{ card: TaskCardRecord }>("taskCard.discardTodo", {
+      cardId: trimmed,
+      ...(reason ? { reason } : {}),
+    });
+    if (res?.card) upsertTaskCardInSignal(res.card);
+    return res?.card ?? null;
+  }
+
+  async function startTodoTaskCard(input: {
+    cardId: string;
+    roleId?: string;
+    workerCode?: string;
+    subAgentId?: string;
+    isolationMode?: "worktree" | "direct";
+    forceNewSlot?: boolean;
+  }): Promise<{ card: TaskCardRecord; reusedExistingSlot: boolean } | null> {
+    const cardId = input.cardId.trim();
+    if (!cardId) return null;
+    if (isDemoMode) {
+      const res = getDemoSimulator()?.startTodoTaskCard(cardId) ?? null;
+      return res ? { card: res.card, reusedExistingSlot: res.reusedExistingSlot } : null;
+    }
+    const res = await client.callRpc<{
+      card: TaskCardRecord;
+      subAgent?: unknown;
+      reusedExistingSlot: boolean;
+    }>("taskCard.startTodo", {
+      cardId,
+      ...(input.roleId ? { roleId: input.roleId } : {}),
+      ...(input.workerCode ? { workerCode: input.workerCode } : {}),
+      ...(input.subAgentId ? { subAgentId: input.subAgentId } : {}),
+      ...(input.isolationMode ? { isolationMode: input.isolationMode } : {}),
+      ...(input.forceNewSlot === true ? { forceNewSlot: true } : {}),
+    });
+    if (res?.card) upsertTaskCardInSignal(res.card);
+    return res ? { card: res.card, reusedExistingSlot: Boolean(res.reusedExistingSlot) } : null;
+  }
+
+  async function startTodoTaskCards(input?: {
+    cardIds?: string[];
+    projectId?: string;
+    forceNewSlot?: boolean;
+  }): Promise<{
+    started: Array<{ card: TaskCardRecord; reusedExistingSlot: boolean }>;
+    failed: Array<{ cardId: string; code: string; error: string }>;
+    totalRequested: number;
+  }> {
+    if (isDemoMode) {
+      const res = getDemoSimulator()?.startTodoTaskCards(input) ?? {
+        started: [],
+        failed: [],
+        totalRequested: 0,
+      };
+      return {
+        started: res.started.map((s) => ({
+          card: s.card,
+          reusedExistingSlot: s.reusedExistingSlot,
+        })),
+        failed: res.failed,
+        totalRequested: res.totalRequested,
+      };
+    }
+    const res = await client.callRpc<{
+      started: Array<{ card: TaskCardRecord; subAgent?: unknown; reusedExistingSlot: boolean }>;
+      failed: Array<{ cardId: string; code: string; error: string }>;
+      totalRequested: number;
+    }>("taskCard.startTodos", {
+      ...(input?.cardIds && input.cardIds.length > 0 ? { cardIds: input.cardIds } : {}),
+      ...(input?.projectId ? { projectId: input.projectId } : {}),
+      ...(input?.forceNewSlot === true ? { forceNewSlot: true } : {}),
+    });
+    for (const s of res?.started ?? []) {
+      if (s.card) upsertTaskCardInSignal(s.card);
+    }
+    return {
+      started: (res?.started ?? []).map((s) => ({
+        card: s.card,
+        reusedExistingSlot: Boolean(s.reusedExistingSlot),
+      })),
+      failed: res?.failed ?? [],
+      totalRequested: res?.totalRequested ?? 0,
+    };
+  }
+
   async function previewProjectRelease(
     projectId: string,
     channels?: string[],
@@ -4060,6 +4389,7 @@ export function createAnnaStore(
   const usageRetryTimers = new Map<CliDriverId, ReturnType<typeof setTimeout>>();
   const usageRetryAttempted = new Set<CliDriverId>();
   let lastUsageSuccessAt: number | null = null;
+  let lastUsageAttemptAt: number | null = null;
   let consecutiveUsageFailures = 0;
   let usageBackoffTimer: ReturnType<typeof setTimeout> | null = null;
   let usagePollTimer: ReturnType<typeof setInterval> | null = null;
@@ -4217,6 +4547,7 @@ export function createAnnaStore(
       usageRefreshing.set(true);
       let hadError = false;
       let gotConcrete = false;
+      const daemonCachedDrivers = new Set<CliDriverId>();
 
       const targets: readonly CliDriverId[] = cli ? [cli] : LOCAL_USAGE_PROBE_DRIVERS;
       if (force) {
@@ -4249,8 +4580,12 @@ export function createAnnaStore(
                 ? mapServerUsageItem(rawEntry)
                 : undefined;
             const isDisabled = mapped?.source === "disabled";
+            const isDaemonCached = rawEntry?.cached === true;
+            if (isDaemonCached) {
+              daemonCachedDrivers.add(driver);
+            }
             const hasConcrete = hasConcreteLocalUsage(mapped);
-            if (isDisabled || hasConcrete) {
+            if (isDisabled || hasConcrete || isDaemonCached) {
               clearUsageRetryTimer(driver);
             } else if (!isRetry) {
               // Probe timed out / unavailable or returned a degraded empty shell (e.g. claude_local_jsonl):
@@ -4276,12 +4611,20 @@ export function createAnnaStore(
         if (activeUsageRefreshCount === 0) {
           usageRefreshing.set(false);
         }
+        lastUsageAttemptAt = Date.now();
         if (gotConcrete) {
           lastUsageSuccessAt = Date.now();
           consecutiveUsageFailures = 0;
           usageRetryDeferred = false;
           clearUsageBackoffTimer();
         } else if (usageRetryTimers.size === 0) {
+          const allDaemonCachedOrDisabled = targets.every((d) => {
+            const entry = localUsage()[d];
+            return daemonCachedDrivers.has(d) || entry?.source === "disabled";
+          });
+          if (allDaemonCachedOrDisabled) {
+            return;
+          }
           const agyEnabled = settings().antigravityUsageQuotaEnabled !== false;
           const hasQuotaCapableProvider = settings().providers.some(
             (p) =>
@@ -4322,10 +4665,20 @@ export function createAnnaStore(
     if (isDemoMode || connectionState() !== "connected" || activeUsageRefreshCount > 0) {
       return Promise.resolve();
     }
+    const usage = localUsage();
+    const hasAnyConcrete = Object.values(usage).some((entry) => hasConcreteLocalUsage(entry));
+    if (
+      !usageRetryDeferred &&
+      !hasAnyConcrete &&
+      lastUsageAttemptAt !== null &&
+      now - lastUsageAttemptAt < USAGE_STALE_AFTER_MS
+    ) {
+      return Promise.resolve();
+    }
     if (
       usageRetryDeferred ||
       isLocalUsageStaleOrMissing({
-        usage: localUsage(),
+        usage,
         lastSuccessAt: lastUsageSuccessAt,
         now,
       })
@@ -4674,7 +5027,7 @@ export function createAnnaStore(
     if (!raw || typeof raw !== "object") return null;
     const rec = raw as Record<string, unknown>;
     const cli = rec.cli;
-    if (cli !== "claude" && cli !== "antigravity" && cli !== "codex" && cli !== "opencode") {
+    if (!isCliDriverId(cli)) {
       return null;
     }
     const rawStatus = rec.status;
@@ -5651,21 +6004,57 @@ export function createAnnaStore(
 
   let lightboxSeq = 0;
 
-  function openImageLightbox(item: ImageLightboxItem) {
-    lightboxSeq += 1;
+  function normalizeLightboxItem(item: ImageLightboxItem): ImageLightboxItem {
     const normalizedSrc =
       typeof item.src === "string" ? resolveLocalImageSrc(item.src) : item.src;
     const normalizedPath = item.path ? stripFileUriPath(item.path) : undefined;
-    lightboxImage.set({
+    return {
       ...item,
       src: normalizedSrc,
       ...(normalizedPath ? { path: normalizedPath } : {}),
-    });
+    };
+  }
+
+  function applyLightboxGallery(
+    currentItem: ImageLightboxItem,
+    rawGallery?: readonly ImageLightboxItem[],
+  ) {
+    if (!rawGallery || rawGallery.length === 0) {
+      lightboxGallery.set([]);
+      lightboxIndex.set(-1);
+      return;
+    }
+    const deduped: ImageLightboxItem[] = [];
+    const seen = new Set<string>();
+    for (const entry of rawGallery) {
+      const normalized = normalizeLightboxItem(entry);
+      const key = lightboxItemKey(normalized);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(normalized);
+    }
+    const idx = findLightboxItemIndex(deduped, currentItem);
+    if (deduped.length <= 1 || idx < 0) {
+      lightboxGallery.set([]);
+      lightboxIndex.set(-1);
+      return;
+    }
+    lightboxGallery.set(deduped);
+    lightboxIndex.set(idx);
+  }
+
+  function openImageLightbox(item: ImageLightboxItem, gallery?: readonly ImageLightboxItem[]) {
+    lightboxSeq += 1;
+    const normalized = normalizeLightboxItem(item);
+    applyLightboxGallery(normalized, gallery);
+    lightboxImage.set(normalized);
   }
 
   function closeImageLightbox() {
     lightboxSeq += 1;
     lightboxImage.set(null);
+    lightboxGallery.set([]);
+    lightboxIndex.set(-1);
   }
 
   /** Fallback resolver when `<Image>` fails to load a local image path directly. */
@@ -5695,7 +6084,7 @@ export function createAnnaStore(
     pathOrUrl: string,
     name?: string,
     preferredSrc?: string | ImageAsset,
-    opts?: { signature?: string | null },
+    opts?: { signature?: string | null; gallery?: readonly ImageLightboxItem[] },
   ): Promise<void> {
     const trimmed = pathOrUrl.trim();
     if (!trimmed && !preferredSrc) return;
@@ -5721,24 +6110,36 @@ export function createAnnaStore(
       initialSrc = resolveLocalImageSrc(localPath ?? trimmed);
     }
 
-    const seq = ++lightboxSeq;
-    lightboxImage.set({
+    const item: ImageLightboxItem = {
       src: initialSrc,
       name: displayName,
       ...(localPath ? { path: localPath } : {}),
-    });
+    };
+    const seq = ++lightboxSeq;
+    applyLightboxGallery(item, opts?.gallery);
+    lightboxImage.set(item);
 
     if (!localPath || isDemoMode || typeof initialSrc !== "string") {
       return;
     }
 
+    await refreshLightboxLocalImage(seq, localPath, displayName, initialSrc, opts?.signature);
+  }
+
+  async function refreshLightboxLocalImage(
+    seq: number,
+    localPath: string,
+    displayName: string,
+    initialSrc: string,
+    signature?: string | null,
+  ): Promise<void> {
     const diskSig = await statLocalFileSignature(localPath);
     if (seq !== lightboxSeq || !lightboxImage()) return;
 
     const isSpecialRpcFormat = /\.(?:ico|svg|bmp)$/i.test(localPath);
     const isInitialDataUrl = initialSrc.startsWith("data:");
     const isInitialFileUri = initialSrc.startsWith("file://");
-    const signatureMatches = Boolean(diskSig && opts?.signature && opts.signature === diskSig.token);
+    const signatureMatches = Boolean(diskSig && signature && signature === diskSig.token);
 
     if (isSpecialRpcFormat) {
       // Fresh data URL already matching current disk mtime+size -> zero redundant RPC.
@@ -5806,6 +6207,23 @@ export function createAnnaStore(
           path: localPath,
         });
       }
+    }
+  }
+
+  function navigateImageLightbox(delta: -1 | 1) {
+    const list = untracked(lightboxGallery);
+    const cur = untracked(lightboxIndex);
+    if (list.length <= 1 || cur < 0) return;
+    const nextIdx = stepLightboxIndex(cur, list.length, delta);
+    if (nextIdx === cur) return;
+    const nextItem = list[nextIdx];
+    if (!nextItem) return;
+    const seq = ++lightboxSeq;
+    lightboxIndex.set(nextIdx);
+    lightboxImage.set(nextItem);
+    const localPath = nextItem.path?.trim();
+    if (localPath && !isDemoMode && typeof nextItem.src === "string") {
+      void refreshLightboxLocalImage(seq, localPath, nextItem.name, nextItem.src);
     }
   }
 
@@ -6361,14 +6779,13 @@ export function createAnnaStore(
     projects().reduce((sum, p) => sum + p.costSpent, 0),
   );
 
-  const VALID_CLI_DRIVERS = new Set<CliDriverId>(["claude", "antigravity", "codex", "opencode"]);
   function parseBudgetCliDrivers(raw: unknown): CliDriverId[] {
     if (!Array.isArray(raw)) return [];
     const seen = new Set<CliDriverId>();
     const out: CliDriverId[] = [];
     for (const item of raw) {
-      if (typeof item === "string" && VALID_CLI_DRIVERS.has(item as CliDriverId)) {
-        const id = item as CliDriverId;
+      if (isCliDriverId(item)) {
+        const id = item;
         if (!seen.has(id)) {
           seen.add(id);
           out.push(id);
@@ -7146,6 +7563,10 @@ export function createAnnaStore(
 
   function returnFromDiffView() {
     const rv = untracked(rightView);
+    if (rv.kind === "side_chat") {
+      collapseSideChatPane();
+      return;
+    }
     if (rv.kind === "diff" && rv.returnTo) {
       if (rv.returnTo.kind === "release_timeline") {
         openReleaseTimelineView(rv.returnTo.projectId, rv.returnTo.initialChannel ?? null);
@@ -7157,6 +7578,152 @@ export function createAnnaStore(
       }
     }
     showOverviewView();
+  }
+
+  function rememberNonSideRightView() {
+    const cur = untracked(rightView);
+    if (cur.kind !== "side_chat") {
+      lastNonSideRightView = cur;
+      lastNonSideRightPaneOpen = untracked(rightPaneOpen);
+    }
+  }
+
+  function requestSideChatFocus() {
+    sideChatFocusSeq.update((n) => n + 1);
+  }
+
+  /**
+   * Opens RightPane into the full `side_chat` view (creating `#1` when `ensureThread` is set and
+   * zero threads exist). Never destroys threads.
+   */
+  async function openSideChatPane(opts?: {
+    ensureThread?: boolean;
+    parentConversationKey?: string;
+    selectThreadId?: string;
+  }) {
+    rememberNonSideRightView();
+    batch(() => {
+      if (opts?.selectThreadId) {
+        sideThreads.selectSideThread(opts.selectThreadId, opts.parentConversationKey);
+      }
+      rightView.set({ kind: "side_chat" });
+      setRightPaneOpenAnimated(true);
+    });
+    if (opts?.ensureThread && untracked(sideThreads.allSideThreads).length === 0) {
+      const parentKey =
+        opts.parentConversationKey?.trim() || untracked(activeQueueKey) || "anna:global";
+      const created = await sideThreads.createSideThread({ parentConversationKey: parentKey });
+      if (!created && untracked(sideThreads.allSideThreads).length === 0) {
+        collapseSideChatPane();
+        return null;
+      }
+      requestSideChatFocus();
+      return created;
+    }
+    requestSideChatFocus();
+    return untracked(sideThreads.focusedSideThread);
+  }
+
+  /**
+   * Shrinks/collapses SideChat out of RightPane without destroying any threads (keeps them alive
+   * and accessible via the cross-page collapsed nav pill in TopBar).
+   */
+  function collapseSideChatPane() {
+    batch(() => {
+      if (untracked(rightView).kind === "side_chat") {
+        rightView.set(
+          lastNonSideRightView.kind === "side_chat" ? { kind: "overview" } : lastNonSideRightView,
+        );
+      }
+      if (!lastNonSideRightPaneOpen) {
+        setRightPaneOpenAnimated(false);
+      }
+    });
+  }
+
+  /** Toggles RightPane `side_chat` open/collapsed (never destroys live threads). */
+  async function toggleSideChatPane() {
+    if (untracked(sideChatOpen)) {
+      collapseSideChatPane();
+      return;
+    }
+    await openSideChatPane({ ensureThread: true });
+  }
+
+  /** Closes and immediately destroys a single side thread; exits `side_chat` when the last one is gone. */
+  async function closeSideChatThread(threadId: string) {
+    await sideThreads.closeSideThread(threadId);
+    if (untracked(sideThreads.allSideThreads).length === 0 && untracked(rightView).kind === "side_chat") {
+      collapseSideChatPane();
+    }
+  }
+
+  /** Closes and immediately destroys ALL live side threads and exits RightPane `side_chat`. */
+  async function closeAndDestroySideChat() {
+    await sideThreads.closeAllSideThreads();
+    if (untracked(rightView).kind === "side_chat") {
+      collapseSideChatPane();
+    }
+  }
+
+  /**
+   * Handles `/side` or `/side <question>` invoked from the main ChatView Composer:
+   * opens RightPane `side_chat`, reuses an empty idle thread for this conversation or creates a
+   * new parallel thread, forwards any pending quotes/attachments, and never touches `chat.send`.
+   */
+  async function openSideChatFromSlash(
+    query: string,
+    quotes?: readonly { id?: string; text: string; sender?: string }[],
+    attachments?: readonly ChatAttachment[],
+  ) {
+    const parentKey = untracked(activeQueueKey) || "anna:global";
+    rememberNonSideRightView();
+    batch(() => {
+      rightView.set({ kind: "side_chat" });
+      setRightPaneOpenAnimated(true);
+    });
+
+    const existingActive = untracked(sideThreads.activeSideThread);
+    let target =
+      existingActive && existingActive.messages.length === 0 && existingActive.status === "idle"
+        ? existingActive
+        : null;
+    if (!target) {
+      target = await sideThreads.createSideThread({ parentConversationKey: parentKey });
+    } else {
+      sideThreads.selectSideThread(target.id, parentKey);
+    }
+    if (!target) {
+      if (untracked(sideThreads.allSideThreads).length === 0) {
+        collapseSideChatPane();
+      }
+      return;
+    }
+
+    const normalizedQuotes = (quotes ?? [])
+      .map((q, idx) => ({
+        id: q.id || `sq-${Date.now()}-${idx}`,
+        text: q.text.trim(),
+        ...(q.sender ? { sender: q.sender } : {}),
+      }))
+      .filter((q) => q.text.length > 0);
+    const normalizedAttachments = attachments ? [...attachments] : [];
+
+    if (query.trim().length > 0) {
+      await sideThreads.sendSideThreadMessage({
+        threadId: target.id,
+        text: query,
+        quotes: normalizedQuotes,
+        attachments: normalizedAttachments,
+        includeParentContext: false,
+      });
+    } else if (normalizedQuotes.length > 0 || normalizedAttachments.length > 0) {
+      sideThreads.stageSideThreadPayload(target.id, {
+        quotes: normalizedQuotes,
+        attachments: normalizedAttachments,
+      });
+    }
+    requestSideChatFocus();
   }
 
   function showFilesView() {
@@ -8450,9 +9017,85 @@ export function createAnnaStore(
       ...(Array.isArray(q.attachments) ? { attachments: q.attachments as ChatAttachment[] } : {}),
       ...(Array.isArray(q.mentions) ? { mentions: q.mentions as string[] } : {}),
       mode: q.mode === "steer" ? "steer" : "queue",
+      ...(q.prioritized === true ? { prioritized: true } : {}),
       routedFrom,
       createdAt: typeof q.createdAt === "number" ? q.createdAt : Date.now(),
     };
+  }
+
+  const queueActionNotice = signal<QueueActionNotice | null>(null);
+  let queueActionNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearQueueActionNotice(conversationKey?: string) {
+    if (conversationKey) {
+      const cur = queueActionNotice();
+      if (!cur || cur.conversationKey !== conversationKey) return;
+    }
+    if (queueActionNoticeTimer) {
+      clearTimeout(queueActionNoticeTimer);
+      queueActionNoticeTimer = null;
+    }
+    queueActionNotice.set(null);
+  }
+
+  function formatQueueDeferNotice(reason: ChatQueueDeferReason): string {
+    const loc = locale();
+    if (reason === "settling") {
+      return t(loc, "queue.noticeDeferredSettling");
+    }
+    return t(loc, "queue.noticeDeferredReplying");
+  }
+
+  function showQueueActionNotice(conversationKey: string, reason: ChatQueueDeferReason) {
+    if (!conversationKey) return;
+    if (queueActionNoticeTimer) {
+      clearTimeout(queueActionNoticeTimer);
+      queueActionNoticeTimer = null;
+    }
+    queueActionNotice.set({
+      conversationKey,
+      reason,
+      message: formatQueueDeferNotice(reason),
+      at: Date.now(),
+    });
+    queueActionNoticeTimer = setTimeout(() => {
+      queueActionNoticeTimer = null;
+      const cur = queueActionNotice();
+      if (cur && cur.conversationKey === conversationKey) {
+        queueActionNotice.set(null);
+      }
+    }, 6_500);
+  }
+
+  function hasRunningToolForConversation(conversationKey: string | null): boolean {
+    if (!conversationKey) return false;
+    const streamKey = normalizeConvKey(conversationKey);
+    if (!streamKey) return false;
+    const liveStep =
+      conversationKey === activeQueueKey()
+        ? activeChatLiveStep()
+        : null;
+    if (liveStep?.toolName) return true;
+    return auditLive().some(
+      (e) =>
+        resolveScopeConversationKey(e.scope) === streamKey &&
+        e.item.kind === "tool" &&
+        e.item.status === "running",
+    );
+  }
+
+  function resolveSteerModeForConversation(conversationKey: string | null): ConversationSteerMode {
+    const streamKey = conversationKey ? normalizeConvKey(conversationKey) : null;
+    const stream = streamKey ? streamingByConv()[streamKey] : undefined;
+    if (
+      stream &&
+      stream.isStreaming &&
+      stream.text.trim().length > 0 &&
+      !hasRunningToolForConversation(conversationKey)
+    ) {
+      return { mode: "priority_next", reason: "replying" };
+    }
+    return { mode: "interrupt_steer", reason: null };
   }
 
   /** Authoritative items of one conversation's queue (system callbacks filtered out; empty → key dropped). */
@@ -8468,6 +9111,9 @@ export function createAnnaStore(
       else delete next[conversationKey];
       return next;
     });
+    if (items.length === 0) {
+      clearQueueActionNotice(conversationKey);
+    }
   }
 
   /** Queue key of the conversation the chat shows (`anna:global` or `subagent:<id>`). */
@@ -8485,6 +9131,10 @@ export function createAnnaStore(
     const raw = key ? (chatQueues()[key] ?? []) : [];
     return raw.filter((it) => !isSystemInternalQueueItem(it));
   });
+
+  const activeConversationSteerMode = computed<ConversationSteerMode>(() =>
+    resolveSteerModeForConversation(activeQueueKey()),
+  );
 
   // Ephemeral `/side` floating drawer pure-chat store (`sideThread.*`), strictly isolated
   // from right-pane `PluginSidechatContext`, `plugin.agent.*`, and main `chat_queue`.
@@ -8521,6 +9171,13 @@ export function createAnnaStore(
     },
     onDemoRpc: (method, params) => demoEchoRpc(method, params),
   });
+  const visualReviewModalOpen = signal(false);
+  function setVisualReviewModalOpen(open: boolean) {
+    visualReviewModalOpen.set(open);
+  }
+  function toggleVisualReviewModal() {
+    visualReviewModalOpen.update((v) => !v);
+  }
 
   function findQueueItem(queueId: string): ChatQueueItem | null {
     for (const items of Object.values(chatQueues())) {
@@ -8621,12 +9278,19 @@ export function createAnnaStore(
   }
 
   /**
-   * 「立即插话 (Steer)」: the daemon gracefully stops the running turn (partial reply kept, marked
-   * interrupted) and runs this message next. Optimistic: the item moves to the head as `steer`.
+   * 「立即插话 / 优先下一轮」:
+   * - In pre-reply or active-tool phase, gracefully aborts the running turn (`mode: "steer"`) and runs
+   *   this message next.
+   * - While the active turn is already streaming reply text or settling, safely promotes the item to
+   *   the priority queue head (`mode: "queue"`, `prioritized: true`) without cutting off the reply,
+   *   and surfaces immediate inline feedback via `queueActionNotice`.
    * Rolls back immediately & reconciles via `refreshChatQueues()` if the RPC fails or returns `promoted: false`.
    */
   function promoteQueueItem(queueId: string) {
     const item = findQueueItem(queueId);
+    const convKey = item?.conversationKey ?? activeQueueKey() ?? "anna:global";
+    const steerMode = resolveSteerModeForConversation(convKey);
+    const prioritizeOnly = steerMode.mode === "priority_next" || item?.prioritized === true;
     const prevSnapshot = item
       ? (chatQueues()[item.conversationKey] ?? []).map((it) => ({ ...it }))
       : null;
@@ -8636,7 +9300,13 @@ export function createAnnaStore(
         const prevItem = prevSnapshot.find((it) => it.id === queueId);
         if (!prevItem) return cur;
         return cur.map((it) =>
-          it.id === queueId ? { ...it, mode: prevItem.mode } : it,
+          it.id === queueId
+            ? {
+                ...it,
+                mode: prevItem.mode,
+                ...(prevItem.prioritized ? { prioritized: true } : { prioritized: undefined }),
+              }
+            : it,
         );
       });
     };
@@ -8644,17 +9314,41 @@ export function createAnnaStore(
       updateQueueLocally(item.conversationKey, (items) => {
         const hit = items.find((it) => it.id === queueId);
         if (!hit) return items;
+        if (prioritizeOnly) {
+          const steers = items.filter((it) => it.id !== queueId && it.mode === "steer");
+          const prioritizedRest = items.filter(
+            (it) => it.id !== queueId && it.mode !== "steer" && it.prioritized === true,
+          );
+          const plainRest = items.filter(
+            (it) => it.id !== queueId && it.mode !== "steer" && it.prioritized !== true,
+          );
+          const updatedHit: ChatQueueItem = { ...hit, mode: "queue", prioritized: true };
+          return hit.prioritized
+            ? items.map((it) => (it.id === queueId ? updatedHit : it))
+            : [...steers, ...prioritizedRest, updatedHit, ...plainRest];
+        }
         return [{ ...hit, mode: "steer" as const }, ...items.filter((it) => it.id !== queueId)];
       });
     }
     demoEchoRpc("chat.queue.promote", { queueId });
-    if (isDemoMode) return;
+    if (isDemoMode) {
+      if (prioritizeOnly) {
+        showQueueActionNotice(convKey, steerMode.reason ?? "replying");
+      }
+      return;
+    }
     if (queueId.startsWith("opt-queue-")) {
       pendingOptQueueActions.set(queueId, "promote");
       return;
     }
     void client
-      .callRpc<{ promoted?: boolean; conversationKey?: string; items?: unknown[] }>("chat.queue.promote", { queueId })
+      .callRpc<{
+        promoted?: boolean;
+        deferredToQueue?: boolean;
+        deferReason?: ChatQueueDeferReason;
+        conversationKey?: string;
+        items?: unknown[];
+      }>("chat.queue.promote", { queueId })
       .then((res) => {
         if (res?.promoted === false) {
           if (typeof res.conversationKey === "string" && Array.isArray(res.items)) {
@@ -8665,7 +9359,16 @@ export function createAnnaStore(
           refreshChatQueues();
           return;
         }
+        const resolvedConv =
+          typeof res?.conversationKey === "string" && res.conversationKey
+            ? res.conversationKey
+            : convKey;
         if (res && typeof res.conversationKey === "string") applyQueueItems(res.conversationKey, res.items);
+        if (res?.deferredToQueue) {
+          showQueueActionNotice(resolvedConv, res.deferReason ?? steerMode.reason ?? "replying");
+        } else {
+          clearQueueActionNotice(resolvedConv);
+        }
       })
       .catch(() => {
         rollbackOptimistic();
@@ -8728,12 +9431,6 @@ export function createAnnaStore(
       annaRouteTarget.set(null);
       return false;
     }
-    const routedFrom: ChatRoutedFrom =
-      target.kind === "followup" ? "anna_briefing_followup" : "anna_console_direct";
-    const fullText =
-      target.kind === "followup" && target.context
-        ? `${followupContextBlock(target.context)}\n\n${text}`
-        : text;
     const safeAttachments =
       attachments && attachments.length > 0
         ? attachments.map((a) => ({
@@ -8741,9 +9438,122 @@ export function createAnnaStore(
             previewUrl: sanitizeAttachmentPreviewUrl(a.previewUrl),
           }))
         : undefined;
+    const sidechatContext = options?.sidechatContext;
+    const receiptId = uid("route");
+    const sentAt = Date.now();
+    const time = formatTsHHMM(sentAt);
+
+    // Non-switching `@C-xxx` direct Worker dispatch (0 ANNA global orchestrator tokens!)
+    if (target.kind === "subagent" && target.subAgentId) {
+      const targetSubAgentId = target.subAgentId;
+      const targetAgent = proj.agents.find((a) => a.id === targetSubAgentId) ?? null;
+      const workerLabel = target.workerCode || targetAgent?.code || target.botName;
+      const deliveryMode: ChatDeliveryMode = target.mode === "steer" ? "steer" : "queue";
+      const subParams: Record<string, unknown> = {
+        channel: "sub_agent",
+        projectId: proj.id,
+        subAgentId: targetSubAgentId,
+        text,
+        deliveryMode,
+        ...(target.cardId ? { cardId: target.cardId } : {}),
+        ...(safeAttachments ? { attachments: safeAttachments } : {}),
+        ...(sidechatContext ? { sidechatContext } : {}),
+      };
+      annaRouteTarget.set(null);
+      annaRouteReceipt.set({
+        id: receiptId,
+        botName: workerLabel,
+        kind: "subagent",
+        cardCode: target.cardCode,
+        status: "sent",
+        at: sentAt,
+      });
+      const markSubFailed = () =>
+        annaRouteReceipt.update((r) => (r && r.id === receiptId ? { ...r, status: "failed" } : r));
+
+      if (isDemoMode) {
+        demoEchoRpc("chat.send", subParams);
+        updateProject(proj.id, (p) => ({
+          ...p,
+          agents: p.agents.map((a) =>
+            a.id === targetSubAgentId
+              ? {
+                  ...a,
+                  status: "running",
+                  directMessages: [
+                    ...a.directMessages,
+                    {
+                      id: uid("dm"),
+                      kind: "human",
+                      sender: "YOU",
+                      subtag: userSubLabel(),
+                      time,
+                      text,
+                      attachments: safeAttachments,
+                      createdAt: sentAt,
+                    },
+                  ],
+                }
+              : a,
+          ),
+        }));
+        if (target.cardId) {
+          taskCards.update((list) =>
+            list.map((c) =>
+              c.id === target.cardId && (c.status === "review" || c.status === "waiting")
+                ? { ...c, status: "running" as const, updatedAt: sentAt }
+                : c,
+            ),
+          );
+        }
+        return true;
+      }
+      if (connectionState() !== "connected") {
+        markSubFailed();
+        return true;
+      }
+      const subStreamKey = `subagent:${targetSubAgentId}`;
+      const subMidTurn = isConversationStreaming(subStreamKey);
+      if (!subMidTurn) {
+        updateProject(proj.id, (p) => ({
+          ...p,
+          agents: p.agents.map((a) =>
+            a.id === targetSubAgentId
+              ? {
+                  ...a,
+                  status: "running",
+                  directMessages: [
+                    ...a.directMessages,
+                    {
+                      id: uid("opt-human"),
+                      kind: "human",
+                      sender: "YOU",
+                      subtag: userSubLabel(),
+                      time,
+                      text,
+                      attachments: safeAttachments,
+                      createdAt: sentAt,
+                    },
+                  ],
+                }
+              : a,
+          ),
+        }));
+      }
+      void client.callRpc("chat.send", subParams).catch(() => {
+        markSubFailed();
+      });
+      return true;
+    }
+
+    const routedFrom: ChatRoutedFrom =
+      target.kind === "followup" ? "anna_briefing_followup" : "anna_console_direct";
+    const fullText =
+      target.kind === "followup" && target.context
+        ? `${followupContextBlock(target.context)}\n\n${text}`
+        : text;
     const deliveryMode: ChatDeliveryMode = settings().defaultBusySendMode ?? "queue";
     const mentions = proj.handle ? [proj.handle] : undefined;
-    const sidechatContext = options?.sidechatContext;
     const params: Record<string, unknown> = {
       channel: "anna",
       projectId: proj.id,
@@ -8754,11 +9564,8 @@ export function createAnnaStore(
       ...(safeAttachments ? { attachments: safeAttachments } : {}),
       ...(sidechatContext ? { sidechatContext } : {}),
     };
-    const receiptId = uid("route");
-    const sentAt = Date.now();
-    const time = formatTsHHMM(sentAt);
     annaRouteTarget.set(null);
-    annaRouteReceipt.set({ id: receiptId, botName: proj.name, status: "sent", at: sentAt });
+    annaRouteReceipt.set({ id: receiptId, botName: proj.name, kind: "anna", status: "sent", at: sentAt });
     const markFailed = () =>
       annaRouteReceipt.update((r) => (r && r.id === receiptId ? { ...r, status: "failed" } : r));
 
@@ -8883,10 +9690,7 @@ export function createAnnaStore(
     const trace = traceFromMessageMeta(m.meta);
     const meta = m.meta && typeof m.meta === "object" ? (m.meta as Record<string, unknown>) : null;
     const cliRaw = typeof meta?.cli === "string" ? meta.cli : undefined;
-    const cliId: CliDriverId | undefined =
-      cliRaw === "claude" || cliRaw === "antigravity" || cliRaw === "codex" || cliRaw === "opencode"
-        ? cliRaw
-        : undefined;
+    const cliId: CliDriverId | undefined = isCliDriverId(cliRaw) ? cliRaw : undefined;
     const modelId =
       typeof meta?.modelId === "string" && meta.modelId.trim() ? meta.modelId.trim() : undefined;
     const thinkRaw = typeof meta?.thinking === "string" ? meta.thinking : undefined;
@@ -8947,6 +9751,44 @@ export function createAnnaStore(
           (code): code is string => typeof code === "string" && code.trim().length > 0,
         )
       : undefined;
+    const rawForwarded =
+      meta?.forwardedFrom && typeof meta.forwardedFrom === "object"
+        ? (meta.forwardedFrom as Record<string, unknown>)
+        : null;
+    const forwardedFrom: ForwardedFromMeta | undefined =
+      rawForwarded &&
+      typeof rawForwarded.subAgentId === "string" &&
+      rawForwarded.subAgentId.trim() &&
+      typeof rawForwarded.code === "string" &&
+      rawForwarded.code.trim()
+        ? {
+            subAgentId: rawForwarded.subAgentId.trim(),
+            ...(typeof rawForwarded.projectId === "string" && rawForwarded.projectId.trim()
+              ? { projectId: rawForwarded.projectId.trim() }
+              : {}),
+            code: rawForwarded.code.trim(),
+            modelLabel:
+              typeof rawForwarded.modelLabel === "string" && rawForwarded.modelLabel.trim()
+                ? rawForwarded.modelLabel.trim()
+                : "",
+            ...(typeof rawForwarded.cardCode === "string" && rawForwarded.cardCode.trim()
+              ? { cardCode: rawForwarded.cardCode.trim() }
+              : { cardCode: null }),
+            ...(typeof rawForwarded.projectName === "string" && rawForwarded.projectName.trim()
+              ? { projectName: rawForwarded.projectName.trim() }
+              : { projectName: null }),
+            seqId: typeof rawForwarded.seqId === "number" ? rawForwarded.seqId : 0,
+            charCount:
+              typeof rawForwarded.charCount === "number"
+                ? rawForwarded.charCount
+                : rawContentText.length,
+            ...(typeof rawForwarded.note === "string" && rawForwarded.note.trim()
+              ? { note: rawForwarded.note.trim() }
+              : typeof meta?.forwardNote === "string" && meta.forwardNote.trim()
+                ? { note: meta.forwardNote.trim() }
+                : {}),
+          }
+        : undefined;
     const cliSwitchMeta: CliSwitchDividerMeta | undefined =
       meta?.kind === "cli_switch_divider" &&
       typeof meta.fromCli === "string" &&
@@ -9057,6 +9899,7 @@ export function createAnnaStore(
       ...(autoWakeCardCodes && autoWakeCardCodes.length > 0 ? { autoWakeCardCodes } : {}),
       ...(cliSwitchMeta ? { cliSwitchMeta } : {}),
       ...(cliErrorMeta ? { cliErrorMeta } : {}),
+      ...(forwardedFrom ? { forwardedFrom } : {}),
     };
   }
 
@@ -9219,13 +10062,7 @@ export function createAnnaStore(
   }
 
   function mapServerSubAgent(sa: Record<string, unknown>, prev?: SubAgent): SubAgent {
-    const cliId =
-      sa.cliDriver === "claude" ||
-      sa.cliDriver === "antigravity" ||
-      sa.cliDriver === "codex" ||
-      sa.cliDriver === "opencode"
-        ? sa.cliDriver
-        : (prev?.cliId ?? "claude");
+    const cliId = isCliDriverId(sa.cliDriver) ? sa.cliDriver : (prev?.cliId ?? "claude");
     const prov = providerById(cliId);
     const hasRawStatus = typeof sa.status === "string" && sa.status.length > 0;
     const rawStatus = hasRawStatus ? String(sa.status) : "";
@@ -9364,6 +10201,14 @@ export function createAnnaStore(
           : typeof sa.fast === "boolean"
             ? sa.fast
             : (prev?.fast ?? prov.defaultFast),
+      workMode:
+        sa.workMode === null
+          ? null
+          : typeof sa.workMode === "string" && sa.workMode.trim()
+            ? sa.workMode.trim()
+            : prev?.workMode !== undefined
+              ? prev.workMode
+              : (prov.defaultModeId ?? null),
       status,
       takeover: ptyTakeoverPendingByAgentId()[String(sa.id ?? "")]
         ? (prev?.takeover ?? false)
@@ -9577,13 +10422,7 @@ export function createAnnaStore(
     const botKind: BotKind =
       p.botKind === "ops" || p.botKind === "daily" ? p.botKind : "dev";
     const defaults = BOT_KIND_DEFAULTS[botKind];
-    const cliId: CliDriverId =
-      p.orchestratorCli === "claude" ||
-      p.orchestratorCli === "antigravity" ||
-      p.orchestratorCli === "codex" ||
-      p.orchestratorCli === "opencode"
-        ? p.orchestratorCli
-        : "claude";
+    const cliId: CliDriverId = isCliDriverId(p.orchestratorCli) ? p.orchestratorCli : "claude";
     const prov = providerById(cliId);
     const mc = (p.modelConfig && typeof p.modelConfig === "object"
       ? (p.modelConfig as Record<string, unknown>)
@@ -9776,9 +10615,8 @@ export function createAnnaStore(
   ): Partial<Record<CliDriverId, PersistedProviderConfig>> {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const out: Partial<Record<CliDriverId, PersistedProviderConfig>> = {};
-    const validClis: readonly CliDriverId[] = ["claude", "antigravity", "codex", "opencode"];
     const rec = raw as Record<string, unknown>;
-    for (const cli of validClis) {
+    for (const cli of CLI_DRIVER_IDS) {
       const entry = rec[cli];
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
       const e = entry as Record<string, unknown>;
@@ -9872,7 +10710,16 @@ export function createAnnaStore(
     providerConfigs?: Partial<Record<CliDriverId, PersistedProviderConfig>>,
   ): CliProviderConfig[] {
     const cfgMap = providerConfigs ?? persistedProviderConfigs;
-    return curProviders.map((p) => {
+    // Ensure any dynamically reported CLI driver from daemon `cliSupply` is included even if absent from initial list.
+    const existingIds = new Set<CliDriverId>(curProviders.map((p) => p.id));
+    const baseProviders: CliProviderConfig[] = [...curProviders];
+    for (const raw of supplyList) {
+      if (isCliDriverId(raw.id) && !existingIds.has(raw.id)) {
+        existingIds.add(raw.id);
+        baseProviders.push(createCleanProviderStub(raw.id));
+      }
+    }
+    const merged = baseProviders.map((p) => {
       const detected = supplyList.find((d) => d.id === p.id);
       const cfg = cfgMap[p.id];
       const hasAcctMap = Boolean(acctMap && p.id in acctMap);
@@ -9934,9 +10781,41 @@ export function createAnnaStore(
           ? detected.defaultModelId.trim()
           : (mappedModels[0]?.id ?? "");
 
+      const protocol: "ACP" | "stream-json" =
+        detected.preferredTransport === "acp" || detected.supportsAcp === true
+          ? "ACP"
+          : p.protocol;
+
+      const rawModes = Array.isArray(detected.modes)
+        ? (detected.modes as Array<Record<string, unknown>>)
+            .filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0)
+            .map(
+              (m): CliWorkModeOptionDTO => ({
+                id: String(m.id).trim(),
+                label: typeof m.label === "string" && m.label.trim() ? m.label.trim() : String(m.id).trim(),
+                ...(typeof m.labelZh === "string" && m.labelZh.trim() ? { labelZh: m.labelZh.trim() } : {}),
+                ...(typeof m.description === "string" && m.description.trim()
+                  ? { description: m.description.trim() }
+                  : {}),
+                ...(typeof m.descriptionZh === "string" && m.descriptionZh.trim()
+                  ? { descriptionZh: m.descriptionZh.trim() }
+                  : {}),
+              }),
+            )
+        : undefined;
+      const rawDefaultModeId =
+        typeof detected.defaultModeId === "string" && detected.defaultModeId.trim()
+          ? detected.defaultModeId.trim()
+          : detected.defaultModeId === null
+            ? null
+            : undefined;
+      const resolvedModes = resolveCliWorkModes(p.id, rawModes);
+      const resolvedDefaultModeId = resolveDefaultCliWorkMode(p.id, rawModes, rawDefaultModeId);
+
       return applyProviderConfigOverride(
         {
           ...p,
+          protocol,
           binaryPath:
             typeof detected.executablePath === "string" ? detected.executablePath : "",
           version:
@@ -9949,6 +10828,8 @@ export function createAnnaStore(
           healthy: installed && ready,
           enabled: installed,
           defaultModelId: detectedDefaultModel,
+          defaultModeId: resolvedDefaultModeId,
+          modes: resolvedModes,
           models: mappedModels,
           accounts: mappedAccounts,
           ...(typeof detected.officialUrl === "string" && detected.officialUrl.trim()
@@ -9960,11 +10841,15 @@ export function createAnnaStore(
           ...(detected.installMethod === null || typeof detected.installMethod === "string"
             ? { installMethod: detected.installMethod as CliInstallMethod | null }
             : {}),
+          ...(typeof detected.installHint === "string" && detected.installHint.trim()
+            ? { installHint: detected.installHint.trim() }
+            : {}),
         },
         cfg,
         installed,
       );
     });
+    return sortCliProvidersAlpha(merged);
   }
 
   /**
@@ -10101,6 +10986,26 @@ export function createAnnaStore(
       if (sys && typeof sys.breakerActive === "boolean") {
         breakerActive.set(sys.breakerActive);
       }
+      if (snap.featureFlags && typeof snap.featureFlags === "object") {
+        const rawFlags = snap.featureFlags as Partial<AnnaFeatureFlags>;
+        featureFlags.update((prev) => ({
+          v2Orchestration:
+            typeof rawFlags.v2Orchestration === "boolean"
+              ? rawFlags.v2Orchestration
+              : prev.v2Orchestration,
+          v2Memory:
+            typeof rawFlags.v2Memory === "boolean" ? rawFlags.v2Memory : prev.v2Memory,
+          v2ForwardCard:
+            typeof rawFlags.v2ForwardCard === "boolean"
+              ? rawFlags.v2ForwardCard
+              : prev.v2ForwardCard,
+          v2Probe:
+            typeof rawFlags.v2Probe === "boolean" ? rawFlags.v2Probe : prev.v2Probe,
+        }));
+      }
+      if (Array.isArray(snap.modelCooldowns)) {
+        modelCooldowns.set(snap.modelCooldowns as ModelCooldownEntryDTO[]);
+      }
       if (sys || rawAnnaCfg || parsedAnna.cliId) {
         const rawAnnaHandoff =
           sys?.annaPendingCliHandoff && typeof sys.annaPendingCliHandoff === "object"
@@ -10188,6 +11093,7 @@ export function createAnnaStore(
           ...(parsedAnna.thinking ? { thinking: parsedAnna.thinking } : {}),
           ...(parsedAnna.context ? { context: parsedAnna.context } : {}),
           ...(parsedAnna.fast !== undefined ? { fast: parsedAnna.fast } : {}),
+          ...(parsedAnna.hasWorkMode ? { workMode: parsedAnna.workMode ?? null } : {}),
           ...(parsedAnna.systemPrompt !== undefined ? { systemPrompt: parsedAnna.systemPrompt } : {}),
           ...(parsedAnna.hasCustomAvatarUrl
             ? { customAvatarUrl: parsedAnna.customAvatarUrl ?? null }
@@ -10345,6 +11251,7 @@ export function createAnnaStore(
         if (fullSettings.locale === "zh" || fullSettings.locale === "en") {
           locale.set(fullSettings.locale);
           setGlobalI18nLocale(fullSettings.locale);
+          syncBootLocale(fullSettings.locale);
         }
       }
 
@@ -10465,6 +11372,9 @@ export function createAnnaStore(
             thinking: desiredAnnaThinking,
             context: desiredAnnaContext,
             fast: desiredAnnaFast,
+            workMode: parsedAnna.hasWorkMode
+              ? (parsedAnna.workMode ?? null)
+              : (hydratedAnna.workMode ?? cur.annaModel.workMode ?? null),
           },
           defaultCaptainModel: {
             ...cur.defaultCaptainModel,
@@ -10773,6 +11683,9 @@ export function createAnnaStore(
       updateStatus.set({
         supported: Boolean(payload.supported),
         available: Boolean(payload.available),
+        ...(payload.source === "local" || payload.source === "github"
+          ? { source: payload.source }
+          : {}),
         updating: nextUpdating,
         ...(payload.upgradeMode === "ui_only" || payload.upgradeMode === "full_stack"
           ? { upgradeMode: payload.upgradeMode }
@@ -10788,6 +11701,18 @@ export function createAnnaStore(
         latestSubject: typeof payload.latestSubject === "string" ? payload.latestSubject : null,
         sourceRepoPath: typeof payload.sourceRepoPath === "string" ? payload.sourceRepoPath : null,
         installDir: typeof payload.installDir === "string" ? payload.installDir : null,
+        ...(typeof payload.currentVersion === "string" || payload.currentVersion === null
+          ? { currentVersion: payload.currentVersion }
+          : {}),
+        ...(typeof payload.latestVersion === "string" || payload.latestVersion === null
+          ? { latestVersion: payload.latestVersion }
+          : {}),
+        ...(typeof payload.releaseUrl === "string" || payload.releaseUrl === null
+          ? { releaseUrl: payload.releaseUrl }
+          : {}),
+        ...(typeof payload.downloadUrl === "string" || payload.downloadUrl === null
+          ? { downloadUrl: payload.downloadUrl }
+          : {}),
       });
       updateTriggering.set(nextUpdating);
       return;
@@ -11150,6 +12075,11 @@ export function createAnnaStore(
       return;
     }
 
+    if (type === "orchestration.cooldownUpdated" && Array.isArray(payload.cooldowns)) {
+      modelCooldowns.set(payload.cooldowns as ModelCooldownEntryDTO[]);
+      return;
+    }
+
     if (type === "theme.catalogUpdated") {
       applyDaemonThemeCatalog(payload as unknown as ThemeCatalogSnapshotDTO);
       return;
@@ -11381,6 +12311,7 @@ export function createAnnaStore(
         parsedAnna.thinking !== undefined ||
         parsedAnna.context !== undefined ||
         parsedAnna.fast !== undefined ||
+        parsedAnna.hasWorkMode ||
         parsedAnna.systemPrompt !== undefined ||
         parsedAnna.hasCustomAvatarUrl
       ) {
@@ -11393,6 +12324,7 @@ export function createAnnaStore(
           ...(parsedAnna.thinking ? { thinking: parsedAnna.thinking } : {}),
           ...(parsedAnna.context ? { context: parsedAnna.context } : {}),
           ...(parsedAnna.fast !== undefined ? { fast: parsedAnna.fast } : {}),
+          ...(parsedAnna.hasWorkMode ? { workMode: parsedAnna.workMode ?? null } : {}),
           ...(parsedAnna.systemPrompt !== undefined
             ? { systemPrompt: parsedAnna.systemPrompt }
             : {}),
@@ -11405,7 +12337,8 @@ export function createAnnaStore(
           parsedAnna.modelId !== undefined ||
           parsedAnna.thinking !== undefined ||
           parsedAnna.context !== undefined ||
-          parsedAnna.fast !== undefined
+          parsedAnna.fast !== undefined ||
+          parsedAnna.hasWorkMode
         ) {
           settings.update((s) => ({
             ...s,
@@ -11416,6 +12349,7 @@ export function createAnnaStore(
               ...(parsedAnna.thinking ? { thinking: parsedAnna.thinking } : {}),
               ...(parsedAnna.context ? { context: parsedAnna.context } : {}),
               ...(parsedAnna.fast !== undefined ? { fast: parsedAnna.fast } : {}),
+              ...(parsedAnna.hasWorkMode ? { workMode: parsedAnna.workMode ?? null } : {}),
             },
           }));
         }
@@ -11542,6 +12476,27 @@ export function createAnnaStore(
             },
           };
         });
+      }
+      return;
+    }
+
+    if (type === "memory.v2Updated") {
+      const action = typeof payload.action === "string" ? payload.action : "";
+      const deletedId = typeof payload.deletedId === "string" ? payload.deletedId : undefined;
+      const incomingNode =
+        payload.node && typeof payload.node === "object"
+          ? (payload.node as MemoryNodeDTO)
+          : undefined;
+      if (deletedId) {
+        memoryV2Nodes.update((list) => list.filter((n) => n.id !== deletedId));
+      } else if (incomingNode && typeof incomingNode.id === "string") {
+        memoryV2Nodes.update((list) => {
+          const exists = list.some((n) => n.id === incomingNode.id);
+          if (!exists) return [incomingNode, ...list];
+          return list.map((n) => (n.id === incomingNode.id ? incomingNode : n));
+        });
+      } else if (action === "consolidate") {
+        void loadMemoryV2({ force: true });
       }
       return;
     }
@@ -11726,6 +12681,12 @@ export function createAnnaStore(
         payload.toThinking === "extra"
           ? payload.toThinking
           : undefined;
+      const hasToWorkMode = "toWorkMode" in payload;
+      const toWorkMode = hasToWorkMode
+        ? typeof payload.toWorkMode === "string" && payload.toWorkMode.trim()
+          ? payload.toWorkMode.trim()
+          : null
+        : undefined;
       const pendingHandoff =
         payload.pendingHandoff && typeof payload.pendingHandoff === "object"
           ? (payload.pendingHandoff as PendingCliHandoff)
@@ -11735,12 +12696,18 @@ export function createAnnaStore(
       if (ch === "anna") {
         const prov = providerById(toCli);
         const resolvedModel = toModelId || prov.defaultModelId || globalState().modelId;
+        const resolvedWorkMode = hasToWorkMode
+          ? toWorkMode
+          : cliChanged
+            ? (prov.defaultModeId ?? resolveDefaultCliWorkMode(toCli))
+            : undefined;
         globalState.update((g) => ({
           ...g,
           cliId: toCli,
           cli: CLI_DISPLAY_NAME[toCli],
           modelId: resolvedModel,
           ...(toThinking ? { thinking: toThinking } : {}),
+          ...(resolvedWorkMode !== undefined ? { workMode: resolvedWorkMode } : {}),
           pendingCliHandoff: pendingHandoff,
           ...(cliChanged ? { lastError: null, contextTokens: null, contextWindow: null } : {}),
         }));
@@ -11751,12 +12718,18 @@ export function createAnnaStore(
             cli: toCli,
             modelId: resolvedModel,
             ...(toThinking ? { thinking: toThinking } : {}),
+            ...(resolvedWorkMode !== undefined ? { workMode: resolvedWorkMode } : {}),
           },
         }));
       } else if (typeof payload.subAgentId === "string" && typeof payload.projectId === "string") {
         const sid = payload.subAgentId;
         const pid = payload.projectId;
         const prov = providerById(toCli);
+        const resolvedWorkMode = hasToWorkMode
+          ? toWorkMode
+          : cliChanged
+            ? (prov.defaultModeId ?? resolveDefaultCliWorkMode(toCli))
+            : undefined;
         updateProject(pid, (p) => ({
           ...p,
           agents: p.agents.map((a) =>
@@ -11767,6 +12740,7 @@ export function createAnnaStore(
                   cli: CLI_DISPLAY_NAME[toCli],
                   modelId: toModelId || prov.defaultModelId || a.modelId,
                   ...(toThinking ? { thinking: toThinking } : {}),
+                  ...(resolvedWorkMode !== undefined ? { workMode: resolvedWorkMode } : {}),
                   pendingCliHandoff: pendingHandoff,
                   ...(cliChanged ? { contextTokens: null, contextWindow: null } : {}),
                   ...(cliChanged && a.status === "failed"
@@ -12164,6 +13138,9 @@ export function createAnnaStore(
     now: storeOpts?.now,
     isEligible: () =>
       !isDemoMode && !isShowcaseMode && !connectionDisposed && (hasCustomRespawn || isDesktopAvailable),
+    hasActiveLock:
+      storeOpts?.hasActiveDaemonLock ??
+      (storeOpts?.probeDaemonHealth ? () => false : () => hasActiveLocalDaemonLock()),
     probeHealth: storeOpts?.probeDaemonHealth ?? (() => probeLocalDaemonHealth()),
     spawnDaemon: storeOpts?.ensureDaemonRunning ?? (() => spawnLocalDaemonProcess()),
   });
@@ -12421,7 +13398,7 @@ export function createAnnaStore(
             "system.hello",
             {
               clientName: "anna-desktop-nsh",
-              clientVersion: "0.1.00",
+              clientVersion: "0.1.01",
               lastSeqId: lastSeqId(),
               ...(lastDaemonInstanceId ? { lastInstanceId: lastDaemonInstanceId } : {}),
             },
@@ -12635,6 +13612,7 @@ export function createAnnaStore(
         stageKey: "boot.stage.connecting",
         detail: client.wsUrl,
         error: null,
+        allowStageReset: true,
       });
     }
     if (!isDemoMode && connectionState() !== "connected") {
@@ -13547,6 +14525,13 @@ export function createAnnaStore(
       const prevGlobal = globalState();
       const prevAnnaModel = settings().annaModel;
       const cliChanged = prevGlobal.cliId !== sel.cli;
+      const targetProv = providerById(sel.cli);
+      const nextWorkMode =
+        sel.workMode !== undefined
+          ? (sel.workMode?.trim() || null)
+          : cliChanged
+            ? (targetProv.defaultModeId ?? resolveDefaultCliWorkMode(sel.cli))
+            : (prevGlobal.workMode ?? prevAnnaModel.workMode ?? null);
       const preservedFailedPrompt =
         opts?.retryPrompt?.trim() ||
         prevGlobal.lastFailedPrompt ||
@@ -13560,6 +14545,7 @@ export function createAnnaStore(
         thinking: sel.thinking,
         context: sel.context,
         fast: sel.fast,
+        ...(sel.workMode !== undefined ? { workMode: nextWorkMode } : {}),
         ...(opts?.retryLastFailed ? { retryLastFailed: true } : {}),
         ...(opts?.retryPrompt ? { retryPrompt: opts.retryPrompt } : {}),
       };
@@ -13578,7 +14564,7 @@ export function createAnnaStore(
           }
         : (prevGlobal.pendingCliHandoff ?? null);
 
-      settings.update((s) => ({ ...s, annaModel: sel }));
+      settings.update((s) => ({ ...s, annaModel: { ...sel, workMode: nextWorkMode } }));
       globalState.update((g) => ({
         ...g,
         cliId: sel.cli,
@@ -13587,6 +14573,7 @@ export function createAnnaStore(
         thinking: sel.thinking,
         context: sel.context,
         fast: sel.fast,
+        workMode: nextWorkMode,
         ...(cliChanged ? { pendingCliHandoff: optimisticHandoff, lastError: null } : {}),
       }));
 
@@ -13649,6 +14636,13 @@ export function createAnnaStore(
     if (!proj.id || !ag.id) return { ok: false, error: "No active worker" };
 
     const cliChanged = ag.cliId !== sel.cli;
+    const targetProv = providerById(sel.cli);
+    const nextWorkMode =
+      sel.workMode !== undefined
+        ? (sel.workMode?.trim() || null)
+        : cliChanged
+          ? (targetProv.defaultModeId ?? resolveDefaultCliWorkMode(sel.cli))
+          : (ag.workMode ?? null);
     const preservedFailedPrompt =
       opts?.retryPrompt?.trim() ||
       ag.lastFailedPrompt ||
@@ -13663,6 +14657,7 @@ export function createAnnaStore(
       thinking: sel.thinking,
       context: sel.context,
       fast: sel.fast,
+      ...(sel.workMode !== undefined ? { workMode: nextWorkMode } : {}),
       ...(opts?.retryLastFailed ? { retryLastFailed: true } : {}),
       ...(opts?.retryPrompt ? { retryPrompt: opts.retryPrompt } : {}),
     };
@@ -13694,6 +14689,7 @@ export function createAnnaStore(
               thinking: sel.thinking,
               context: sel.context,
               fast: sel.fast,
+              workMode: nextWorkMode,
               ...(cliChanged
                 ? {
                     pendingCliHandoff: optimisticHandoff,
@@ -13895,6 +14891,53 @@ export function createAnnaStore(
 
   function applyQuickModelToCurrentTarget(sel: ModelSelection) {
     void switchSessionCli(sel);
+  }
+
+  const activeSessionWorkModes = computed<CliWorkModeOptionDTO[]>(() => {
+    const cli = talkLevel() === "global" ? globalState().cliId : activeAgent().cliId;
+    const prov = providerById(cli);
+    return prov.modes && prov.modes.length > 0 ? prov.modes : resolveCliWorkModes(cli);
+  });
+
+  const activeSessionWorkMode = computed<string | null>(() => {
+    const modes = activeSessionWorkModes();
+    if (modes.length === 0) return null;
+    const cli = talkLevel() === "global" ? globalState().cliId : activeAgent().cliId;
+    const raw =
+      talkLevel() === "global"
+        ? (globalState().workMode ?? settings().annaModel.workMode ?? null)
+        : (activeAgent().workMode ?? null);
+    if (raw && modes.some((m) => m.id === raw)) return raw;
+    const prov = providerById(cli);
+    if (prov.defaultModeId && modes.some((m) => m.id === prov.defaultModeId)) {
+      return prov.defaultModeId;
+    }
+    return modes[0]?.id ?? null;
+  });
+
+  function setSessionWorkMode(modeId: string): Promise<{ ok: boolean; error?: string }> {
+    const trimmed = modeId.trim();
+    if (!trimmed) return Promise.resolve({ ok: false, error: "Empty workMode" });
+    if (talkLevel() === "global") {
+      const g = globalState();
+      return switchSessionCli({
+        cli: g.cliId,
+        modelId: g.modelId,
+        thinking: g.thinking,
+        context: g.context,
+        fast: g.fast,
+        workMode: trimmed,
+      });
+    }
+    const ag = activeAgent();
+    return switchSessionCli({
+      cli: ag.cliId,
+      modelId: ag.modelId,
+      thinking: ag.thinking,
+      context: ag.context,
+      fast: ag.fast,
+      workMode: trimmed,
+    });
   }
 
   function updateGuardrails(patch: Partial<WorkspaceGuardrails>) {
@@ -14505,14 +15548,21 @@ export function createAnnaStore(
     const instruction = (params.instruction ?? "").trim();
     const hasInstruction = instruction.length > 0;
     const firstLine = instruction.split(/\r?\n/)[0]?.trim() ?? "";
+    const bypassOrchestrator = params.bypassOrchestrator ?? true;
     const fallbackTitle =
-      customCode || (locale() === "zh" ? "直聊待命" : "Direct Chat");
+      customCode ||
+      (locale() === "zh"
+        ? bypassOrchestrator
+          ? "直连待命"
+          : "待命 Agent"
+        : bypassOrchestrator
+          ? "Direct Chat"
+          : "Standby Agent");
     const taskTitle = hasInstruction
       ? (firstLine.slice(0, 60) || fallbackTitle)
       : fallbackTitle;
     const isolationMode: IsolationMode =
       params.isolationMode ?? (proj.botKind === "dev" ? "worktree" : "direct");
-    const bypassOrchestrator = params.bypassOrchestrator ?? true;
     const pickedModel = params.modelSelection;
     const effectiveModel = pickedModel ?? projectBotModelSelection(proj);
 
@@ -14854,7 +15904,7 @@ export function createAnnaStore(
 
     emitPtyChunk(
       `${projectId}:${agentId}`,
-      `\r\n\x1b[33m[arena-retry]\x1b[0m Resetting ${ag.branch} to clean base_commit & restarting...\r\n\x1b[36mPS>\x1b[0m `,
+      `\r\n\x1b[33m[orca-retry]\x1b[0m Resetting ${ag.branch} to clean base_commit & restarting...\r\n\x1b[36mPS>\x1b[0m `,
     );
   }
 
@@ -14989,7 +16039,11 @@ export function createAnnaStore(
 
   async function previewAttachment(
     att: ChatAttachment,
-    source?: { sourceProjectId?: string; sourceAgentId?: string },
+    source?: {
+      sourceProjectId?: string;
+      sourceAgentId?: string;
+      gallery?: readonly ImageLightboxItem[];
+    },
   ) {
     if (att.kind === "image" || isImageFilePath(att.path ?? att.name)) {
       const diskPath = att.path?.trim();
@@ -14997,7 +16051,12 @@ export function createAnnaStore(
       const preferred = diskPath
         ? (!isEphemeralPreviewUrl(safePreview) ? safePreview : undefined)
         : att.dataUrl || safePreview;
-      await openLocalImageLightbox(diskPath || att.name, att.name, preferred);
+      await openLocalImageLightbox(
+        diskPath || att.name,
+        att.name,
+        preferred,
+        source?.gallery ? { gallery: source.gallery } : undefined,
+      );
       return;
     }
 
@@ -15279,6 +16338,9 @@ export function createAnnaStore(
       const optQueueId = midTurn && isOnline ? uid("opt-queue") : "";
 
       if (optQueueId && queueKey) {
+        const optSteerMode = resolveSteerModeForConversation(queueKey);
+        const optDeferredPriority =
+          deliveryMode === "steer" && optSteerMode.mode === "priority_next";
         const optItem: ChatQueueItem = {
           id: optQueueId,
           conversationKey: queueKey,
@@ -15287,15 +16349,22 @@ export function createAnnaStore(
           subAgentId: level === "agent" && agent.id ? agent.id : null,
           text: displayText,
           ...(safeAttachments ? { attachments: safeAttachments } : {}),
-          mode: deliveryMode,
+          mode: optDeferredPriority ? "queue" : deliveryMode,
+          ...(optDeferredPriority ? { prioritized: true } : {}),
           routedFrom: null,
           createdAt: Date.now(),
         };
         updateQueueLocally(queueKey, (items) => {
-          if (deliveryMode === "steer") {
+          if (deliveryMode === "steer" && !optDeferredPriority) {
             const steers = items.filter((it) => it.mode === "steer");
             const queued = items.filter((it) => it.mode !== "steer");
             return [...steers, optItem, ...queued];
+          }
+          if (optDeferredPriority) {
+            const steers = items.filter((it) => it.mode === "steer");
+            const prioritized = items.filter((it) => it.mode !== "steer" && it.prioritized === true);
+            const plain = items.filter((it) => it.mode !== "steer" && it.prioritized !== true);
+            return [...steers, ...prioritized, optItem, ...plain];
           }
           return [...items, optItem];
         });
@@ -15337,7 +16406,13 @@ export function createAnnaStore(
 
       const dispatchRealSend = async () => {
         const prepared = await prepareRealModeRpcAttachments(safeAttachments);
-        return await client.callRpc<{ message?: unknown; turnId?: string | null; queued?: unknown }>("chat.send", {
+        return await client.callRpc<{
+          message?: unknown;
+          turnId?: string | null;
+          queued?: unknown;
+          deferredToQueue?: boolean;
+          deferReason?: ChatQueueDeferReason;
+        }>("chat.send", {
           channel,
           ...(level !== "global" && proj.id ? { projectId: proj.id } : {}),
           ...(level === "agent" && agent.id ? { subAgentId: agent.id } : {}),
@@ -15351,6 +16426,9 @@ export function createAnnaStore(
 
       void dispatchRealSend()
         .then((res) => {
+          if (res?.deferredToQueue && queueKey) {
+            showQueueActionNotice(queueKey, res.deferReason ?? "replying");
+          }
           if (!optQueueId) {
             const resTurnId = typeof res?.turnId === "string" ? res.turnId : "";
             const resQueued = parseQueueItem(res?.queued);
@@ -16038,6 +17116,456 @@ export function createAnnaStore(
     }
   }
 
+  function extractLocalShingles(text: string): Set<string> {
+    const out = new Set<string>();
+    const cleaned = text.trim().toLowerCase();
+    if (!cleaned) return out;
+    for (const m of cleaned.matchAll(/[a-z0-9_]{2,}/g)) {
+      out.add(m[0]);
+    }
+    for (const m of cleaned.matchAll(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]+/g)) {
+      const chars = Array.from(m[0]);
+      if (chars.length === 1) {
+        out.add(chars[0]!);
+      } else {
+        for (let i = 0; i + 1 < chars.length; i++) {
+          out.add(chars[i]! + chars[i + 1]!);
+        }
+      }
+    }
+    return out;
+  }
+
+  function localJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+    if (a.size === 0 || b.size === 0) return 0;
+    let inter = 0;
+    const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
+    for (const tok of smaller) {
+      if (larger.has(tok)) inter += 1;
+    }
+    const union = a.size + b.size - inter;
+    return union === 0 ? 0 : inter / union;
+  }
+
+  async function loadMemoryV2(opts?: { force?: boolean }): Promise<void> {
+    if (isDemoMode) {
+      if (!untracked(memoryV2Loaded)) {
+        memoryV2Nodes.set(getDemoFixtures()?.createInitialDemoMemoryV2Nodes?.() ?? []);
+        memoryV2Loaded.set(true);
+      }
+      return;
+    }
+    if (connectionState() !== "connected") return;
+    if (!opts?.force && untracked(memoryV2Loaded) && Date.now() - lastMemoryV2FetchAt < 15_000) {
+      return;
+    }
+    memoryV2Loading.set(true);
+    try {
+      const res = await client.callRpc<{
+        nodes?: MemoryNodeDTO[];
+        v2Enabled?: boolean;
+      }>("memory.v2List", { limit: 200 });
+      if (res && Array.isArray(res.nodes)) {
+        memoryV2Nodes.set(res.nodes);
+        memoryV2Loaded.set(true);
+        lastMemoryV2FetchAt = Date.now();
+      }
+    } catch {
+      // keep existing nodes when offline
+    } finally {
+      memoryV2Loading.set(false);
+    }
+  }
+
+  async function recallMemoryV2(
+    queryRaw: string,
+    opts?: { scope?: string; layer?: MemoryLayer; domain?: MemoryDomain; topK?: number },
+  ): Promise<MemoryRecallHitDTO[]> {
+    const query = queryRaw.trim();
+    if (!query) return [];
+    if (!isDemoMode && connectionState() === "connected") {
+      try {
+        const res = await client.callRpc<{ hits?: MemoryRecallHitDTO[] }>("memory.v2Recall", {
+          query,
+          ...(opts?.scope ? { scope: opts.scope } : {}),
+          ...(opts?.layer ? { layer: opts.layer } : {}),
+          ...(opts?.domain ? { domain: opts.domain } : {}),
+          topK: opts?.topK ?? 12,
+        });
+        return Array.isArray(res?.hits) ? res.hits : [];
+      } catch {
+        // fall back to local match
+      }
+    }
+    const matched = untracked(memoryV2Nodes)
+      .filter((n) => n.isActive && !n.supersededBy)
+      .filter((n) => (!opts?.layer || n.layer === opts.layer) && (!opts?.domain || n.domain === opts.domain))
+      .filter((n) => matchesMemorySearchQuery(n, query))
+      .slice(0, opts?.topK ?? 12);
+    return matched.map((node, idx) => ({
+      node,
+      score: Number((1 / (idx + 1)).toFixed(4)),
+      snippet: node.content.slice(0, 180),
+      matchSource: "fallback" as const,
+    }));
+  }
+
+  async function storeMemoryV2Node(input: {
+    layer: MemoryLayer;
+    domain?: MemoryDomain | null;
+    projectId?: string | null;
+    poolKind?: "bookmarks" | "learnings";
+    title: string;
+    content: string;
+    category?: string;
+    tags?: string[];
+    uri?: string;
+  }): Promise<{ node: MemoryNodeDTO; demotedFromL0: boolean } | null> {
+    const content = input.content.trim();
+    if (!content) return null;
+    const title = input.title.trim();
+    const tags = (input.tags ?? []).map((t) => t.trim()).filter(Boolean);
+    const defaultCategory =
+      input.category ||
+      (input.layer === "l0"
+        ? "redline"
+        : input.layer === "l3"
+          ? input.poolKind === "bookmarks"
+            ? "bookmark"
+            : "learning"
+          : "fact");
+
+    if (!isDemoMode && connectionState() === "connected") {
+      try {
+        const res = await client.callRpc<{
+          node?: MemoryNodeDTO;
+          demotedFromL0?: boolean;
+        }>("memory.v2Store", {
+          ...(input.uri ? { uri: input.uri } : {}),
+          layer: input.layer,
+          ...(input.domain !== undefined ? { domain: input.domain } : {}),
+          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+          ...(input.poolKind ? { poolKind: input.poolKind } : {}),
+          title,
+          content,
+          category: defaultCategory,
+          tags,
+        });
+        if (res?.node) {
+          const saved = res.node;
+          memoryV2Nodes.update((list) => [saved, ...list.filter((n) => n.id !== saved.id)]);
+          return { node: saved, demotedFromL0: Boolean(res.demotedFromL0) };
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+
+    // Demo / local fallback store
+    const now = Date.now();
+    const activeL0Count = untracked(memoryV2Nodes).filter(
+      (n) => n.isActive && !n.supersededBy && n.layer === "l0",
+    ).length;
+    let effectiveLayer: MemoryLayer = input.layer;
+    let effectiveDomain: MemoryDomain | null = input.layer === "l1" ? (input.domain ?? "general") : null;
+    let demotedFromL0 = false;
+    if (effectiveLayer === "l0" && activeL0Count >= MEMORY_L0_MAX_ITEMS) {
+      effectiveLayer = "l1";
+      effectiveDomain = input.domain ?? "general";
+      demotedFromL0 = true;
+    }
+    const proj = input.projectId ? projects().find((p) => p.id === input.projectId) : null;
+    const uri =
+      input.uri?.trim() ||
+      buildMemoryNodeUri({
+        layer: effectiveLayer,
+        domain: effectiveDomain,
+        projectSlug: proj?.handle ?? proj?.name ?? input.projectId ?? "default",
+        poolKind: input.poolKind ?? "learnings",
+        slug: title || `mem-${now.toString(36)}`,
+      });
+    const scopePrefix = uri.slice(0, uri.lastIndexOf("/") + 1);
+    const created: MemoryNodeDTO = {
+      id: uid("mv2"),
+      uri,
+      layer: effectiveLayer,
+      scopePrefix,
+      domain: effectiveDomain,
+      projectId: effectiveLayer === "l2" ? (input.projectId ?? null) : null,
+      pluginId: null,
+      category: defaultCategory,
+      title,
+      content,
+      summary: null,
+      tags,
+      source: "founder",
+      sourceRef: null,
+      confidence: 1,
+      hitCount: 0,
+      lastHitAt: null,
+      supersededBy: null,
+      expiresAt: null,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    memoryV2Nodes.update((list) => [created, ...list]);
+    return { node: created, demotedFromL0 };
+  }
+
+  async function updateMemoryV2Node(input: {
+    id: string;
+    layer?: MemoryLayer;
+    domain?: MemoryDomain | null;
+    projectId?: string | null;
+    poolKind?: "bookmarks" | "learnings";
+    title?: string;
+    content?: string;
+    category?: string;
+    tags?: string[];
+  }): Promise<{ node: MemoryNodeDTO; demotedFromL0: boolean; moved: boolean } | null> {
+    if (!input.id) return null;
+    if (!isDemoMode && connectionState() === "connected") {
+      try {
+        const res = await client.callRpc<{
+          node?: MemoryNodeDTO;
+          demotedFromL0?: boolean;
+          moved?: boolean;
+        }>("memory.v2Update", {
+          id: input.id,
+          ...(input.layer !== undefined ? { layer: input.layer } : {}),
+          ...(input.domain !== undefined ? { domain: input.domain } : {}),
+          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+          ...(input.poolKind !== undefined ? { poolKind: input.poolKind } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.content !== undefined ? { content: input.content } : {}),
+          ...(input.category !== undefined ? { category: input.category } : {}),
+          ...(input.tags !== undefined ? { tags: input.tags } : {}),
+        });
+        if (res?.node) {
+          const updated = res.node;
+          memoryV2Nodes.update((list) => list.map((n) => (n.id === updated.id ? updated : n)));
+          return {
+            node: updated,
+            demotedFromL0: Boolean(res.demotedFromL0),
+            moved: Boolean(res.moved),
+          };
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+
+    const existing = untracked(memoryV2Nodes).find((n) => n.id === input.id);
+    if (!existing) return null;
+    const now = Date.now();
+    let targetLayer: MemoryLayer = input.layer ?? existing.layer;
+    let targetDomain: MemoryDomain | null =
+      targetLayer === "l1" ? (input.domain ?? existing.domain ?? "general") : null;
+    let demotedFromL0 = false;
+    const activeL0Count = untracked(memoryV2Nodes).filter(
+      (n) => n.isActive && !n.supersededBy && n.layer === "l0",
+    ).length;
+    if (targetLayer === "l0" && existing.layer !== "l0" && activeL0Count >= MEMORY_L0_MAX_ITEMS) {
+      targetLayer = "l1";
+      targetDomain = input.domain ?? existing.domain ?? "general";
+      demotedFromL0 = true;
+    }
+    const targetProjectId =
+      targetLayer === "l2"
+        ? input.projectId !== undefined
+          ? input.projectId
+          : existing.projectId
+        : null;
+    const proj = targetProjectId ? projects().find((p) => p.id === targetProjectId) : null;
+    const nextUri = buildMemoryNodeUri({
+      layer: targetLayer,
+      domain: targetDomain,
+      projectSlug: proj?.handle ?? proj?.name ?? targetProjectId ?? "default",
+      poolKind:
+        input.poolKind ??
+        (existing.uri.startsWith("brain://pool/bookmarks/") ? "bookmarks" : "learnings"),
+      slug: extractMemoryNodeSlug(existing.uri) || existing.id,
+      fallbackId: existing.id,
+    });
+    const nextScope = nextUri.slice(0, nextUri.lastIndexOf("/") + 1);
+    const updated: MemoryNodeDTO = {
+      ...existing,
+      uri: nextUri,
+      layer: targetLayer,
+      scopePrefix: nextScope,
+      domain: targetDomain,
+      projectId: targetProjectId,
+      title: input.title !== undefined ? input.title.trim() : existing.title,
+      content: input.content !== undefined ? input.content.trim() : existing.content,
+      category: input.category ?? existing.category,
+      tags: input.tags !== undefined ? input.tags.map((t) => t.trim()).filter(Boolean) : existing.tags,
+      updatedAt: now,
+    };
+    memoryV2Nodes.update((list) => list.map((n) => (n.id === updated.id ? updated : n)));
+    return {
+      node: updated,
+      demotedFromL0,
+      moved: updated.uri !== existing.uri || updated.layer !== existing.layer,
+    };
+  }
+
+  async function forgetMemoryV2Node(id: string): Promise<boolean> {
+    if (!id) return false;
+    memoryV2Nodes.update((list) => list.filter((n) => n.id !== id));
+    if (!isDemoMode && connectionState() === "connected") {
+      try {
+        await client.callRpc("memory.v2Forget", { id });
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function consolidateMemoryV2(opts?: {
+    scope?: string;
+    dryRun?: boolean;
+    similarityThreshold?: number;
+  }): Promise<MemoryConsolidateResultDTO | null> {
+    const dryRun = opts?.dryRun === true;
+    if (!isDemoMode && connectionState() === "connected") {
+      try {
+        const res = await client.callRpc<MemoryConsolidateResultDTO>("memory.v2Consolidate", {
+          ...(opts?.scope ? { scope: opts.scope } : {}),
+          dryRun,
+          ...(typeof opts?.similarityThreshold === "number"
+            ? { similarityThreshold: opts.similarityThreshold }
+            : {}),
+        });
+        if (res) {
+          memoryV2LastConsolidate.set(res);
+          if (!dryRun) {
+            await loadMemoryV2({ force: true });
+          }
+          return res;
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+
+    // Deterministic 0-LLM local consolidate for Demo / offline mode
+    const startMs = Date.now();
+    const now = Date.now();
+    const threshold = opts?.similarityThreshold ?? 0.65;
+    const active = untracked(memoryV2Nodes).filter((n) => n.isActive && !n.supersededBy);
+    const actions: MemoryConsolidateActionDTO[] = [];
+    const deactivatedIds = new Set<string>();
+    const demotedMap = new Map<string, MemoryNodeDTO>();
+
+    // 1. TTL expiry
+    for (const n of active) {
+      if (n.expiresAt !== null && n.expiresAt <= now) {
+        deactivatedIds.add(n.id);
+        actions.push({
+          kind: "expired",
+          nodeId: n.id,
+          uri: n.uri,
+          reason: "TTL expired",
+        });
+      }
+    }
+
+    // 2. Jaccard dedup within same (layer, scopePrefix)
+    const live = active.filter((n) => !deactivatedIds.has(n.id));
+    const buckets = new Map<string, MemoryNodeDTO[]>();
+    for (const n of live) {
+      if (n.source === "bookmark") continue;
+      const key = `${n.layer}\u0000${n.scopePrefix}`;
+      const list = buckets.get(key) ?? [];
+      list.push(n);
+      buckets.set(key, list);
+    }
+    for (const bucket of buckets.values()) {
+      if (bucket.length < 2) continue;
+      const ordered = [...bucket].sort(
+        (a, b) => b.hitCount - a.hitCount || b.updatedAt - a.updatedAt || b.content.length - a.content.length,
+      );
+      const shingles = new Map(ordered.map((n) => [n.id, extractLocalShingles(n.content)]));
+      for (let i = 0; i < ordered.length; i++) {
+        const winner = ordered[i]!;
+        if (deactivatedIds.has(winner.id)) continue;
+        const winS = shingles.get(winner.id)!;
+        for (let j = i + 1; j < ordered.length; j++) {
+          const cand = ordered[j]!;
+          if (deactivatedIds.has(cand.id)) continue;
+          const sim = localJaccard(winS, shingles.get(cand.id)!);
+          if (sim >= threshold) {
+            deactivatedIds.add(cand.id);
+            actions.push({
+              kind: "deduped",
+              nodeId: cand.id,
+              uri: cand.uri,
+              supersededBy: winner.id,
+              targetUri: winner.uri,
+              similarity: Number(sim.toFixed(3)),
+              reason: `Jaccard similarity ${sim.toFixed(2)} >= ${threshold}`,
+            });
+          }
+        }
+      }
+    }
+
+    // 3. L0 > 8 overflow demotion
+    const liveL0 = live
+      .filter((n) => n.layer === "l0" && !deactivatedIds.has(n.id))
+      .sort((a, b) => b.hitCount - a.hitCount || a.createdAt - b.createdAt);
+    if (liveL0.length > MEMORY_L0_MAX_ITEMS) {
+      for (let i = MEMORY_L0_MAX_ITEMS; i < liveL0.length; i++) {
+        const overflow = liveL0[i]!;
+        const targetUri = buildMemoryNodeUri({
+          layer: "l1",
+          domain: "general",
+          slug: extractMemoryNodeSlug(overflow.uri) || overflow.id,
+        });
+        demotedMap.set(overflow.id, {
+          ...overflow,
+          layer: "l1",
+          domain: "general",
+          uri: targetUri,
+          scopePrefix: "brain://domain/general/",
+          updatedAt: now,
+        });
+        actions.push({
+          kind: "l0_demoted",
+          nodeId: overflow.id,
+          uri: overflow.uri,
+          targetUri,
+          reason: `L0 capacity exceeded (${liveL0.length} > ${MEMORY_L0_MAX_ITEMS})`,
+        });
+      }
+    }
+
+    if (!dryRun && (deactivatedIds.size > 0 || demotedMap.size > 0)) {
+      memoryV2Nodes.update((list) =>
+        list
+          .filter((n) => !deactivatedIds.has(n.id))
+          .map((n) => demotedMap.get(n.id) ?? n),
+      );
+    }
+
+    const result: MemoryConsolidateResultDTO = {
+      dryRun,
+      expiredCount: actions.filter((a) => a.kind === "expired").length,
+      supersededCount: actions.filter((a) => a.kind === "superseded").length,
+      dedupedCount: actions.filter((a) => a.kind === "deduped").length,
+      l0DemotedCount: actions.filter((a) => a.kind === "l0_demoted").length,
+      durationMs: Math.max(0.1, Date.now() - startMs),
+      actions,
+    };
+    memoryV2LastConsolidate.set(result);
+    return result;
+  }
+
   function addDiffComment(
     projectId: string,
     agentId: string,
@@ -16436,11 +17964,13 @@ export function createAnnaStore(
       if (proj && ag) {
         completeMerge(projectId, agentId, { keepWarm });
       } else {
-        client.sendRpc("worktree.merge", {
+        const mergePayload = {
           subAgentId: agentId,
           keepWarm,
           postMerge: keepWarm ? "keep_warm" : "archive",
-        });
+        };
+        demoEchoRpc("worktree.merge", mergePayload);
+        client.sendRpc("worktree.merge", mergePayload);
       }
       const now = Date.now();
       let mergedCommit = "merged00";
@@ -16494,7 +18024,7 @@ export function createAnnaStore(
                 ...a,
                 merged: keepWarm ? false : true,
                 status: keepWarm ? "waiting" : "ok",
-                ...(keepWarm ? {} : { archivedAt: a.archivedAt ?? now }),
+                ...(keepWarm ? {} : { archived: true, archivedAt: a.archivedAt ?? now }),
                 ...(Array.isArray(a.checklist) && a.checklist.length > 0
                   ? {
                       checklist: a.checklist.map((item) => ({
@@ -16528,11 +18058,13 @@ export function createAnnaStore(
     }
 
     const keepWarm = options?.keepWarm !== false;
-    client.sendRpc("worktree.merge", {
+    const mergePayload = {
       subAgentId: agentId,
       keepWarm,
       postMerge: keepWarm ? "keep_warm" : "archive",
-    });
+    };
+    demoEchoRpc("worktree.merge", mergePayload);
+    client.sendRpc("worktree.merge", mergePayload);
     const time = nowHHMM();
     const now = Date.now();
 
@@ -16544,7 +18076,7 @@ export function createAnnaStore(
               ...a,
               merged: keepWarm ? false : true,
               status: keepWarm ? "waiting" : "ok",
-              ...(keepWarm ? {} : { archivedAt: a.archivedAt ?? now }),
+              ...(keepWarm ? {} : { archived: true, archivedAt: a.archivedAt ?? now }),
               ...(Array.isArray(a.checklist) && a.checklist.length > 0
                 ? {
                     checklist: a.checklist.map((item) => ({
@@ -17045,49 +18577,91 @@ export function createAnnaStore(
   }
 
   // -------------------------------------------------------------------------
-  // Targeted Single-Point Force Stop (NEVER kills unrelated Bots!)
+  // Targeted Single-Point Pause & Force Stop (NEVER kills unrelated Bots!)
   // -------------------------------------------------------------------------
+  function pauseSubAgent(projectId: string, agentId: string) {
+    const now = Date.now();
+    clearConvStreaming(`subagent:${agentId}`);
+    batch(() => {
+      projects.update((list) =>
+        list.map((p) => {
+          if (p.id !== projectId) return p;
+          return {
+            ...p,
+            agents: p.agents.map((a) =>
+              a.id === agentId && a.status === "running"
+                ? { ...a, status: "waiting" }
+                : a,
+            ),
+          };
+        }),
+      );
+      taskCards.update((list) =>
+        list.map((c) =>
+          c.projectId === projectId && c.subAgentId === agentId && c.status === "running"
+            ? { ...c, status: "waiting" as const, updatedAt: now }
+            : c,
+        ),
+      );
+    });
+    const payload = { subAgentId: agentId, action: "pause" };
+    demoEchoRpc("subagent.control", payload);
+    client.sendRpc("subagent.control", payload);
+  }
+
   function stopSubAgent(projectId: string, agentId: string) {
     const time = nowHHMM();
     const ts = nowHHMMSS();
+    const now = Date.now();
     clearConvStreaming(`subagent:${agentId}`);
-    projects.update((list) =>
-      list.map((p) => {
-        if (p.id !== projectId) return p;
-        return {
-          ...p,
-          agents: p.agents.map((a) => {
-            if (a.id !== agentId) return a;
-            return {
-              ...a,
-              status: a.status === "running" ? "waiting" : a.status,
-              logs: [
-                ...a.logs,
-                {
-                  id: uid("log"),
-                  ts,
-                  tag: "warn",
-                  msg: `[STOP] 已单点强制停止 ${a.code}（其余项目与子代理不受影响）`,
-                },
-              ],
-              directMessages: [
-                ...a.directMessages,
-                {
-                  id: uid("msg"),
-                  kind: "system",
-                  sender: "SYSTEM",
-                  subtag: "targeted-stop",
-                  time,
-                  text: `已单点强制停止 ${a.code} 当前进程；随时可发送新指令恢复或 Retry 重跑。`,
-                  createdAt: Date.now(),
-                },
-              ],
-            };
-          }),
-        };
-      }),
-    );
-    client.sendRpc("subagent.stop", { projectId, agentId });
+    batch(() => {
+      projects.update((list) =>
+        list.map((p) => {
+          if (p.id !== projectId) return p;
+          return {
+            ...p,
+            agents: p.agents.map((a) => {
+              if (a.id !== agentId) return a;
+              return {
+                ...a,
+                status: a.status === "running" ? "waiting" : a.status,
+                logs: [
+                  ...a.logs,
+                  {
+                    id: uid("log"),
+                    ts,
+                    tag: "warn",
+                    msg: `[STOP] 已单点强制停止 ${a.code}（其余项目与子代理不受影响）`,
+                  },
+                ],
+                directMessages: [
+                  ...a.directMessages,
+                  {
+                    id: uid("msg"),
+                    kind: "system",
+                    sender: "SYSTEM",
+                    subtag: "targeted-stop",
+                    time,
+                    text: `已单点强制停止 ${a.code} 当前进程；随时可发送新指令恢复或 Retry 重跑。`,
+                    createdAt: now,
+                  },
+                ],
+              };
+            }),
+          };
+        }),
+      );
+      taskCards.update((list) =>
+        list.map((c) =>
+          c.projectId === projectId && c.subAgentId === agentId && c.status === "running"
+            ? { ...c, status: "waiting" as const, updatedAt: now }
+            : c,
+        ),
+      );
+    });
+    const payload = { projectId, agentId };
+    demoEchoRpc("subagent.stop", payload);
+    client.sendRpc("subagent.stop", payload);
   }
 
   function stopBot(botId: "anna" | string) {
@@ -17280,7 +18854,9 @@ export function createAnnaStore(
         talkLevel.set("global");
       }
     });
-    client.sendRpc("subagent.archive", { projectId, agentId });
+    const payload = { projectId, agentId };
+    demoEchoRpc("subagent.archive", payload);
+    client.sendRpc("subagent.archive", payload);
   }
 
   function restoreSubAgent(projectId: string, agentId: string) {
@@ -19212,6 +20788,7 @@ export function createAnnaStore(
     fallbackModel?: RoleModelTargetDTO | null;
     rolePrompt?: string;
     skills?: string[];
+    allowedPaths?: string[];
     toolPolicy?: BotToolPolicyInput;
     bypassOrchestrator?: boolean;
   }): Promise<{ ok: boolean; profile?: RoleProfileDTO; error?: string }> {
@@ -19240,6 +20817,7 @@ export function createAnnaStore(
             const g = normalizeRoleGroupId(input.groupId);
             return g === ROLE_GROUP_UNGROUPED_ID ? [] : [g];
           })();
+    const cleanAllowedPaths = sanitizeRoleAllowedPaths(input.allowedPaths ?? []);
     const local: RoleProfileDTO = {
       id: `role_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       code: input.code.trim().toUpperCase(),
@@ -19252,6 +20830,7 @@ export function createAnnaStore(
       fallbackModel: input.fallbackModel ? { ...input.fallbackModel } : null,
       rolePrompt: (input.rolePrompt ?? "").trim(),
       skills: input.skills ?? [],
+      ...(cleanAllowedPaths.length > 0 ? { allowedPaths: cleanAllowedPaths } : {}),
       toolPolicy: normalizeBotToolPolicy(input.toolPolicy ?? null),
       bypassOrchestrator: input.bypassOrchestrator === true,
       builtin: false,
@@ -19275,6 +20854,7 @@ export function createAnnaStore(
       fallbackModel?: RoleModelTargetDTO | null;
       rolePrompt?: string;
       skills?: string[];
+      allowedPaths?: string[] | null;
       toolPolicy?: BotToolPolicyInput;
       bypassOrchestrator?: boolean;
     },
@@ -19327,6 +20907,17 @@ export function createAnnaStore(
             : {}),
           ...(patch.rolePrompt !== undefined ? { rolePrompt: patch.rolePrompt.trim() } : {}),
           ...(patch.skills !== undefined ? { skills: [...patch.skills] } : {}),
+          ...(patch.allowedPaths !== undefined
+            ? {
+                allowedPaths:
+                  patch.allowedPaths === null
+                    ? undefined
+                    : (() => {
+                        const clean = sanitizeRoleAllowedPaths(patch.allowedPaths);
+                        return clean.length > 0 ? clean : undefined;
+                      })(),
+              }
+            : {}),
           ...(patch.toolPolicy !== undefined
             ? { toolPolicy: normalizeBotToolPolicy({ ...(r.toolPolicy ?? {}), ...patch.toolPolicy }) }
             : {}),
@@ -19883,6 +21474,54 @@ export function createAnnaStore(
     }
   }
 
+  async function refreshModelCooldowns(): Promise<ModelCooldownEntryDTO[]> {
+    if (!isDemoMode && connectionState() === "connected") {
+      try {
+        const res = await client.callRpc<{ cooldowns?: ModelCooldownEntryDTO[] }>(
+          "orchestration.listCooldowns",
+          {},
+        );
+        const list = Array.isArray(res?.cooldowns) ? res.cooldowns : [];
+        modelCooldowns.set(list);
+        return list;
+      } catch {
+        return modelCooldowns();
+      }
+    }
+    return modelCooldowns();
+  }
+
+  async function clearModelCooldowns(target?: {
+    cli?: CliDriverId;
+    modelId?: string;
+  }): Promise<{ ok: boolean; cleared: number; cooldowns: ModelCooldownEntryDTO[] }> {
+    if (!isDemoMode && connectionState() === "connected") {
+      try {
+        const res = await client.callRpc<{
+          cleared?: number;
+          cooldowns?: ModelCooldownEntryDTO[];
+        }>("orchestration.clearCooldowns", target ?? {});
+        const next = Array.isArray(res?.cooldowns) ? res.cooldowns : [];
+        modelCooldowns.set(next);
+        return { ok: true, cleared: typeof res?.cleared === "number" ? res.cleared : 0, cooldowns: next };
+      } catch {
+        return { ok: false, cleared: 0, cooldowns: modelCooldowns() };
+      }
+    }
+    const prev = modelCooldowns();
+    const next = target?.cli
+      ? prev.filter((item) => {
+          if (item.cli !== target.cli) return true;
+          if (target.modelId !== undefined) {
+            return item.modelId.toLowerCase() !== target.modelId.trim().toLowerCase();
+          }
+          return false;
+        })
+      : [];
+    modelCooldowns.set(next);
+    return { ok: true, cleared: Math.max(0, prev.length - next.length), cooldowns: next };
+  }
+
   async function updateOrchestrationSettings(
     patch: OrchestrationSettingsPatchDTO,
   ): Promise<OrchestrationSettingsDTO> {
@@ -19958,6 +21597,7 @@ export function createAnnaStore(
     resumeInterruptedWorkers,
     lastSeqId,
     breakerActive,
+    featureFlags,
     locale,
     setLocale,
     toggleLocale,
@@ -20048,6 +21688,9 @@ export function createAnnaStore(
     chatQueues,
     activeQueueKey,
     activeChatQueue,
+    activeConversationSteerMode,
+    queueActionNotice,
+    clearQueueActionNotice,
     cancelQueueItem,
     promoteQueueItem,
     refreshChatQueues,
@@ -20070,8 +21713,11 @@ export function createAnnaStore(
     setDirectToWorker,
     setSubAgentBypassOrchestrator,
     lightboxImage,
+    lightboxGallery,
+    lightboxIndex,
     openImageLightbox,
     openLocalImageLightbox,
+    navigateImageLightbox,
     resolveLightboxFallback,
     closeImageLightbox,
     auditTurnSummary,
@@ -20223,6 +21869,9 @@ export function createAnnaStore(
     updateDefaultCaptainModel,
     applyQuickModelToCurrentTarget,
     switchSessionCli,
+    activeSessionWorkModes,
+    activeSessionWorkMode,
+    setSessionWorkMode,
     retryLastFailedMessage,
     dismissSessionErrorBanner,
     dismissPendingHandoffBanner,
@@ -20255,6 +21904,16 @@ export function createAnnaStore(
     deleteGlobalMemoryItem,
     addProjectMemoryItem,
     deleteProjectMemoryItem,
+    memoryV2Nodes,
+    memoryV2Loaded,
+    memoryV2Loading,
+    memoryV2LastConsolidate,
+    loadMemoryV2,
+    recallMemoryV2,
+    storeMemoryV2Node,
+    updateMemoryV2Node,
+    forgetMemoryV2Node,
+    consolidateMemoryV2,
     addDiffComment,
     attachTerminal,
     detachTerminal,
@@ -20274,6 +21933,7 @@ export function createAnnaStore(
     logoutCliAccount,
     switchCliAccount,
     addCliAccountSlot,
+    pauseSubAgent,
     stopSubAgent,
     stopBot,
     togglePinProject,
@@ -20390,6 +22050,9 @@ export function createAnnaStore(
     reorderRoleGroups,
     deleteRoleGroup,
     updateOrchestrationSettings,
+    modelCooldowns,
+    refreshModelCooldowns,
+    clearModelCooldowns,
     // Unified Project Team Templates & Live Project Members
     projectTeams,
     projectTeamsLoading,
@@ -20471,6 +22134,11 @@ export function createAnnaStore(
     refreshReleases,
     archiveExemptTaskCard,
     confirmTaskCardDelivery,
+    createTodoTaskCard,
+    updateTodoTaskCard,
+    discardTodoTaskCard,
+    startTodoTaskCard,
+    startTodoTaskCards,
     previewProjectRelease,
     confirmProjectRelease,
     recordProjectRelease,
@@ -20479,12 +22147,25 @@ export function createAnnaStore(
     archiveProjectRelease,
     skipReleaseChannel,
     loadMessageTurnTrace,
-    // Ephemeral `/side` floating drawer pure-chat (`sideThread.*`)
+    // Ephemeral `/side` RightPane pure-chat (`sideThread.*`, C-248)
     activeSideThreadParentKey: activeQueueKey,
     matteGrain,
     setMatteGrain,
+    sceneBackdrop,
+    setSceneBackdrop,
+    sideChatOpen,
+    sideChatFocusSeq,
+    openSideChatPane,
+    collapseSideChatPane,
+    toggleSideChatPane,
+    closeSideChatThread,
+    closeAndDestroySideChat,
+    openSideChatFromSlash,
     sideThreadsByParent: sideThreads.sideThreadsByParent,
     sideThreadStreams: sideThreads.sideThreadStreams,
+    sideThreadDrafts: sideThreads.sideThreadDrafts,
+    sideThreadMessageAttachments: sideThreads.sideThreadMessageAttachments,
+    allSideThreads: sideThreads.allSideThreads,
     activeSideThreads: sideThreads.activeSideThreads,
     activeSideThreadId: sideThreads.activeSideThreadId,
     activeSideThread: sideThreads.activeSideThread,
@@ -20492,15 +22173,27 @@ export function createAnnaStore(
     activeSideThreadError: sideThreads.activeSideThreadError,
     sideThreadModelOverrides: sideThreads.sideThreadModelOverrides,
     activeSideThreadModelOverride: sideThreads.activeSideThreadModelOverride,
+    focusedSideThreadId: sideThreads.focusedSideThreadId,
+    focusedSideThread: sideThreads.focusedSideThread,
+    focusedSideThreadStream: sideThreads.focusedSideThreadStream,
+    focusedSideThreadError: sideThreads.focusedSideThreadError,
+    focusedSideThreadModelOverride: sideThreads.focusedSideThreadModelOverride,
+    getSideThreadDraft: sideThreads.getSideThreadDraft,
+    updateSideThreadDraft: sideThreads.updateSideThreadDraft,
+    stageSideThreadPayload: sideThreads.stageSideThreadPayload,
     listSideThreads: sideThreads.listSideThreads,
     createSideThread: sideThreads.createSideThread,
     sendSideThreadMessage: sideThreads.sendSideThreadMessage,
     setSideThreadModelOverride: sideThreads.setSideThreadModelOverride,
     cancelSideThread: sideThreads.cancelSideThread,
     closeSideThread: sideThreads.closeSideThread,
+    closeAllSideThreads: sideThreads.closeAllSideThreads,
     selectSideThread: sideThreads.selectSideThread,
     clearSideThreadError: sideThreads.clearSideThreadError,
     // Web / `nsh` Independent Visual Pin Annotator (`visualReview.*`)
+    visualReviewModalOpen,
+    setVisualReviewModalOpen,
+    toggleVisualReviewModal,
     visualReviewSessions: visualReview.sessions,
     activeVisualReviewSessions: visualReview.activeConversationSessions,
     visualReviewPendingByConv: visualReview.pendingSubmissionsByConv,

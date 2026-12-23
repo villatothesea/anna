@@ -1,7 +1,12 @@
 import { expect, open, test } from "nsh/test";
 import { BUILTIN_ACCENT_THEMES, BUILTIN_TRI_ROLE_PRESETS } from "../theme/nord";
 import { createAnnaStore, isAnnaDevMode, isAnnaShowcaseMode } from "./annaClient";
-import { SHOWCASE_AGENT_IDS, SHOWCASE_PROJECT_IDS } from "./showcaseMock";
+import {
+  SHOWCASE_AGENT_IDS,
+  SHOWCASE_PROJECT_IDS,
+  createShowcaseDataset,
+  createShowcaseMockTransport,
+} from "./showcaseMock";
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
@@ -281,7 +286,7 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
 
   // 1. ModelPicker exposes all 4 CLIs immediately and allows switching to Claude Code & OpenCode models
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitFor("id:anna-model-picker");
+  await screen.waitFor("id:paseo-model-picker");
   expect(screen.layout("id:picker-provider-antigravity")).not.toBeNull();
   expect(screen.layout("id:picker-provider-claude")).not.toBeNull();
   expect(screen.layout("id:picker-provider-codex")).not.toBeNull();
@@ -300,7 +305,7 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
 
   // Close ModelPicker
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitUntil(() => screen.layout("id:anna-model-picker") === null);
+  await screen.waitUntil(() => screen.layout("id:paseo-model-picker") === null);
 
   // 2. Quota popover renders Antigravity, Claude Code, and Codex quota bars simultaneously
   await screen.press("id:sidebar-quota-bar");
@@ -331,13 +336,13 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
   await screen.press("id:topbar-settings-btn");
   await screen.waitFor("id:composer-model-picker-btn");
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitFor("id:anna-model-picker");
+  await screen.waitFor("id:paseo-model-picker");
   expect(screen.layout("id:picker-provider-antigravity")).not.toBeNull();
   expect(screen.layout("id:picker-provider-claude")).toBeNull();
   expect(screen.layout("id:picker-provider-codex")).not.toBeNull();
   expect(screen.layout("id:picker-provider-opencode")).not.toBeNull();
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitUntil(() => screen.layout("id:anna-model-picker") === null);
+  await screen.waitUntil(() => screen.layout("id:paseo-model-picker") === null);
 
   // 4. Re-enabling Claude Code in Settings -> Providers restores it live in both Quota Popover & ModelPicker
   await screen.press("id:topbar-settings-btn");
@@ -355,10 +360,10 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
   await screen.press("id:topbar-settings-btn");
   await screen.waitFor("id:composer-model-picker-btn");
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitFor("id:anna-model-picker");
+  await screen.waitFor("id:paseo-model-picker");
   expect(screen.layout("id:picker-provider-claude")).not.toBeNull();
   await screen.press("id:composer-model-picker-btn");
-  await screen.waitUntil(() => screen.layout("id:anna-model-picker") === null);
+  await screen.waitUntil(() => screen.layout("id:paseo-model-picker") === null);
 
   // 5. Opening Diff Review on GPU-OPT renders file tabs and non-blank DiffView with structured hunks & real code lines
   await screen.press(`id:subagent-${SHOWCASE_AGENT_IDS.nebulaGpu}`);
@@ -384,4 +389,56 @@ test("WorkbenchShell renders showcaseMode headlessly with all 6 projects and Liv
   const wgslTexts = screen.texts().join("\n");
   expect(wgslTexts).toContain("instanced_pbr.wgsl");
   expect(wgslTexts).toContain("material_lod");
+});
+
+test("createShowcaseDataset('en') has zero CJK leaks and showcase transport switches locale live", async () => {
+  const enDataset = createShowcaseDataset(Date.now(), "en");
+  const cjkRe = /[\u4e00-\u9fff]/;
+  const leaks: string[] = [];
+
+  const scan = (val: unknown, path: string) => {
+    if (typeof val === "string") {
+      if (cjkRe.test(val)) leaks.push(`${path}: ${val.slice(0, 80)}`);
+      return;
+    }
+    if (Array.isArray(val)) {
+      val.forEach((v, i) => scan(v, `${path}[${i}]`));
+      return;
+    }
+    if (val && typeof val === "object") {
+      for (const [k, v] of Object.entries(val)) {
+        scan(v, `${path}.${k}`);
+      }
+    }
+  };
+  scan(enDataset, "enDataset");
+  expect(leaks).toEqual([]);
+
+  const transport = createShowcaseMockTransport({ locale: "zh" });
+  await transport.connect(() => {});
+  try {
+    expect(transport.getLocale()).toBe("zh");
+    const zhSnap = transport.getSnapshotForLocale("zh") as {
+      botGroups: Array<{ name: string }>;
+      roleGroups: Array<{ name: string }>;
+    };
+    expect(zhSnap.botGroups[0]?.name).toBe("核心引擎与基建");
+    expect(zhSnap.roleGroups[0]?.name).toBe("编程");
+
+    // Live locale switch via settings.update
+    await transport.callRpc("settings.update", { locale: "en" });
+    expect(transport.getLocale()).toBe("en");
+    const enHello = await transport.callRpc<{
+      snapshot: {
+        botGroups: Array<{ name: string }>;
+        roleGroups: Array<{ name: string }>;
+        recentAnnaMessages: Array<{ contentMd: string }>;
+      };
+    }>("system.hello");
+    expect(enHello.snapshot.botGroups[0]?.name).toBe("Core Engine & Infra");
+    expect(enHello.snapshot.roleGroups[0]?.name).toBe("Engineering");
+    expect(cjkRe.test(enHello.snapshot.recentAnnaMessages[0]?.contentMd ?? "")).toBe(false);
+  } finally {
+    transport.disconnect();
+  }
 });

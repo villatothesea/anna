@@ -4,6 +4,7 @@ import {
   type AgentRole,
   type CliDriverId,
   type IsolationMode,
+  type JoinGroupPolicy,
   type PendingCliHandoffDTO,
   type SubAgentDTO,
   type SubAgentStatus,
@@ -46,6 +47,7 @@ interface SubAgentRow {
   cli_driver: CliDriverId;
   model_id?: string | null;
   thinking?: string | null;
+  work_mode?: string | null;
   profile_id?: string | null;
   automation_locked?: number | null;
   transport_mode: TransportMode;
@@ -90,6 +92,9 @@ interface SubAgentRow {
   context_tokens?: number | null;
   context_window?: number | null;
   archived_at?: number | null;
+  join_group_id?: string | null;
+  join_expected_count?: number | null;
+  join_policy?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -220,6 +225,7 @@ export class SubAgentRepo {
       cliDriver: row.cli_driver,
       modelId: row.model_id?.trim() ? row.model_id.trim() : null,
       thinking: toThinking(row.thinking),
+      ...(row.work_mode?.trim() ? { workMode: row.work_mode.trim() } : { workMode: null }),
       profileId: row.profile_id?.trim() ? row.profile_id.trim() : null,
       ...(row.automation_locked === 1 ? { automationLocked: true } : {}),
       transportMode: row.transport_mode,
@@ -291,6 +297,13 @@ export class SubAgentRepo {
       contextTokens: typeof row.context_tokens === "number" ? row.context_tokens : null,
       contextWindow: typeof row.context_window === "number" ? row.context_window : null,
       archivedAt: typeof row.archived_at === "number" ? row.archived_at : null,
+      ...(row.join_group_id?.trim() ? { joinGroupId: row.join_group_id.trim() } : {}),
+      ...(typeof row.join_expected_count === "number" && row.join_expected_count > 0
+        ? { joinExpectedCount: row.join_expected_count }
+        : {}),
+      ...(row.join_policy === "fail_fast" || row.join_policy === "all_settled"
+        ? { joinPolicy: row.join_policy as JoinGroupPolicy }
+        : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -532,6 +545,7 @@ export class SubAgentRepo {
     cliDriver: CliDriverId;
     modelId?: string | null;
     thinking?: ThinkingLevel | null;
+    workMode?: string | null;
     transportMode?: TransportMode;
     bypassOrchestrator?: boolean;
     /** Explicit role; absent = inferred from `bypassOrchestrator` on read. */
@@ -542,6 +556,9 @@ export class SubAgentRepo {
     resolvedRolePrompt?: string | null;
     fallbackReason?: string | null;
     activeReleaseId?: string | null;
+    joinGroupId?: string | null;
+    joinExpectedCount?: number | null;
+    joinPolicy?: JoinGroupPolicy | null;
     status?: SubAgentStatus;
     rawLogPath: string;
   }): SubAgentDTO {
@@ -594,6 +611,11 @@ export class SubAgentRepo {
         now,
         now,
       );
+    if (input.workMode?.trim()) {
+      this.sqlite.db
+        .query("UPDATE sub_agents SET work_mode = ?, updated_at = ? WHERE id = ?")
+        .run(input.workMode.trim(), Date.now(), id);
+    }
     if (input.agentRole) {
       this.setAgentRole(id, input.agentRole);
     }
@@ -624,6 +646,21 @@ export class SubAgentRepo {
       this.sqlite.db
         .query("UPDATE sub_agents SET automation_locked = 1, updated_at = ? WHERE id = ?")
         .run(Date.now(), id);
+    }
+    if (input.joinGroupId?.trim()) {
+      this.sqlite.db
+        .query(
+          "UPDATE sub_agents SET join_group_id = ?, join_expected_count = ?, join_policy = ?, updated_at = ? WHERE id = ?",
+        )
+        .run(
+          input.joinGroupId.trim(),
+          typeof input.joinExpectedCount === "number" && input.joinExpectedCount > 0
+            ? Math.floor(input.joinExpectedCount)
+            : 1,
+          input.joinPolicy === "fail_fast" ? "fail_fast" : "all_settled",
+          Date.now(),
+          id,
+        );
     }
     return this.getById(id)!;
   }
@@ -665,6 +702,7 @@ export class SubAgentRepo {
       cliDriver: CliDriverId;
       modelId: string | null;
       thinking: ThinkingLevel | null;
+      workMode: string | null;
       transportMode: TransportMode;
       externalSid: string | null;
       externalSidCli: CliDriverId | null;
@@ -706,6 +744,10 @@ export class SubAgentRepo {
       contextTokens: number | null;
       contextWindow: number | null;
       archivedAt: number | null;
+      fallbackReason: string | null;
+      joinGroupId: string | null;
+      joinExpectedCount: number | null;
+      joinPolicy: JoinGroupPolicy | null;
     }>,
   ): SubAgentDTO | null {
     const cur = this.getById(id);
@@ -733,6 +775,7 @@ export class SubAgentRepo {
            cli_driver = ?,
            model_id = ?,
            thinking = ?,
+           work_mode = ?,
            transport_mode = ?,
            external_sid = ?,
            external_sid_cli = ?,
@@ -774,6 +817,10 @@ export class SubAgentRepo {
            context_tokens = ?,
            context_window = ?,
            archived_at = ?,
+           fallback_reason = ?,
+           join_group_id = ?,
+           join_expected_count = ?,
+           join_policy = ?,
            updated_at = ?
          WHERE id = ?`,
       )
@@ -789,6 +836,7 @@ export class SubAgentRepo {
         patch.cliDriver ?? cur.cliDriver,
         patch.modelId !== undefined ? (patch.modelId?.trim() ? patch.modelId.trim() : null) : (cur.modelId ?? null),
         patch.thinking !== undefined ? patch.thinking : (cur.thinking ?? null),
+        patch.workMode !== undefined ? (patch.workMode?.trim() ? patch.workMode.trim() : null) : (cur.workMode ?? null),
         patch.transportMode ?? cur.transportMode,
         nextExternalSid,
         nextExternalSidCli,
@@ -910,6 +958,20 @@ export class SubAgentRepo {
         patch.contextTokens !== undefined ? patch.contextTokens : (cur.contextTokens ?? null),
         patch.contextWindow !== undefined ? patch.contextWindow : (cur.contextWindow ?? null),
         patch.archivedAt !== undefined ? patch.archivedAt : (cur.archivedAt ?? null),
+        patch.fallbackReason !== undefined
+          ? patch.fallbackReason?.trim()
+            ? patch.fallbackReason.trim()
+            : null
+          : (cur.fallbackReason ?? null),
+        patch.joinGroupId !== undefined
+          ? patch.joinGroupId?.trim()
+            ? patch.joinGroupId.trim()
+            : null
+          : (cur.joinGroupId ?? null),
+        patch.joinExpectedCount !== undefined
+          ? patch.joinExpectedCount
+          : (cur.joinExpectedCount ?? null),
+        patch.joinPolicy !== undefined ? patch.joinPolicy : (cur.joinPolicy ?? null),
         Date.now(),
         id,
       );

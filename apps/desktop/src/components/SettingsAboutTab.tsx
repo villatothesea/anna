@@ -1,5 +1,6 @@
 import os from "os";
 import { Image, platform, signal, Text, View } from "nsh";
+import { isPublicReleaseBuild } from "../../../../packages/shared/src/feature-flags";
 import { formatPlatformLabel } from "../../../../packages/shared/src/platform-label";
 import nshLogoSvg from "../assets/icons/nsh-logo.svg";
 import type { AnnaStore } from "../client/annaClient";
@@ -14,9 +15,10 @@ import { SolarIcon } from "./Icons";
 import { openExternalWebUrl } from "./MarkdownMessage";
 import { LazyCollapsible } from "./MeasuredReveal";
 
-export const ANNA_WEBSITE_URL = "https://anna.dev";
+export const ANNA_WEBSITE_URL = "https://anna.quair.one";
+export const ANNA_GITHUB_RELEASES_URL = "https://github.com/villatothesea/anna/releases/latest";
 export const NSH_WEBSITE_URL = "https://nsh.dev";
-export const ANNA_DESKTOP_VERSION = "0.1.00";
+export const ANNA_DESKTOP_VERSION = "0.1.01";
 export const ANNA_DESKTOP_BUILD = 1;
 
 export interface OpenSourceNoticeItem {
@@ -186,8 +188,22 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
     return sha ? `${base} · ${sha}` : base;
   };
 
-  const hasPortableUpdate = () =>
+  const hasAvailableUpdate = () =>
     Boolean(store.updateStatus()?.supported && store.updateStatus()?.available);
+
+  const isGithubUpdate = () => store.updateStatus()?.source === "github";
+
+  const resolveSafeGithubUrl = (raw: string | null | undefined): string => {
+    const trimmed = (raw ?? "").trim();
+    if (/^https:\/\/github\.com\//i.test(trimmed)) return trimmed;
+    return ANNA_GITHUB_RELEASES_URL;
+  };
+
+  const handleOpenGithubRelease = () => {
+    const targetUrl = resolveSafeGithubUrl(store.updateStatus()?.releaseUrl);
+    const opener = props.openUrlFn ?? openExternalWebUrl;
+    void opener(targetUrl);
+  };
 
   const handleCheckUpdates = async () => {
     if (checkingUpdate()) return;
@@ -248,7 +264,7 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
   };
 
   const updateFeedback = (): { text: string; tone: "ok" | "muted" } | null => {
-    if (hasPortableUpdate() || !updateChecked()) return null;
+    if (hasAvailableUpdate() || !updateChecked()) return null;
     const st = store.updateStatus();
     if (st && st.supported) {
       return {
@@ -261,6 +277,11 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
       tone: "muted",
     };
   };
+
+  const showFeatureFlagsRow = () =>
+    !isPublicReleaseBuild() &&
+    store.featureFlags().v2Orchestration === true &&
+    store.featureFlags().v2Memory === true;
 
   return (
     <View testID="settings-about-tab" style={{ gap: 10 }}>
@@ -409,13 +430,78 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
               nsh · Rust Native GPUI / Direct2D
             </Text>
           </View>
+
+          {/* Read-only V2 Feature Flags Badges (hidden in public releases or when V2 flags are off) */}
+          <If when={showFeatureFlagsRow()}>
+            <View style={{ height: 1, backgroundColor: props.palette().lineSubtle }} />
+            <View
+              testID="settings-about-feature-flags-row"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 6,
+              }}
+            >
+              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textMuted }}>
+                {t(loc(), "settings.aboutMetaFeatureFlags")}
+              </Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  justifyContent: "flex-end",
+                  gap: 5,
+                }}
+              >
+                <Each
+                  of={
+                    [
+                      { key: "v2Orchestration", labelKey: "settings.aboutFlagOrchV2" },
+                      { key: "v2Memory", labelKey: "settings.aboutFlagMemoryV2" },
+                      { key: "v2ForwardCard", labelKey: "settings.aboutFlagForwardCard" },
+                      { key: "v2Probe", labelKey: "settings.aboutFlagProbe" },
+                    ] as const
+                  }
+                  key={(item) => item.key}
+                >
+                  {(item) => {
+                    const enabled = () => store.featureFlags()[item().key] === true;
+                    const tone = () => (enabled() ? ("success" as const) : ("neutral" as const));
+                    return (
+                      <View
+                        testID={`settings-about-flag-${item().key}`}
+                        style={statusBadgeBoxStyle(props.palette(), tone(), { compact: true })}
+                      >
+                        <Text style={statusBadgeTextStyle(props.palette(), tone(), { compact: true })}>
+                          {`${t(loc(), item().labelKey)}: ${enabled() ? "ON" : "OFF"}`}
+                        </Text>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            </View>
+          </If>
         </View>
 
-        {/* Available Portable Update Banner */}
-        <If when={hasPortableUpdate()}>
+        {/* Available Update Banner (Local Portable Self-Update OR GitHub Release Download) */}
+        <If when={hasAvailableUpdate()}>
           {() => {
             const st = () => store.updateStatus()!;
+            const isGh = () => isGithubUpdate();
             const busy = () => store.updateTriggering() || Boolean(st().queuedUntilIdle);
+            const versionLine = () => {
+              const s = st();
+              if (s.source === "github") {
+                const cur = normalizeVersionTag(s.currentVersion ?? ANNA_DESKTOP_VERSION, `v${ANNA_DESKTOP_VERSION}`);
+                const next = normalizeVersionTag(s.latestVersion, s.latestVersion ?? "?");
+                return `${cur} → ${next}${s.latestSubject ? ` · ${s.latestSubject}` : ""}`;
+              }
+              return `${s.currentCommit ?? "?"} → ${s.latestCommit ?? "?"}${s.latestSubject ? ` · ${s.latestSubject}` : ""}`;
+            };
             return (
               <View
                 testID="settings-about-update-banner"
@@ -442,7 +528,9 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
                       color: props.palette().textPrimary,
                     }}
                   >
-                    {t(loc(), "settings.aboutUpdateAvailableTitle")}
+                    {isGh()
+                      ? t(loc(), "settings.aboutGithubUpdateTitle")
+                      : t(loc(), "settings.aboutUpdateAvailableTitle")}
                   </Text>
                   <Text
                     style={{
@@ -451,26 +539,39 @@ export function SettingsAboutTab(props: SettingsAboutTabProps) {
                       color: props.palette().textSecondary,
                     }}
                   >
-                    {`${st().currentCommit ?? "?"} → ${st().latestCommit ?? "?"}${st().latestSubject ? ` · ${st().latestSubject}` : ""}`}
+                    {versionLine()}
                   </Text>
                 </View>
 
-                <AnnaButton
-                  testID="settings-about-apply-update-btn"
-                  variant="primary"
-                  size="sm"
-                  icon={() => "arrow-up"}
-                  disabled={busy}
-                  label={() =>
-                    store.updateTriggering()
-                      ? t(loc(), "topbar.updatingBtn")
-                      : st().queuedUntilIdle
-                        ? t(loc(), "topbar.updateQueuedBtn")
-                        : t(loc(), "settings.aboutUpdateNowBtn")
-                  }
-                  onPress={() => void store.triggerAppUpdate()}
-                  palette={props.palette}
-                />
+                <If when={!isGh()}>
+                  <AnnaButton
+                    testID="settings-about-apply-update-btn"
+                    variant="primary"
+                    size="sm"
+                    icon={() => "arrow-up"}
+                    disabled={busy}
+                    label={() =>
+                      store.updateTriggering()
+                        ? t(loc(), "topbar.updatingBtn")
+                        : st().queuedUntilIdle
+                          ? t(loc(), "topbar.updateQueuedBtn")
+                          : t(loc(), "settings.aboutUpdateNowBtn")
+                    }
+                    onPress={() => void store.triggerAppUpdate()}
+                    palette={props.palette}
+                  />
+                </If>
+                <If when={isGh()}>
+                  <AnnaButton
+                    testID="settings-about-download-update-btn"
+                    variant="primary"
+                    size="sm"
+                    trailingIcon={() => "external-link"}
+                    label={() => t(loc(), "settings.aboutDownloadUpdateBtn")}
+                    onPress={handleOpenGithubRelease}
+                    palette={props.palette}
+                  />
+                </If>
               </View>
             );
           }}

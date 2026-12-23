@@ -12,7 +12,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { ANNA_DAEMON_VERSION } from "@anna/shared";
+import { ANNA_DAEMON_VERSION, resolveAnnaFeatureFlags, type AnnaFeatureFlags } from "@anna/shared";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {
   McpGatewayHealthSummary,
@@ -102,6 +102,7 @@ export class McpGateway {
   private readonly sessions = new Map<string, McpSessionContext>();
   private readonly sessionStorage = new AsyncLocalStorage<McpSessionContext>();
   private readonly catalogCache = new Map<CatalogScopeKey, Promise<CachedScopeCatalog>>();
+  private readonly featureFlags: AnnaFeatureFlags;
   private stopping = false;
   private bridge: McpOrchestratorBridge | null = null;
   private bridgeLoader: (() => Promise<McpOrchestratorBridge>) | null = null;
@@ -111,6 +112,10 @@ export class McpGateway {
   private transportErrors = 0;
   private lastActivityAt: number | null = null;
   private lastError: string | null = null;
+
+  constructor(opts?: { featureFlags?: AnnaFeatureFlags }) {
+    this.featureFlags = opts?.featureFlags ?? resolveAnnaFeatureFlags();
+  }
 
   public setBridge(bridge: McpOrchestratorBridge): void {
     this.bridge = bridge;
@@ -222,9 +227,14 @@ export class McpGateway {
 
     const bridgeProxy = this.createDynamicBridgeProxy();
     if (scopeKey === "anna") {
-      registerAnnaGlobalTools(server, bridgeProxy, () => this.sessionStorage.getStore()?.projectId);
+      registerAnnaGlobalTools(
+        server,
+        bridgeProxy,
+        () => this.sessionStorage.getStore()?.projectId,
+        this.featureFlags,
+      );
     } else {
-      registerSubAgentTools(server, this.createDynamicSessionProxy(), bridgeProxy);
+      registerSubAgentTools(server, this.createDynamicSessionProxy(), bridgeProxy, this.featureFlags);
     }
 
     // Generate the canonical `tools/list` payload ONCE via the official SDK, then discard the
@@ -256,8 +266,13 @@ export class McpGateway {
   }
 
   public get totalToolsCount(): number {
-    // 33 ANNA direct-control tools (incl. deliverables, scratchpad & anna_list_profiles) + 6 sub-agent worker tools = 39 active tools
-    return 39;
+    // Stable V1 baseline = 39 active tools (33 ANNA + 6 Worker).
+    // V2 additions gated by feature flags: +1 anna_forward_message (v2ForwardCard), +2 anna_memory (v2Memory: ANNA + Worker).
+    return (
+      39 +
+      (this.featureFlags.v2ForwardCard ? 1 : 0) +
+      (this.featureFlags.v2Memory ? 2 : 0)
+    );
   }
 
   public getHealthSummary(): McpGatewayHealthSummary {
@@ -332,9 +347,9 @@ export class McpGateway {
     });
 
     if (session.roleScope === "anna" || session.roleScope === "captain") {
-      registerAnnaGlobalTools(server, bridge, session.projectId);
+      registerAnnaGlobalTools(server, bridge, session.projectId, this.featureFlags);
     } else {
-      registerSubAgentTools(server, session, bridge);
+      registerSubAgentTools(server, session, bridge, this.featureFlags);
     }
 
     return server;

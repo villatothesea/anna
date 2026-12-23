@@ -46,14 +46,21 @@ export function localPathToAttachment(fullPath: string, isDir: boolean): ChatAtt
 
 type ComposerSink = (items: ChatAttachment[]) => void;
 type ComposerMeasure = () => Promise<{ x: number; y: number; width: number; height: number } | null>;
+type ComposerFocus = () => void;
 
 let sink: ComposerSink | null = null;
 let measureComposer: ComposerMeasure | null = null;
+let focusComposer: ComposerFocus | null = null;
 let queued: ChatAttachment[] = [];
 
-export function registerComposer(target: { add: ComposerSink; measure: ComposerMeasure }): () => void {
+export function registerComposer(target: {
+  add: ComposerSink;
+  measure: ComposerMeasure;
+  focus?: ComposerFocus;
+}): () => void {
   sink = target.add;
   measureComposer = target.measure;
+  focusComposer = target.focus ?? null;
   if (queued.length > 0) {
     const pending = queued;
     queued = [];
@@ -62,6 +69,7 @@ export function registerComposer(target: { add: ComposerSink; measure: ComposerM
   return () => {
     if (sink === target.add) sink = null;
     if (measureComposer === target.measure) measureComposer = null;
+    if (focusComposer === (target.focus ?? null)) focusComposer = null;
   };
 }
 
@@ -90,11 +98,67 @@ export async function osDropToAttachments(uris: string[]): Promise<ChatAttachmen
   );
 }
 
+/** Focuses the currently mounted ChatView composer input (no-op if unmounted). */
+export function focusChatComposer(): void {
+  focusComposer?.();
+}
+
 /** Adds a local file/folder to the active composer as an attachment chip. */
 export function addPathToComposer(fullPath: string, isDir: boolean): void {
   const att = localPathToAttachment(fullPath, isDir);
   if (sink) sink([att]);
   else queued.push(att);
+}
+
+/**
+ * Adds an image (local path, uploaded URL, or dataUrl attachment) to the active composer
+ * as an attachment chip (deduplicated by path/URL inside ChatView) and focuses the input.
+ */
+export function addImageToComposer(input: {
+  path?: string;
+  src?: string;
+  name?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  dataUrl?: string;
+  previewUrl?: string;
+}): boolean {
+  const cleanPath = input.path?.trim();
+  let att: ChatAttachment;
+  if (cleanPath) {
+    const base = localPathToAttachment(cleanPath, false);
+    att = {
+      ...base,
+      kind: "image",
+      name: input.name?.trim() || base.name,
+      mimeType: input.mimeType?.trim() || base.mimeType || "image/*",
+      ...(input.previewUrl ? { previewUrl: input.previewUrl } : {}),
+      ...(input.dataUrl ? { dataUrl: input.dataUrl } : {}),
+      ...(typeof input.sizeBytes === "number" && input.sizeBytes > 0
+        ? { sizeBytes: input.sizeBytes }
+        : {}),
+    };
+  } else {
+    const previewUrl = input.previewUrl?.trim() || input.src?.trim() || "";
+    const dataUrl = input.dataUrl?.trim() || "";
+    if (!previewUrl && !dataUrl) return false;
+    const id = `att-img-${Date.now()}-${seq++}`;
+    att = {
+      id,
+      name: input.name?.trim() || "image.png",
+      kind: "image",
+      mimeType: input.mimeType?.trim() || "image/*",
+      ...(previewUrl ? { previewUrl } : {}),
+      ...(dataUrl ? { dataUrl } : {}),
+      ...(typeof input.sizeBytes === "number" && input.sizeBytes > 0
+        ? { sizeBytes: input.sizeBytes }
+        : {}),
+    };
+  }
+  if (sink) sink([att]);
+  else queued.push(att);
+  focusComposer?.();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -417,10 +481,25 @@ export interface PersistedComposerAttachmentPath {
   isDir?: boolean;
 }
 
+export interface PersistedComposerVisualReview {
+  id: string;
+  submissionId: string;
+  sessionId: string;
+  title: string;
+  pinCount: number;
+  summaryMd: string;
+  targetKind: "url" | "dir" | "nsh";
+  targetLabel: string;
+  projectName?: string | null;
+  taskCardCode?: string | null;
+  createdAt: number;
+}
+
 export interface PersistedComposerDraft {
   text: string;
   quotes?: PersistedComposerQuote[];
   attachmentPaths?: PersistedComposerAttachmentPath[];
+  visualReviews?: PersistedComposerVisualReview[];
   updatedAt: number;
 }
 
@@ -449,6 +528,7 @@ export function normalizeComposerDraftEntry(
   text: string,
   quotes: readonly PersistedComposerQuote[] = [],
   attachments: readonly ChatAttachment[] = [],
+  visualReviews: readonly PersistedComposerVisualReview[] = [],
 ): PersistedComposerDraft | null {
   const cleanQuotes = quotes
     .filter((q) => q && typeof q.text === "string" && q.text.trim().length > 0)
@@ -463,13 +543,34 @@ export function normalizeComposerDraftEntry(
       path: a.path!,
       ...(a.mimeType === FOLDER_MIME ? { isDir: true } : {}),
     }));
-  if (text.length === 0 && cleanQuotes.length === 0 && cleanPaths.length === 0) {
+  const cleanVisualReviews = visualReviews
+    .filter((v) => v && typeof v.summaryMd === "string" && v.summaryMd.trim().length > 0)
+    .map((v) => ({
+      id: v.id,
+      submissionId: v.submissionId,
+      sessionId: v.sessionId,
+      title: v.title,
+      pinCount: Math.max(1, Math.floor(v.pinCount || 1)),
+      summaryMd: v.summaryMd,
+      targetKind: v.targetKind,
+      targetLabel: v.targetLabel,
+      ...(v.projectName ? { projectName: v.projectName } : {}),
+      ...(v.taskCardCode ? { taskCardCode: v.taskCardCode } : {}),
+      createdAt: v.createdAt,
+    }));
+  if (
+    text.length === 0 &&
+    cleanQuotes.length === 0 &&
+    cleanPaths.length === 0 &&
+    cleanVisualReviews.length === 0
+  ) {
     return null;
   }
   return {
     text,
     ...(cleanQuotes.length > 0 ? { quotes: cleanQuotes } : {}),
     ...(cleanPaths.length > 0 ? { attachmentPaths: cleanPaths } : {}),
+    ...(cleanVisualReviews.length > 0 ? { visualReviews: cleanVisualReviews } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -507,11 +608,58 @@ export function parsePersistedComposerDrafts(raw: string | null | undefined): Pe
               ...(a.isDir === true ? { isDir: true } : {}),
             }))
         : [];
-      if (text.length === 0 && quotes.length === 0 && attachmentPaths.length === 0) continue;
+      const visualReviews: PersistedComposerVisualReview[] = Array.isArray(rec.visualReviews)
+        ? rec.visualReviews
+            .filter(
+              (vr): vr is Record<string, unknown> =>
+                Boolean(
+                  vr &&
+                    typeof vr === "object" &&
+                    typeof (vr as Record<string, unknown>).summaryMd === "string" &&
+                    String((vr as Record<string, unknown>).summaryMd).trim().length > 0,
+                ),
+            )
+            .map((vr, idx) => ({
+              id: typeof vr.id === "string" && vr.id ? vr.id : `vrcap-restored-${idx}`,
+              submissionId:
+                typeof vr.submissionId === "string" && vr.submissionId
+                  ? vr.submissionId
+                  : `vrsub-restored-${idx}`,
+              sessionId: typeof vr.sessionId === "string" ? vr.sessionId : "",
+              title: typeof vr.title === "string" && vr.title ? vr.title : "视觉批注",
+              pinCount:
+                typeof vr.pinCount === "number" && Number.isFinite(vr.pinCount)
+                  ? Math.max(1, Math.floor(vr.pinCount))
+                  : 1,
+              summaryMd: String(vr.summaryMd),
+              targetKind:
+                vr.targetKind === "dir" ? "dir" : vr.targetKind === "nsh" ? "nsh" : "url",
+              targetLabel: typeof vr.targetLabel === "string" ? vr.targetLabel : "",
+              ...(typeof vr.projectName === "string" && vr.projectName
+                ? { projectName: vr.projectName }
+                : {}),
+              ...(typeof vr.taskCardCode === "string" && vr.taskCardCode
+                ? { taskCardCode: vr.taskCardCode }
+                : {}),
+              createdAt:
+                typeof vr.createdAt === "number" && Number.isFinite(vr.createdAt)
+                  ? vr.createdAt
+                  : Date.now(),
+            }))
+        : [];
+      if (
+        text.length === 0 &&
+        quotes.length === 0 &&
+        attachmentPaths.length === 0 &&
+        visualReviews.length === 0
+      ) {
+        continue;
+      }
       out[k] = {
         text,
         ...(quotes.length > 0 ? { quotes } : {}),
         ...(attachmentPaths.length > 0 ? { attachmentPaths } : {}),
+        ...(visualReviews.length > 0 ? { visualReviews } : {}),
         updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now(),
       };
     }

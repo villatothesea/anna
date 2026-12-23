@@ -32,6 +32,7 @@ export const THEME_SIDEBAR_RAIL_STORAGE_KEY = "anna.theme.sidebarRail";
 export const THEME_CORNER_RADIUS_STORAGE_KEY = "anna.theme.cornerRadius";
 export const THEME_CORNER_STYLE_STORAGE_KEY = "anna.theme.cornerStyle";
 export const THEME_CATALOG_STORAGE_KEY = "anna.theme.catalog.v1";
+export const LOCALE_STORAGE_KEY = "anna.locale";
 
 export const BOOT_THEME_STORAGE_KEYS = [
   THEME_MODE_STORAGE_KEY,
@@ -43,7 +44,10 @@ export const BOOT_THEME_STORAGE_KEYS = [
   THEME_CORNER_RADIUS_STORAGE_KEY,
   THEME_CORNER_STYLE_STORAGE_KEY,
   THEME_CATALOG_STORAGE_KEY,
+  LOCALE_STORAGE_KEY,
 ] as const;
+
+export type BootLocale = "zh" | "en";
 
 export type BootThemeStorageKey = (typeof BOOT_THEME_STORAGE_KEYS)[number];
 
@@ -246,6 +250,33 @@ export function markBootThemePresetSynced(): void {
  */
 export function readCachedBootThemePrefs(): BootThemePrefs {
   return parseBootThemePrefs(collectSynchronousRaw());
+}
+
+/** Parses a persisted locale string (`"zh"` | `"en"`), returning `null` when unset/invalid. */
+export function parseBootLocale(raw: string | null | undefined): BootLocale | null {
+  if (raw === "zh" || raw === "en") return raw;
+  return null;
+}
+
+/**
+ * Synchronously reads the preloaded/cached locale (`anna.locale`) so Frame 0 (including BootSplash)
+ * renders in the user's real language with zero English-to-Chinese flicker.
+ */
+export function readCachedBootLocale(): BootLocale | null {
+  if (memoryRaw[LOCALE_STORAGE_KEY] !== undefined) {
+    return parseBootLocale(memoryRaw[LOCALE_STORAGE_KEY]);
+  }
+  return parseBootLocale(readLocalStorageKey(LOCALE_STORAGE_KEY));
+}
+
+/** Persists `anna.locale` to in-memory cache, synchronous `localStorage`, and native `Storage`. */
+export function persistBootLocale(locale: BootLocale): void {
+  persistBootThemeField(LOCALE_STORAGE_KEY, locale);
+}
+
+/** Syncs daemon-provided `anna.locale` into local boot cache only when changed. */
+export function syncBootLocale(locale: BootLocale): void {
+  syncBootThemeField(LOCALE_STORAGE_KEY, locale);
 }
 
 /**

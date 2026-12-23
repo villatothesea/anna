@@ -468,7 +468,6 @@ test("C-131: Team Matrix role toggles stay synced with ProjectSettingsModal (no 
 
   // 1. Verify NewProjectModal has no team selector
   await app.press("id:sidebar-new-project");
-  await app.press("id:sidebar-add-menu-new-project");
   expect(app.layout("id:modal-new-project-card")).not.toBeNull();
   expect(app.layout("id:new-proj-team-section")).toBeNull();
   await app.press("id:modal-new-proj-cancel");
@@ -600,7 +599,7 @@ test("C-064: resolveModelContextOptions, groupSkillsForRolePicker & Composer Mod
     platform: "windows",
   });
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:anna-model-picker")).not.toBeNull();
+  expect(app.layout("id:paseo-model-picker")).not.toBeNull();
   expect(app.layout("id:picker-ctx-200k")).not.toBeNull();
   expect(app.layout("id:picker-ctx-1m")).not.toBeNull();
   await app.press("id:picker-ctx-200k");
@@ -619,7 +618,6 @@ test("C-133: NewProjectModal optional collapsible Project Roles persists enabled
 
   // 1. Open NewProjectModal -> Project Roles is collapsed & unlimited by default
   await app.press("id:sidebar-new-project");
-  await app.press("id:sidebar-add-menu-new-project");
   expect(app.layout("id:modal-new-project-card")).not.toBeNull();
   expect(app.layout("id:new-proj-roles-section")).not.toBeNull();
   expect(app.layout("id:new-proj-roles-toggle")).not.toBeNull();
@@ -643,7 +641,6 @@ test("C-133: NewProjectModal optional collapsible Project Roles persists enabled
 
   // 3. Re-open NewProjectModal -> select WORKER + OPS -> submit Beta-Scoped
   await app.press("id:sidebar-new-project");
-  await app.press("id:sidebar-add-menu-new-project");
   await app.press("id:new-proj-roles-toggle");
   await app.press("id:new-proj-role-group-rgrp_coding");
   expect(app.texts()).toContain("已选 5 个角色");

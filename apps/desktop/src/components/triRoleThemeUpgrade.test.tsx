@@ -255,7 +255,7 @@ test("UI E2E: Unified Appearance Studio (single PREVIEW, 8-theme grid, 16-color 
   await app.press("id:settings-rail-dark");
 
   // Composer in Forest light mode MUST be pure white floating card (#ffffff), NEVER dark forest (#3b564d)
-  const composerStyle = app.viewStyle("id:anna-composer-panel");
+  const composerStyle = app.viewStyle("id:orca-composer-panel");
   expect(normHex(composerStyle?.backgroundColor)).toBe("#ffffff");
 
   // Accent linkage: Theme Default Accent is pinned first and selected by default; picking a rainbow swatch overrides it; clicking Theme Default restores it

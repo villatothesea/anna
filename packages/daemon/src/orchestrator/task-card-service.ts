@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type {
+  CliDriverId,
+  IsolationMode,
   SubAgentDTO,
   TaskCardCommitEntryDTO,
   TaskCardDTO,
@@ -9,6 +11,7 @@ import type {
   TaskCardLivePhase,
   TaskCardStatus,
   TaskChecklistItem,
+  ThinkingLevel,
 } from "@anna/shared";
 import {
   AnnaRpcError,
@@ -147,10 +150,50 @@ export function checklistToCardItems(checklist: TaskChecklistItem[]): TaskCardIt
     .map((it) => ({
       id: it.id,
       title: it.title,
+      ...(typeof it.summary === "string" && it.summary.trim() ? { summary: it.summary.trim() } : {}),
       checked: it.status === "done" || it.status === "review",
       updatedAt: it.updatedAt ?? Date.now(),
       ...(it.commitSha ? { commitSha: it.commitSha } : {}),
     }));
+}
+
+export type TodoChecklistSeed = string | { id?: string; title: string; summary?: string };
+
+export function normalizeTodoChecklistItems(
+  checklist?: readonly TodoChecklistSeed[] | null,
+): TaskCardItemDTO[] {
+  if (!Array.isArray(checklist) || checklist.length === 0) return [];
+  const now = Date.now();
+  const out: TaskCardItemDTO[] = [];
+  const usedIds = new Set<string>();
+  let seq = 1;
+  for (const raw of checklist) {
+    const title = (typeof raw === "string" ? raw : raw?.title ?? "").trim().slice(0, 200);
+    if (!title) continue;
+    const summary =
+      typeof raw === "object" && raw !== null && typeof raw.summary === "string"
+        ? raw.summary.trim().slice(0, 200)
+        : "";
+    let id =
+      typeof raw === "object" && raw !== null && typeof raw.id === "string" && raw.id.trim()
+        ? raw.id.trim()
+        : "";
+    if (!id || usedIds.has(id)) {
+      while (usedIds.has(`chk_${seq}`)) seq += 1;
+      id = `chk_${seq}`;
+      seq += 1;
+    }
+    usedIds.add(id);
+    out.push({
+      id,
+      title,
+      ...(summary ? { summary } : {}),
+      checked: false,
+      updatedAt: now,
+    });
+    if (out.length >= 30) break;
+  }
+  return out;
 }
 
 /**
@@ -252,6 +295,7 @@ function resolveWorktreeHeadBaseline(
         cwd: subAgent.worktreePath,
         stdout: "pipe",
         stderr: "ignore",
+        windowsHide: true,
       });
       if (res.exitCode === 0) {
         const sha = res.stdout.toString("utf8").trim();
@@ -316,7 +360,20 @@ export class TaskCardService {
   }
 
   public enrichCard(card: TaskCardDTO): TaskCardDTO {
-    if (!card.subAgentId) return card;
+    if (!card.subAgentId) {
+      if (card.status === "todo") {
+        return {
+          ...card,
+          ...(card.plannedIsolationMode && !card.isolationMode
+            ? { isolationMode: card.plannedIsolationMode }
+            : {}),
+          ...(card.plannedAllowedPaths?.length && !card.allowedPaths?.length
+            ? { allowedPaths: card.plannedAllowedPaths }
+            : {}),
+        };
+      }
+      return card;
+    }
     const sa = this.repos.subAgents.getById(card.subAgentId);
     if (!sa) return card;
     return this.mergeSlotMetadata(card, sa);
@@ -325,7 +382,9 @@ export class TaskCardService {
   private enrichCardList(cards: TaskCardDTO[]): TaskCardDTO[] {
     const saCache = new Map<string, SubAgentDTO | null>();
     return cards.map((card) => {
-      if (!card.subAgentId) return card;
+      if (!card.subAgentId) {
+        return this.enrichCard(card);
+      }
       let sa = saCache.get(card.subAgentId);
       if (sa === undefined) {
         sa = this.repos.subAgents.getById(card.subAgentId);
@@ -361,17 +420,277 @@ export class TaskCardService {
     return this.repos.taskCards.findActiveBySubAgent(subAgentId)?.id ?? null;
   }
 
-  /** Called from `LifecycleService.spawnSubAgent`. Standby workers without initial tasks, release-bound agents, or standing direct-chat companions skip creating an active `C-xxx` card. */
+  /**
+   * Creates a queued Todo-state `C-xxx` round card WITHOUT spawning an Agent, worktree, or CLI process.
+   * Users or ANNA can stack multiple Todo cards and launch them later individually or in batch ("一键开工").
+   */
+  public createTodoCard(input: {
+    projectId: string;
+    title: string;
+    goalSummary?: string | null;
+    specMd?: string | null;
+    kind?: TaskCardKind;
+    checklist?: readonly TodoChecklistSeed[];
+    roleId?: string | null;
+    workerCode?: string | null;
+    isolationMode?: IsolationMode | null;
+    cliDriver?: CliDriverId | null;
+    modelId?: string | null;
+    thinking?: ThinkingLevel | null;
+    allowedPaths?: string[];
+  }): TaskCardDTO {
+    const project = this.repos.projects.getById(input.projectId);
+    if (!project) {
+      throw new AnnaRpcError(
+        "NOT_FOUND",
+        `Project not found: ${input.projectId}`,
+        JSON_RPC_ERRORS.NOT_FOUND,
+      );
+    }
+    if (project.status === "archived") {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        `Cannot create Todo card on archived project ${project.name}`,
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+    const cleanTitle = input.title.trim().slice(0, 120);
+    if (!cleanTitle) {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        "Todo card title cannot be empty",
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+    const cleanGoal =
+      typeof input.goalSummary === "string" && input.goalSummary.trim()
+        ? input.goalSummary.trim().slice(0, 400)
+        : null;
+    const cleanSpec =
+      typeof input.specMd === "string" && input.specMd.trim()
+        ? input.specMd.trim().slice(0, 40_000)
+        : null;
+    const plannedIsolationMode = input.isolationMode ?? null;
+    const inferredKind: TaskCardKind =
+      input.kind ??
+      (project.botKind !== "dev"
+        ? project.botKind === "ops"
+          ? "ops"
+          : "non_code"
+        : plannedIsolationMode === "direct"
+          ? "research"
+          : "code");
+    const items = normalizeTodoChecklistItems(input.checklist);
+    const cleanAllowedPaths = (input.allowedPaths ?? [])
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .slice(0, 32);
+
+    const { seq, code } = this.repos.projects.allocateCardSeq(project.id);
+    const card = this.repos.taskCards.create({
+      projectId: project.id,
+      seq,
+      code,
+      subAgentId: null,
+      workerCode: "",
+      kind: inferredKind,
+      title: cleanTitle,
+      goalSummary: cleanGoal,
+      specMd: cleanSpec,
+      items,
+      status: "todo",
+      plannedRoleId: input.roleId?.trim() || null,
+      plannedWorkerCode: input.workerCode?.trim() || null,
+      plannedIsolationMode,
+      plannedAllowedPaths: cleanAllowedPaths.length > 0 ? cleanAllowedPaths : null,
+      cliDriver: input.cliDriver ?? null,
+      modelId: input.modelId?.trim() || null,
+      thinking: input.thinking ?? null,
+    });
+    const enriched = this.enrichCard(card);
+    this.journal.append({
+      type: "taskCard.created",
+      projectId: project.id,
+      payload: { card: enriched },
+    });
+    return enriched;
+  }
+
+  /** Updates an unstarted `todo` C-card in place (rejects non-todo cards). */
+  public updateTodoCard(input: {
+    cardId: string;
+    title?: string;
+    goalSummary?: string | null;
+    specMd?: string | null;
+    kind?: TaskCardKind;
+    checklist?: readonly TodoChecklistSeed[];
+    roleId?: string | null;
+    workerCode?: string | null;
+    isolationMode?: IsolationMode | null;
+    cliDriver?: CliDriverId | null;
+    modelId?: string | null;
+    thinking?: ThinkingLevel | null;
+    allowedPaths?: string[] | null;
+  }): TaskCardDTO {
+    const cur = this.repos.taskCards.getById(input.cardId);
+    if (!cur) {
+      throw new AnnaRpcError(
+        "NOT_FOUND",
+        `TaskCard ${input.cardId} not found`,
+        JSON_RPC_ERRORS.NOT_FOUND,
+      );
+    }
+    if (cur.status !== "todo") {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        `TaskCard ${cur.code} is in status "${cur.status}" and can no longer be edited as a Todo card`,
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+    const nextTitle =
+      input.title !== undefined ? input.title.trim().slice(0, 120) : undefined;
+    if (nextTitle !== undefined && !nextTitle) {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        "Todo card title cannot be empty",
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+    const cleanAllowedPaths =
+      input.allowedPaths === undefined
+        ? undefined
+        : input.allowedPaths === null
+          ? null
+          : input.allowedPaths.map((p) => p.trim()).filter(Boolean).slice(0, 32);
+
+    const updated = this.repos.taskCards.update(cur.id, {
+      ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+      ...(input.goalSummary !== undefined
+        ? {
+            goalSummary:
+              typeof input.goalSummary === "string" && input.goalSummary.trim()
+                ? input.goalSummary.trim().slice(0, 400)
+                : null,
+          }
+        : {}),
+      ...(input.specMd !== undefined
+        ? {
+            specMd:
+              typeof input.specMd === "string" && input.specMd.trim()
+                ? input.specMd.trim().slice(0, 40_000)
+                : null,
+          }
+        : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.checklist !== undefined
+        ? { items: normalizeTodoChecklistItems(input.checklist) }
+        : {}),
+      ...(input.roleId !== undefined
+        ? { plannedRoleId: input.roleId ? input.roleId.trim() || null : null }
+        : {}),
+      ...(input.workerCode !== undefined
+        ? { plannedWorkerCode: input.workerCode ? input.workerCode.trim() || null : null }
+        : {}),
+      ...(input.isolationMode !== undefined
+        ? { plannedIsolationMode: input.isolationMode ?? null }
+        : {}),
+      ...(cleanAllowedPaths !== undefined ? { plannedAllowedPaths: cleanAllowedPaths } : {}),
+      ...(input.cliDriver !== undefined ? { cliDriver: input.cliDriver ?? null } : {}),
+      ...(input.modelId !== undefined
+        ? { modelId: input.modelId ? input.modelId.trim() || null : null }
+        : {}),
+      ...(input.thinking !== undefined ? { thinking: input.thinking ?? null } : {}),
+    })!;
+    const enriched = this.enrichCard(updated);
+    this.journal.append({
+      type: "taskCard.updated",
+      projectId: cur.projectId,
+      payload: { card: enriched },
+    });
+    return enriched;
+  }
+
+  /** Discards an unstarted `todo` C-card (`todo` → `discarded`). */
+  public discardTodoCard(cardId: string, reason?: string): TaskCardDTO {
+    const cur = this.repos.taskCards.getById(cardId);
+    if (!cur) {
+      throw new AnnaRpcError(
+        "NOT_FOUND",
+        `TaskCard ${cardId} not found`,
+        JSON_RPC_ERRORS.NOT_FOUND,
+      );
+    }
+    if (cur.status !== "todo") {
+      throw new AnnaRpcError(
+        "INVALID_PARAMS",
+        `TaskCard ${cur.code} is in status "${cur.status}", not "todo"`,
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    }
+    const now = Date.now();
+    const note = reason?.trim() ? `[已取消待办] ${reason.trim()}` : null;
+    const updated = this.repos.taskCards.update(cur.id, {
+      status: "discarded",
+      archivedAt: now,
+      livePhase: null,
+      liveSummary: null,
+      ...(note ? { feedbackMd: this.appendCardNote(cur.feedbackMd, note) } : {}),
+    })!;
+    const enriched = this.enrichCard(updated);
+    this.journal.append({
+      type: "taskCard.updated",
+      projectId: cur.projectId,
+      payload: { card: enriched },
+    });
+    return enriched;
+  }
+
+  /** Called from `LifecycleService.spawnSubAgent`. Standby workers without initial tasks, release-bound agents, or standing direct-chat companions skip creating an active `C-xxx` card. When `existingTaskCardId` references a `todo` card, promotes that exact `C-xxx` card in place instead of allocating `C-xxx+1`. */
   public onWorkerSpawned(input: {
     project: ProjectRecord;
     subAgent: SubAgentDTO;
     standby?: boolean;
     cardBaseCommit?: string | null;
+    existingTaskCardId?: string | null;
   }): TaskCardDTO | null {
     const { project, subAgent, standby } = input;
     if (subAgent.activeReleaseId || isCompanionAgentLike(subAgent)) return null;
     const items = checklistToCardItems(subAgent.checklist ?? []);
-    if (standby && items.length === 0) return null;
+    if (standby && items.length === 0 && !input.existingTaskCardId) return null;
+
+    const cardBaseCommit = resolveWorktreeHeadBaseline(subAgent, input.cardBaseCommit);
+
+    if (input.existingTaskCardId) {
+      const existing = this.repos.taskCards.getById(input.existingTaskCardId);
+      if (existing && existing.projectId === project.id && existing.status === "todo") {
+        const promoted = this.repos.taskCards.update(existing.id, {
+          subAgentId: subAgent.id,
+          workerCode: subAgent.code,
+          kind: inferCardKind(project, subAgent),
+          status: "running",
+          livePhase: null,
+          liveSummary: null,
+          items: items.length > 0 ? items : existing.items,
+          cliDriver: subAgent.cliDriver,
+          modelId: subAgent.modelId ?? null,
+          thinking: subAgent.thinking ?? null,
+          branch: subAgent.branch,
+          baseCommit: subAgent.baseCommit,
+          headCommit: cardBaseCommit ?? subAgent.headCommit,
+          cardBaseCommit,
+          cardDiffAdd: cardBaseCommit ? 0 : null,
+          cardDiffDel: cardBaseCommit ? 0 : null,
+        })!;
+        const enrichedPromoted = this.enrichCard(promoted);
+        this.journal.append({
+          type: "taskCard.updated",
+          projectId: project.id,
+          subAgentId: subAgent.id,
+          payload: { card: enrichedPromoted },
+        });
+        return enrichedPromoted;
+      }
+    }
 
     let fromCardId: string | null = null;
     for (const refId of subAgent.handoffFromIds ?? []) {
@@ -382,7 +701,6 @@ export class TaskCardService {
       }
     }
 
-    const cardBaseCommit = resolveWorktreeHeadBaseline(subAgent, input.cardBaseCommit);
     const { seq, code } = this.repos.projects.allocateCardSeq(project.id);
     const card = this.repos.taskCards.create({
       projectId: project.id,
@@ -405,6 +723,13 @@ export class TaskCardService {
       cardBaseCommit,
       cardDiffAdd: cardBaseCommit ? 0 : null,
       cardDiffDel: cardBaseCommit ? 0 : null,
+      ...(subAgent.joinGroupId
+        ? {
+            joinGroupId: subAgent.joinGroupId,
+            joinExpectedCount: subAgent.joinExpectedCount ?? 1,
+            joinPolicy: subAgent.joinPolicy ?? "all_settled",
+          }
+        : {}),
     });
     const enriched = this.enrichCard(card);
     this.journal.append({
@@ -537,10 +862,58 @@ export class TaskCardService {
     freshSession?: boolean;
     newRound?: boolean;
     cardBaseCommit?: string | null;
+    existingTaskCardId?: string | null;
   }): TaskCardDTO {
     const { project, subAgent, titleHint, goalSummary, freshSession, newRound } = input;
     const items = checklistToCardItems(subAgent.checklist ?? []);
     const active = this.repos.taskCards.findActiveBySubAgent(subAgent.id);
+
+    if (input.existingTaskCardId) {
+      const existing = this.repos.taskCards.getById(input.existingTaskCardId);
+      if (existing && existing.projectId === project.id && existing.status === "todo") {
+        const prevCard = active ?? this.repos.taskCards.findLatestBySubAgent(subAgent.id);
+        const linkedFromCardId = freshSession ? null : prevCard ? prevCard.id : null;
+        const cardBaseCommit = resolveWorktreeHeadBaseline(subAgent, input.cardBaseCommit);
+        const promoted = this.repos.taskCards.update(existing.id, {
+          subAgentId: subAgent.id,
+          workerCode: subAgent.code,
+          fromCardId: linkedFromCardId,
+          kind: inferCardKind(project, subAgent),
+          status: "running",
+          livePhase: null,
+          liveSummary: null,
+          items: items.length > 0 ? items : existing.items,
+          goalSummary:
+            goalSummary !== undefined
+              ? goalSummary
+              : (existing.goalSummary ?? subAgent.taskSummary ?? null),
+          cliDriver: subAgent.cliDriver,
+          modelId: subAgent.modelId ?? null,
+          thinking: subAgent.thinking ?? null,
+          branch: subAgent.branch,
+          baseCommit: subAgent.baseCommit,
+          headCommit: cardBaseCommit ?? subAgent.headCommit,
+          cardBaseCommit,
+          cardDiffAdd: cardBaseCommit ? 0 : null,
+          cardDiffDel: cardBaseCommit ? 0 : null,
+        })!;
+        this.archiveSlotZombies({
+          projectId: project.id,
+          subAgent,
+          keepCardId: promoted.id,
+          supersededByCode: promoted.code,
+          includeRunningOrBlocked: Boolean(freshSession || newRound),
+        });
+        const enrichedPromoted = this.enrichCard(promoted);
+        this.journal.append({
+          type: "taskCard.updated",
+          projectId: project.id,
+          subAgentId: subAgent.id,
+          payload: { card: enrichedPromoted },
+        });
+        return enrichedPromoted;
+      }
+    }
 
     if (active && !freshSession && !newRound) {
       const clearRecoveryFeedback = isRecoveringFromFailureOrBlocked(active);
@@ -603,6 +976,13 @@ export class TaskCardService {
       cardBaseCommit,
       cardDiffAdd: cardBaseCommit ? 0 : null,
       cardDiffDel: cardBaseCommit ? 0 : null,
+      ...(subAgent.joinGroupId
+        ? {
+            joinGroupId: subAgent.joinGroupId,
+            joinExpectedCount: subAgent.joinExpectedCount ?? 1,
+            joinPolicy: subAgent.joinPolicy ?? "all_settled",
+          }
+        : {}),
     });
     // Auto-archive stale `failed` / `waiting` / `blocked` / `running` zombie cards on this slot
     // with `superseded by C-xxx+1`, while protecting unmerged `review` cards awaiting preview.
@@ -1523,7 +1903,7 @@ export class TaskCardService {
     };
 
     for (const card of allCards) {
-      if (SEALED_CARD_STATUSES.has(card.status)) continue;
+      if (SEALED_CARD_STATUSES.has(card.status) || card.status === "todo") continue;
 
       // Rule 2: Older failed/blocked card on a slot that already has a newer merged card.
       if (card.subAgentId && (card.status === "failed" || card.status === "blocked")) {

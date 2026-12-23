@@ -540,6 +540,7 @@ export class RemoteService {
       device,
       deviceToken,
       lanUrl: cfg.lanEnabled ? (cfg.lanUrls[0] ?? null) : null,
+      ...(cfg.lanEnabled && cfg.lanUrls.length > 0 ? { lanUrls: cfg.lanUrls } : {}),
       relayUrl: orderedRelays[0] ?? null,
       ...(orderedRelays.length > 0 ? { relayUrls: orderedRelays } : {}),
     };

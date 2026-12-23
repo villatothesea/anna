@@ -12,6 +12,8 @@ export interface AnnaPaths {
   endpointCmdPath: string;
   dataDir: string;
   dbPath: string;
+  /** Cold-archive directory (`~/.anna/archive/messages-YYYY-MM.jsonl.gz`). */
+  archiveDir: string;
   logsDir: string;
   runtimeDir: string;
   globalSandboxDir: string;
@@ -30,13 +32,53 @@ export interface AnnaPaths {
   toolsDir: string;
 }
 
+export function resolveDefaultHostAnnaHome(): string {
+  return resolve(join(process.env.USERPROFILE ?? homedir(), ".anna"));
+}
+
+export function isSameAnnaHomePath(a: string, b: string): boolean {
+  const normalize = (p: string): string => {
+    const resolved = resolve(p).replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(a) === normalize(b);
+}
+
+export function isAutomatedTestRuntime(): boolean {
+  if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") return true;
+  if (process.env.BUN_TEST || process.env.VITEST || process.env.JEST_WORKER_ID) return true;
+  if (
+    typeof Bun !== "undefined" &&
+    typeof Bun.main === "string" &&
+    /\.test\.[cm]?[jt]sx?$/i.test(Bun.main)
+  ) {
+    return true;
+  }
+  if (process.argv.some((a) => a === "test" || /\.test\.[cm]?[jt]sx?$/i.test(a))) {
+    return true;
+  }
+  return false;
+}
+
 export function resolveAnnaPaths(annaHomeOverride?: string): AnnaPaths {
-  const baseHome =
-    annaHomeOverride ??
-    process.env.ANNA_HOME ??
-    join(process.env.USERPROFILE ?? homedir(), ".anna");
+  const trimmedOverride =
+    typeof annaHomeOverride === "string" ? annaHomeOverride.trim() : "";
+  const trimmedEnv =
+    typeof process.env.ANNA_HOME === "string" ? process.env.ANNA_HOME.trim() : "";
+  const defaultHostHome = resolveDefaultHostAnnaHome();
+
+  if (!trimmedOverride && isAutomatedTestRuntime()) {
+    if (!trimmedEnv || isSameAnnaHomePath(trimmedEnv, defaultHostHome)) {
+      throw new Error(
+        `[resolveAnnaPaths] Refusing to fall back to host production ANNA_HOME "${defaultHostHome}" inside an automated test runtime. Pass an explicit isolated annaHome directory.`,
+      );
+    }
+  }
+
+  const baseHome = trimmedOverride || trimmedEnv || defaultHostHome;
   const annaHome = resolve(baseHome);
   const dataDir = join(annaHome, "data");
+  const archiveDir = join(annaHome, "archive");
   const logsDir = join(annaHome, "logs");
   const runtimeDir = join(annaHome, "runtime");
   const globalSandboxDir = join(annaHome, "sandbox", "global");
@@ -58,6 +100,7 @@ export function resolveAnnaPaths(annaHomeOverride?: string): AnnaPaths {
     endpointCmdPath: join(annaHome, "endpoint.cmd"),
     dataDir,
     dbPath: join(dataDir, "anna.sqlite"),
+    archiveDir,
     logsDir,
     runtimeDir,
     globalSandboxDir,
@@ -100,6 +143,7 @@ export function ensureAnnaDirectories(paths: AnnaPaths): void {
   for (const dir of [
     paths.annaHome,
     paths.dataDir,
+    paths.archiveDir,
     paths.logsDir,
     paths.runtimeDir,
     paths.globalSandboxDir,

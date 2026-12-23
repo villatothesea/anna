@@ -91,7 +91,7 @@ describe("T93 Wave 1 O-P0-2: Global memory KV-Cache preservation, FTS5/CJK searc
       );
     }
 
-    const prompt = buildAnnaGlobalSystemPrompt({ globalMemory: items, userName: "Alex" });
+    const prompt = buildAnnaGlobalSystemPrompt({ globalMemory: items, userName: "VILLA" });
     // Every single one of the 20 redlines must be present (no 15-item silent truncation)
     for (let i = 1; i <= 20; i++) {
       expect(prompt).toContain(`全局红线第 ${i} 条`);
@@ -126,7 +126,7 @@ describe("T93 Wave 1 O-P0-2: Global memory KV-Cache preservation, FTS5/CJK searc
     });
     expect(t1.isFreshSnapshot).toBe(true);
     expect(t1.memoryDeltaBlock).toBeNull();
-    const sysPromptT1 = buildAnnaGlobalSystemPrompt({ globalMemory: t1.prefixMemory, userName: "Alex" });
+    const sysPromptT1 = buildAnnaGlobalSystemPrompt({ globalMemory: t1.prefixMemory, userName: "VILLA" });
     t1.commit("sid-kv-1");
 
     // Mid-session mutation: add g3, update g2, deactivate g1
@@ -143,7 +143,7 @@ describe("T93 Wave 1 O-P0-2: Global memory KV-Cache preservation, FTS5/CJK searc
       liveVersion: 4,
     });
     expect(t2.isFreshSnapshot).toBe(false);
-    const sysPromptT2 = buildAnnaGlobalSystemPrompt({ globalMemory: t2.prefixMemory, userName: "Alex" });
+    const sysPromptT2 = buildAnnaGlobalSystemPrompt({ globalMemory: t2.prefixMemory, userName: "VILLA" });
     expect(sysPromptT2).toBe(sysPromptT1); // 100% byte-identical KV-Cache prefix!
     expect(t2.memoryDeltaBlock).toContain('<memory_delta base_version="1" current_version="4">');
     expect(t2.memoryDeltaBlock).toContain("+ [FACT] [g3] 本地主端口为 48219");

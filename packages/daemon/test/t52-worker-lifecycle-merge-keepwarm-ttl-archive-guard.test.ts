@@ -105,6 +105,7 @@ describe("T52: Worker Lifecycle — Merge/Archive Decoupling, Idle TTL Auto-Arch
       const merge1 = await callMcpTool(env.httpUrl, annaToken, "anna_trigger_merge", {
         subAgentId: spawned.id,
         skipVerify: true,
+        userConfirmed: true,
       });
       expect(merge1.isError).toBe(false);
       expect(merge1.json?.merged).toBe(true);
@@ -146,6 +147,7 @@ describe("T52: Worker Lifecycle — Merge/Archive Decoupling, Idle TTL Auto-Arch
         subAgentId: spawned.id,
         skipVerify: true,
         postMerge: "archive",
+        userConfirmed: true,
       });
       expect(merge2.isError).toBe(false);
       expect(merge2.json?.merged).toBe(true);

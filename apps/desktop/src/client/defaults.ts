@@ -1,4 +1,12 @@
 import {
+  CLI_DRIVER_IDS,
+  CLI_OFFICIAL_URLS,
+  DEFAULT_CLI_PRICING as SHARED_DEFAULT_CLI_PRICING,
+  resolveCliWorkModes,
+  resolveDefaultCliWorkMode,
+} from "../../../../packages/shared/src/domain";
+import { CLI_PROVIDER_DISPLAY_NAMES } from "../../../../packages/shared/src/quota";
+import {
   normalizeOrchestrationSettings,
   normalizeQuotaDisplayConfig,
   type AnnaSettings,
@@ -7,47 +15,23 @@ import {
   type CliDriverId,
   type CliPricingEntry,
   type CliPricingTable,
+  type CliProviderConfig,
   type GlobalOrchestratorState,
   type IdeId,
   type ModelSelection,
   type Project,
 } from "./types";
 
-/** Mirrors backend `DEFAULT_CLI_PRICING` in packages/shared/src/domain.ts (USD per 1M tokens). */
-export const DEFAULT_CLI_PRICING: Readonly<Record<CliDriverId, CliPricingEntry>> = {
-  claude: {
-    inputPerMillion: 3.0,
-    outputPerMillion: 15.0,
-    cacheReadPerMillion: 0.3,
-    cacheWritePerMillion: 3.75,
-  },
-  antigravity: {
-    inputPerMillion: 1.25,
-    outputPerMillion: 10.0,
-    cacheReadPerMillion: 0.3125,
-    cacheWritePerMillion: 1.25,
-  },
-  codex: {
-    inputPerMillion: 2.5,
-    outputPerMillion: 10.0,
-    cacheReadPerMillion: 0.25,
-    cacheWritePerMillion: 0,
-  },
-  opencode: {
-    inputPerMillion: 3.0,
-    outputPerMillion: 15.0,
-    cacheReadPerMillion: 0.3,
-    cacheWritePerMillion: 3.75,
-  },
-};
+/** Single source of truth mirroring `DEFAULT_CLI_PRICING` in packages/shared/src/domain.ts (USD per 1M tokens). */
+export const DEFAULT_CLI_PRICING: Readonly<Record<CliDriverId, CliPricingEntry>> =
+  SHARED_DEFAULT_CLI_PRICING;
 
 export function createDefaultCliPricing(): CliPricingTable {
-  return {
-    claude: { ...DEFAULT_CLI_PRICING.claude },
-    antigravity: { ...DEFAULT_CLI_PRICING.antigravity },
-    codex: { ...DEFAULT_CLI_PRICING.codex },
-    opencode: { ...DEFAULT_CLI_PRICING.opencode },
-  };
+  const out: CliPricingTable = {};
+  for (const id of CLI_DRIVER_IDS) {
+    out[id] = { ...DEFAULT_CLI_PRICING[id] };
+  }
+  return out;
 }
 
 export const BOT_KIND_DEFAULTS: Record<
@@ -112,12 +96,56 @@ export function createInitialBotGroups(): BotGroup[] {
   return [];
 }
 
-export const CLI_DISPLAY_NAME: Record<CliDriverId, string> = {
-  claude: "Claude Code",
-  antigravity: "Antigravity",
-  codex: "Codex",
-  opencode: "OpenCode",
+export const CLI_DISPLAY_NAME: Readonly<Record<CliDriverId, string>> = CLI_PROVIDER_DISPLAY_NAMES;
+
+const INITIAL_PROVIDER_SPECS: Readonly<
+  Record<
+    CliDriverId,
+    {
+      tier: "primary" | "optional";
+      protocol: "ACP" | "stream-json";
+      defaultThinking: CliProviderConfig["defaultThinking"];
+      defaultContext: CliProviderConfig["defaultContext"];
+    }
+  >
+> = {
+  antigravity: { tier: "primary", protocol: "ACP", defaultThinking: "high", defaultContext: "1m" },
+  claude: { tier: "primary", protocol: "stream-json", defaultThinking: "high", defaultContext: "1m" },
+  codex: { tier: "optional", protocol: "stream-json", defaultThinking: "high", defaultContext: "200k" },
+  devin: { tier: "optional", protocol: "ACP", defaultThinking: "medium", defaultContext: "200k" },
+  gemini: { tier: "optional", protocol: "ACP", defaultThinking: "high", defaultContext: "1m" },
+  grok: { tier: "optional", protocol: "ACP", defaultThinking: "high", defaultContext: "200k" },
+  kimi: { tier: "optional", protocol: "ACP", defaultThinking: "medium", defaultContext: "200k" },
+  minimax: { tier: "optional", protocol: "ACP", defaultThinking: "high", defaultContext: "200k" },
+  omp: { tier: "optional", protocol: "ACP", defaultThinking: "high", defaultContext: "200k" },
+  opencode: { tier: "optional", protocol: "ACP", defaultThinking: "medium", defaultContext: "200k" },
+  pi: { tier: "optional", protocol: "stream-json", defaultThinking: "medium", defaultContext: "200k" },
+  qwen: { tier: "optional", protocol: "ACP", defaultThinking: "medium", defaultContext: "200k" },
 };
+
+export function createCleanProviderStub(id: CliDriverId): CliProviderConfig {
+  const spec = INITIAL_PROVIDER_SPECS[id];
+  return {
+    id,
+    name: CLI_DISPLAY_NAME[id] ?? id,
+    tier: spec.tier,
+    binaryPath: "",
+    version: "detecting...",
+    protocol: spec.protocol,
+    healthy: false,
+    enabled: false,
+    extraArgs: "",
+    defaultModelId: "",
+    defaultThinking: spec.defaultThinking,
+    defaultContext: spec.defaultContext,
+    defaultFast: false,
+    defaultModeId: resolveDefaultCliWorkMode(id),
+    modes: resolveCliWorkModes(id),
+    models: [],
+    accounts: [],
+    officialUrl: CLI_OFFICIAL_URLS[id],
+  };
+}
 
 export const IDE_DISPLAY_NAME: Record<IdeId, string> = {
   vscode: "VS Code",
@@ -148,76 +176,7 @@ export function createCleanSettings(): AnnaSettings {
       fast: false,
     },
     favoriteModels: [],
-    providers: [
-      {
-        id: "antigravity",
-        name: "Antigravity",
-        tier: "primary",
-        binaryPath: "",
-        version: "detecting...",
-        protocol: "ACP",
-        healthy: false,
-        enabled: false,
-        extraArgs: "",
-        defaultModelId: "",
-        defaultThinking: "high",
-        defaultContext: "1m",
-        defaultFast: false,
-        models: [],
-        accounts: [],
-      },
-      {
-        id: "claude",
-        name: "Claude Code",
-        tier: "primary",
-        binaryPath: "",
-        version: "detecting...",
-        protocol: "stream-json",
-        healthy: false,
-        enabled: false,
-        extraArgs: "",
-        defaultModelId: "",
-        defaultThinking: "high",
-        defaultContext: "1m",
-        defaultFast: false,
-        models: [],
-        accounts: [],
-      },
-      {
-        id: "codex",
-        name: "Codex",
-        tier: "optional",
-        binaryPath: "",
-        version: "detecting...",
-        protocol: "stream-json",
-        healthy: false,
-        enabled: false,
-        extraArgs: "",
-        defaultModelId: "",
-        defaultThinking: "high",
-        defaultContext: "200k",
-        defaultFast: false,
-        models: [],
-        accounts: [],
-      },
-      {
-        id: "opencode",
-        name: "OpenCode",
-        tier: "optional",
-        binaryPath: "",
-        version: "detecting...",
-        protocol: "ACP",
-        healthy: false,
-        enabled: false,
-        extraArgs: "",
-        defaultModelId: "",
-        defaultThinking: "medium",
-        defaultContext: "200k",
-        defaultFast: false,
-        models: [],
-        accounts: [],
-      },
-    ],
+    providers: CLI_DRIVER_IDS.map((id) => createCleanProviderStub(id)),
     hooks: [],
     schedules: [],
     guardrails: {

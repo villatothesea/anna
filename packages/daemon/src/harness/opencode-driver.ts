@@ -12,6 +12,20 @@ import { composeTurnInput } from "./turn-input.ts";
 import { opencodeUsage, resolveTurnCostUsd, sumUsage } from "./usage.ts";
 import { awaitProcessExitAndDrain } from "./process-exit-drain.ts";
 
+export function buildOpenCodeRunArgs(req: Pick<AgentTurnRequest, "cwd" | "forkFromSid" | "externalSid" | "workMode">): string[] {
+  const args: string[] = ["run", "--format", "json", "--dir", req.cwd];
+  const mode = (req.workMode ?? "").trim().toLowerCase();
+  if (mode === "build" || mode === "plan") {
+    args.push("--agent", mode);
+  }
+  if (req.forkFromSid) {
+    args.push("--session", req.forkFromSid, "--fork");
+  } else if (req.externalSid) {
+    args.push("--session", req.externalSid);
+  }
+  return args;
+}
+
 export class OpenCodeCliDriver implements AgentTurnDriver {
   public readonly id = "opencode" as const;
   private readonly jsonl = new JsonlStore();
@@ -46,12 +60,7 @@ export class OpenCodeCliDriver implements AgentTurnDriver {
       });
       const promptText = composed.text;
 
-      const args: string[] = ["run", "--format", "json", "--dir", req.cwd];
-      if (req.forkFromSid) {
-        args.push("--session", req.forkFromSid, "--fork");
-      } else if (req.externalSid) {
-        args.push("--session", req.externalSid);
-      }
+      const args = buildOpenCodeRunArgs(req);
 
       const env: Record<string, string> = {
         ...req.env,
@@ -73,9 +82,12 @@ export class OpenCodeCliDriver implements AgentTurnDriver {
         windowsHide: true,
       });
 
+      const turnGuardKey = `${req.processGuardKey}:opencode-turn:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       req.processRegistry.attach(req.processGuardKey, proc.pid);
+      req.processRegistry.attach(turnGuardKey, proc.pid);
 
       let aborted = false;
+      let stdoutReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       const onAbort = () => {
         aborted = true;
         try {
@@ -83,8 +95,11 @@ export class OpenCodeCliDriver implements AgentTurnDriver {
         } catch {
           // ignore
         }
+        void req.processRegistry.kill(turnGuardKey).catch(() => {});
+        void stdoutReader?.cancel().catch(() => {});
       };
       req.signal?.addEventListener("abort", onAbort, { once: true });
+      if (req.signal?.aborted) onAbort();
 
       try {
         void Promise.resolve(proc.stdin.write(promptText)).catch(() => {});
@@ -100,7 +115,6 @@ export class OpenCodeCliDriver implements AgentTurnDriver {
 
       const decoder = new TextDecoder();
       let buf = "";
-      let stdoutReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       const parseCallbacks = {
         onSession: (sid: string) => {
           sessionId = sid;
@@ -164,6 +178,12 @@ export class OpenCodeCliDriver implements AgentTurnDriver {
         },
       });
       req.signal?.removeEventListener("abort", onAbort);
+      req.processRegistry.untrack(req.processGuardKey, proc.pid);
+      if (aborted) {
+        await req.processRegistry.kill(turnGuardKey).catch(() => {});
+      } else {
+        req.processRegistry.untrack(turnGuardKey, proc.pid);
+      }
 
       if (exitCode !== 0 && stderrText.trim() && !aborted) {
         req.onEvent({ type: "log", log: makeLog("err", stderrText.trim().slice(0, 300)) });

@@ -3,8 +3,10 @@ import { createAnnaClient, createAnnaStore } from "./annaClient";
 import {
   buildDaemonLaunchArgs,
   createDaemonRespawnWatchdog,
+  DAEMON_LOCK_ACTIVE_FRESHNESS_MS,
   DAEMON_RESPAWN_COOLDOWN_MS,
   DAEMON_RESPAWN_MAX_COOLDOWN_MS,
+  isDaemonLockActive,
 } from "./daemonLauncher";
 import type { AnnaClient, DaemonConnectionState } from "./types";
 
@@ -416,4 +418,55 @@ test("daemonLauncher: self-heal goes through the detached launcher; failed respa
   watchdog.reset();
   expect(await watchdog.ensureDaemonRunning()).toBe(true);
   expect(spawns).toBe(expected.length + 2);
+});
+
+test("C-286: watchdog honors fresh annad.lock (starting/running) to block duplicate WMI spawn", async () => {
+  const nowMs = 1_700_000_000_000;
+  // Fresh starting lock (t=1.5s) -> active
+  expect(
+    isDaemonLockActive(
+      { pid: 4321, state: "starting", acquiredAt: nowMs - 1_500, heartbeatAt: nowMs - 1_500 },
+      nowMs,
+    ),
+  ).toBe(true);
+  // Stale lock beyond freshness window -> inactive (self-heal allowed)
+  expect(
+    isDaemonLockActive(
+      {
+        pid: 4321,
+        state: "starting",
+        acquiredAt: nowMs - DAEMON_LOCK_ACTIVE_FRESHNESS_MS - 500,
+        heartbeatAt: nowMs - DAEMON_LOCK_ACTIVE_FRESHNESS_MS - 500,
+      },
+      nowMs,
+    ),
+  ).toBe(false);
+  expect(isDaemonLockActive(null, nowMs)).toBe(false);
+
+  let lockHeld = true;
+  let healthCalls = 0;
+  let spawnCalls = 0;
+  const watchdog = createDaemonRespawnWatchdog({
+    isEligible: () => true,
+    hasActiveLock: async () => lockHeld,
+    probeHealth: async () => {
+      healthCalls += 1;
+      return false;
+    },
+    spawnDaemon: async () => {
+      spawnCalls += 1;
+      return true;
+    },
+  });
+
+  // While annad.lock is fresh, watchdog skips BOTH health probe and WMI spawn without penalizing cooldown
+  expect(await watchdog.ensureDaemonRunning()).toBe(false);
+  expect(healthCalls).toBe(0);
+  expect(spawnCalls).toBe(0);
+
+  // Once lock is gone / stale, watchdog probes and respawns immediately
+  lockHeld = false;
+  expect(await watchdog.ensureDaemonRunning()).toBe(true);
+  expect(healthCalls).toBe(1);
+  expect(spawnCalls).toBe(1);
 });

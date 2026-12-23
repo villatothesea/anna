@@ -1,11 +1,13 @@
 import {
   AnnaRpcError,
+  CLI_DRIVER_IDS,
   findEffectiveProjectRole,
   isUiFrontendWorkerTarget,
   JSON_RPC_ERRORS,
   normalizeIsolationMode,
   normalizeOrchestrationSettings,
   resolveEffectiveProjectRoles,
+  selectNearestEnabledProjectRole,
   type AnnaSettingsDTO,
   type CliDriverId,
   type EffectiveProjectRoleDTO,
@@ -14,7 +16,10 @@ import {
   type RoleRoutingDecisionDTO,
   type ThinkingLevel,
 } from "@anna/shared";
+
+export { selectNearestEnabledProjectRole };
 import type { ProjectRecord, Repositories } from "../db/repos/index.ts";
+import type { ModelCooldownLedger } from "./model-cooldown-ledger.ts";
 import { evaluateConcurrency } from "./orchestration-policy.ts";
 
 export const TEAM_MEMBER_ADD_FINGERPRINT_PREFIX = "team_member_add:";
@@ -40,6 +45,8 @@ export interface ResolveWorkerSpawnRoutingInput {
   gitReady: boolean;
   /** Optional CLI supply snapshot so uninstalled CLIs are also skipped automatically. */
   cliSupply?: readonly CliSupplyAvailabilityItem[] | null;
+  /** Orchestration V2: Optional runtime 429 cooldown ledger so cooling models skip directly to fallback. */
+  modelCooldownLedger?: ModelCooldownLedger;
   /** When true (user-approved override via decision card), honor the requested role even if outside `project.enabledRoles`. */
   allowUnselectedRole?: boolean;
 }
@@ -52,12 +59,12 @@ export interface ResolvedWorkerSpawnRouting {
   thinking: ThinkingLevel | null;
   resolvedRolePrompt: string | null;
   fallbackReason: string | null;
-  fallbackKind: "concurrency" | "cli_unavailable" | "role_soft_fallback" | null;
+  fallbackKind: "concurrency" | "cli_unavailable" | "role_soft_fallback" | "cooldown" | null;
   suggestedCodePrefix: string | null;
   decision: RoleRoutingDecisionDTO;
 }
 
-const CLI_FALLBACK_ORDER: readonly CliDriverId[] = ["antigravity", "claude", "codex", "opencode"];
+const CLI_FALLBACK_ORDER: readonly CliDriverId[] = CLI_DRIVER_IDS;
 
 function defaultProjectCli(project: Pick<ProjectRecord, "modelConfig" | "orchestratorCli">): CliDriverId {
   return project.modelConfig?.cli ?? project.modelConfig?.provider ?? project.orchestratorCli;
@@ -159,53 +166,6 @@ export function assertProjectTeamMemberAllowed(_input: {
 }
 
 /**
- * Selects the nearest enabled role inside a project's `enabledRoles` roster when a requested role
- * is not explicitly selected on the project. Preserves read-only vs writable safety first, then
- * matches isolationMode, overlapping groupIds, and general-purpose fallback roles.
- */
-export function selectNearestEnabledProjectRole(
-  enabledRoles: readonly EffectiveProjectRoleDTO[],
-  requested: EffectiveProjectRoleDTO,
-): EffectiveProjectRoleDTO | null {
-  if (enabledRoles.length === 0) return null;
-  const requestedGroups = new Set(requested.groupIds);
-  const requestedWritable = requested.toolPolicy.allowWriteFiles;
-
-  let best: EffectiveProjectRoleDTO = enabledRoles[0]!;
-  let bestScore = -Infinity;
-
-  for (const cand of enabledRoles) {
-    let score = 0;
-    // Safety-first: strongly prefer matching write capability (never escalate read-only if a read-only role exists)
-    if (cand.toolPolicy.allowWriteFiles === requestedWritable) {
-      score += 100;
-    } else if (!requestedWritable && cand.toolPolicy.allowWriteFiles) {
-      score -= 40;
-    }
-    if (cand.isolationMode === requested.isolationMode) {
-      score += 30;
-    }
-    for (const gid of cand.groupIds) {
-      if (requestedGroups.has(gid)) score += 15;
-    }
-    if (requestedWritable && cand.code.toUpperCase() === "WORKER") {
-      score += 10;
-    }
-    if (
-      !requestedWritable &&
-      (cand.code.toUpperCase() === "ARCH-AUDITOR" || cand.code.toUpperCase() === "REVIEWER")
-    ) {
-      score += 10;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = cand;
-    }
-  }
-  return best;
-}
-
-/**
  * Deterministic three-tier worker routing & concurrency/CLI-availability fallback engine:
  *   1. Team Whitelist Hard Guardrail when `project.activeTeamId` is set (C-122)
  *   2. Project Roster (`enabledRoles` + `roleOverrides`) -> Global Role Profile (`role_profiles`)
@@ -245,7 +205,7 @@ export function resolveWorkerSpawnRouting(
     let thinking: ThinkingLevel | null = requestedThinking;
     let fallbackTriggered = false;
     let fallbackReason: string | null = null;
-    let fallbackKind: "concurrency" | "cli_unavailable" | "role_soft_fallback" | null = null;
+    let fallbackKind: "concurrency" | "cli_unavailable" | "role_soft_fallback" | "cooldown" | null = null;
 
     const avail = checkCliAvailability(requestedCli, fullSettings, cliSupply);
     if (!avail.ok) {
@@ -377,7 +337,7 @@ export function resolveWorkerSpawnRouting(
   let resolvedModel: RoleModelTargetDTO = { ...requestedModel };
   let fallbackTriggered = roleFallbackNote !== null;
   let fallbackReason: string | null = roleFallbackNote;
-  let fallbackKind: "concurrency" | "cli_unavailable" | "role_soft_fallback" | null =
+  let fallbackKind: "concurrency" | "cli_unavailable" | "role_soft_fallback" | "cooldown" | null =
     roleFallbackNote ? "role_soft_fallback" : null;
   let activeCountForPrimaryModel: number | undefined;
   let concurrencyLimitForPrimaryModel: number | null = null;
@@ -407,6 +367,33 @@ export function resolveWorkerSpawnRouting(
           `[annad] [RoleRouting] 首选 CLI ${requestedModel.cli} ${primaryAvail.reason}，且未找到其他已启用 CLI，继续按原配置尝试。`,
         );
       }
+    }
+  }
+
+  // Step 1.5 (Orch V2): Skip models currently in runtime 429 cooldown ledger
+  if (input.modelCooldownLedger?.isCoolingDown(resolvedModel.cli, resolvedModel.modelId)) {
+    const disabledClis = new Set<CliDriverId>();
+    for (const c of CLI_FALLBACK_ORDER) {
+      if (!checkCliAvailability(c, fullSettings, cliSupply).ok) {
+        disabledClis.add(c);
+      }
+    }
+    const cooledFallback = input.modelCooldownLedger.selectAvailableFallback({
+      current: {
+        cli: resolvedModel.cli,
+        modelId: resolvedModel.modelId,
+        thinking: resolvedModel.thinking,
+      },
+      roleFallback: role.fallbackModel,
+      disabledClis,
+    });
+    if (cooledFallback) {
+      const prevSpec = `${resolvedModel.cli}:${resolvedModel.modelId}`;
+      resolvedModel = { ...cooledFallback };
+      fallbackTriggered = true;
+      fallbackKind = "cooldown";
+      fallbackReason = `模型 ${prevSpec} 处于 429 冷却期，角色 ${role.code} 已自动切换至备选模型 ${resolvedModel.cli}:${resolvedModel.modelId} (${resolvedModel.thinking})`;
+      console.info(`[annad] [RoleRouting] ${fallbackReason}`);
     }
   }
 

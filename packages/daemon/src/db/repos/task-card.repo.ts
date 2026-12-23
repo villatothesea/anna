@@ -1,5 +1,7 @@
 import type {
   CliDriverId,
+  IsolationMode,
+  JoinGroupPolicy,
   TaskCardChannelReleaseEntryDTO,
   TaskCardCommitEntryDTO,
   TaskCardDTO,
@@ -24,11 +26,19 @@ interface TaskCardRow {
   kind: TaskCardKind;
   title: string;
   goal_summary: string | null;
+  spec_md?: string | null;
   items_json: string;
   feedback_md: string | null;
   status: TaskCardStatus;
   live_phase: TaskCardLivePhase | null;
   live_summary: string | null;
+  planned_role_id?: string | null;
+  planned_worker_code?: string | null;
+  planned_isolation_mode?: IsolationMode | null;
+  planned_allowed_paths_json?: string | null;
+  join_group_id?: string | null;
+  join_expected_count?: number | null;
+  join_policy?: string | null;
   cli_driver: CliDriverId | null;
   model_id: string | null;
   thinking: ThinkingLevel | null;
@@ -76,11 +86,25 @@ export class TaskCardRepo {
       kind: row.kind ?? "code",
       title: row.title,
       goalSummary: row.goal_summary ?? null,
+      ...(row.spec_md !== undefined && row.spec_md !== null ? { specMd: row.spec_md } : {}),
       items: safeJsonParse<TaskCardItemDTO[]>(row.items_json, []),
       feedbackMd: row.feedback_md ?? null,
       status: row.status,
       livePhase: row.live_phase ?? null,
       liveSummary: row.live_summary ?? null,
+      ...(row.planned_role_id ? { plannedRoleId: row.planned_role_id } : {}),
+      ...(row.planned_worker_code ? { plannedWorkerCode: row.planned_worker_code } : {}),
+      ...(row.planned_isolation_mode ? { plannedIsolationMode: row.planned_isolation_mode } : {}),
+      ...(row.planned_allowed_paths_json
+        ? { plannedAllowedPaths: safeJsonParse<string[]>(row.planned_allowed_paths_json, []) }
+        : {}),
+      ...(row.join_group_id?.trim() ? { joinGroupId: row.join_group_id.trim() } : {}),
+      ...(typeof row.join_expected_count === "number" && row.join_expected_count > 0
+        ? { joinExpectedCount: row.join_expected_count }
+        : {}),
+      ...(row.join_policy === "fail_fast" || row.join_policy === "all_settled"
+        ? { joinPolicy: row.join_policy as JoinGroupPolicy }
+        : {}),
       ...(row.cli_driver ? { cliDriver: row.cli_driver } : {}),
       ...(row.model_id !== null && row.model_id !== undefined ? { modelId: row.model_id } : {}),
       ...(row.thinking !== null && row.thinking !== undefined ? { thinking: row.thinking } : {}),
@@ -223,7 +247,7 @@ export class TaskCardRepo {
     const activeRows = this.sqlite.db
       .query(
         `SELECT * FROM task_cards
-          WHERE status IN ('running', 'blocked', 'waiting', 'review', 'failed', 'releasing', 'merged_unreleased')
+          WHERE status IN ('todo', 'running', 'blocked', 'waiting', 'review', 'failed', 'releasing', 'merged_unreleased')
           ORDER BY updated_at DESC, seq DESC`,
       )
       .all() as TaskCardRow[];
@@ -233,7 +257,7 @@ export class TaskCardRepo {
         ? (this.sqlite.db
             .query(
               `SELECT * FROM task_cards
-                WHERE status NOT IN ('running', 'blocked', 'waiting', 'review', 'failed', 'releasing', 'merged_unreleased')
+                WHERE status NOT IN ('todo', 'running', 'blocked', 'waiting', 'review', 'failed', 'releasing', 'merged_unreleased')
                 ORDER BY updated_at DESC, seq DESC
                 LIMIT ?`,
             )
@@ -277,11 +301,19 @@ export class TaskCardRepo {
     kind?: TaskCardKind;
     title: string;
     goalSummary?: string | null;
+    specMd?: string | null;
     items?: TaskCardItemDTO[];
     feedbackMd?: string | null;
     status?: TaskCardStatus;
     livePhase?: TaskCardLivePhase | null;
     liveSummary?: string | null;
+    plannedRoleId?: string | null;
+    plannedWorkerCode?: string | null;
+    plannedIsolationMode?: IsolationMode | null;
+    plannedAllowedPaths?: string[] | null;
+    joinGroupId?: string | null;
+    joinExpectedCount?: number | null;
+    joinPolicy?: JoinGroupPolicy | null;
     cliDriver?: CliDriverId | null;
     modelId?: string | null;
     thinking?: ThinkingLevel | null;
@@ -311,14 +343,16 @@ export class TaskCardRepo {
       .query(
         `INSERT INTO task_cards (
            id, project_id, seq, code, sub_agent_id, worker_code, from_card_id, release_id,
-           kind, title, goal_summary, items_json, feedback_md, status, live_phase, live_summary,
+           kind, title, goal_summary, spec_md, items_json, feedback_md, status, live_phase, live_summary,
+           planned_role_id, planned_worker_code, planned_isolation_mode, planned_allowed_paths_json,
+           join_group_id, join_expected_count, join_policy,
            cli_driver, model_id, thinking, branch,
            base_commit, head_commit, card_base_commit, commits_json, merged_commit,
            diff_add, diff_del, card_diff_add, card_diff_del, changed_files_json, verify_passed,
            affected_channels_json, released_channels_json,
            exempted_channels_json, channel_releases_json,
            created_at, updated_at, merged_at, released_at, archived_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -332,11 +366,23 @@ export class TaskCardRepo {
         input.kind ?? "code",
         input.title,
         input.goalSummary ?? null,
+        input.specMd ?? null,
         JSON.stringify(input.items ?? []),
         input.feedbackMd ?? null,
         input.status ?? "running",
         input.livePhase ?? null,
         input.liveSummary ?? null,
+        input.plannedRoleId ?? null,
+        input.plannedWorkerCode ?? null,
+        input.plannedIsolationMode ?? null,
+        input.plannedAllowedPaths && input.plannedAllowedPaths.length > 0
+          ? JSON.stringify(input.plannedAllowedPaths)
+          : null,
+        input.joinGroupId?.trim() || null,
+        typeof input.joinExpectedCount === "number" && input.joinExpectedCount > 0
+          ? Math.floor(input.joinExpectedCount)
+          : null,
+        input.joinPolicy ?? null,
         input.cliDriver ?? null,
         input.modelId ?? null,
         input.thinking ?? null,
@@ -379,11 +425,16 @@ export class TaskCardRepo {
       kind: TaskCardKind;
       title: string;
       goalSummary: string | null;
+      specMd: string | null;
       items: TaskCardItemDTO[];
       feedbackMd: string | null;
       status: TaskCardStatus;
       livePhase: TaskCardLivePhase | null;
       liveSummary: string | null;
+      plannedRoleId: string | null;
+      plannedWorkerCode: string | null;
+      plannedIsolationMode: IsolationMode | null;
+      plannedAllowedPaths: string[] | null;
       cliDriver: CliDriverId | null;
       modelId: string | null;
       thinking: ThinkingLevel | null;
@@ -422,11 +473,16 @@ export class TaskCardRepo {
            kind = ?,
            title = ?,
            goal_summary = ?,
+           spec_md = ?,
            items_json = ?,
            feedback_md = ?,
            status = ?,
            live_phase = ?,
            live_summary = ?,
+           planned_role_id = ?,
+           planned_worker_code = ?,
+           planned_isolation_mode = ?,
+           planned_allowed_paths_json = ?,
            cli_driver = ?,
            model_id = ?,
            thinking = ?,
@@ -461,11 +517,26 @@ export class TaskCardRepo {
         patch.kind ?? cur.kind,
         patch.title ?? cur.title,
         patch.goalSummary !== undefined ? patch.goalSummary : cur.goalSummary,
+        patch.specMd !== undefined ? patch.specMd : (cur.specMd ?? null),
         JSON.stringify(patch.items ?? cur.items),
         patch.feedbackMd !== undefined ? patch.feedbackMd : cur.feedbackMd,
         patch.status ?? cur.status,
         patch.livePhase !== undefined ? patch.livePhase : (cur.livePhase ?? null),
         patch.liveSummary !== undefined ? patch.liveSummary : (cur.liveSummary ?? null),
+        patch.plannedRoleId !== undefined ? patch.plannedRoleId : (cur.plannedRoleId ?? null),
+        patch.plannedWorkerCode !== undefined
+          ? patch.plannedWorkerCode
+          : (cur.plannedWorkerCode ?? null),
+        patch.plannedIsolationMode !== undefined
+          ? patch.plannedIsolationMode
+          : (cur.plannedIsolationMode ?? null),
+        patch.plannedAllowedPaths !== undefined
+          ? patch.plannedAllowedPaths && patch.plannedAllowedPaths.length > 0
+            ? JSON.stringify(patch.plannedAllowedPaths)
+            : null
+          : cur.plannedAllowedPaths && cur.plannedAllowedPaths.length > 0
+            ? JSON.stringify(cur.plannedAllowedPaths)
+            : null,
         patch.cliDriver !== undefined ? patch.cliDriver : (cur.cliDriver ?? null),
         patch.modelId !== undefined ? patch.modelId : (cur.modelId ?? null),
         patch.thinking !== undefined ? patch.thinking : (cur.thinking ?? null),

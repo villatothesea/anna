@@ -7,6 +7,7 @@ import type {
   CalendarEvent,
   ExternalMcpServerDTO,
   GlobalOrchestratorState,
+  MemoryNodeDTO,
   PairedDeviceDTO,
   Project,
   ProjectCodeFile,
@@ -38,6 +39,7 @@ export interface DemoFixtures {
   createDemoPairedDevices?: () => PairedDeviceDTO[];
   createDemoRemotePeers?: () => RemotePeerDTO[];
   createInitialDemoMcpServers?: () => ExternalMcpServerDTO[];
+  createInitialDemoMemoryV2Nodes?: () => MemoryNodeDTO[];
   createDemoStoreSimulator?: (ctx: DemoStoreSimulatorContext) => DemoStoreSimulator;
 }
 

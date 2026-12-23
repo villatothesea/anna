@@ -745,7 +745,7 @@ export function AutomationsView(props: AutomationsViewProps) {
                   cursor: "pointer",
                 }}
               >
-                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), fontWeight: "600", color: props.palette().accentFg }}>
+                <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), fontWeight: "600", color: "#FFFFFF" }}>
                   {t(loc(), "schedules.saveBtn")}
                 </Text>
               </View>

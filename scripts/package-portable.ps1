@@ -7,7 +7,10 @@ param(
   [switch]$Ready,
   # Rollback switch (also ANNA_SKIP_MATH_PATCH=1): build with upstream nsh-base (no KaTeX CJK
   # fallback, no anna.math.typeset host handler in ANNA.exe). See scripts/patch-nsh-render.ps1.
-  [switch]$SkipMathPatch
+  [switch]$SkipMathPatch,
+  # Public external release build (also ANNA_PUBLIC_RELEASE=1): stamps releaseChannel="public" and
+  # defaults experimental V2 feature flags (v2Orchestration / v2Memory / v2ForwardCard / v2Probe) off.
+  [switch]$PublicRelease
 )
 
 $ErrorActionPreference = "Stop"
@@ -152,10 +155,20 @@ New-Item -ItemType Directory -Force -Path $NshOutDir, $PayloadNshDir | Out-Null
 try {
   # 2. Build production JS bytecode + assets + nsh metadata (clean nsh/ bundle folder ~1.2 MB)
   #    Clean stale .nsh/out first so removed legacy assets (e.g. old fonts) never leak into portable builds.
+  $IsPublicReleaseBuild = $PublicRelease.IsPresent -or ($env:ANNA_PUBLIC_RELEASE -eq "1") -or ($env:ANNA_PUBLIC_RELEASE -eq "true")
   $NshBuildOutDir = Join-Path $DesktopDir ".nsh\out"
   if (Test-Path -LiteralPath $NshBuildOutDir) {
     Write-Step "Cleaning stale .nsh/out build directory..."
     Remove-Item -LiteralPath $NshBuildOutDir -Recurse -Force
+  }
+  $PublicFlagPath = Join-Path $DesktopDir "src\publicReleaseFlag.ts"
+  $OrigPublicFlag = $null
+  $Utf8NoBomPre = New-Object System.Text.UTF8Encoding($false)
+  if ($IsPublicReleaseBuild -and (Test-Path -LiteralPath $PublicFlagPath -PathType Leaf)) {
+    $OrigPublicFlag = Get-Content -LiteralPath $PublicFlagPath -Raw
+    $StampedPublicFlag = $OrigPublicFlag -replace "export const ANNA_PUBLIC_RELEASE_BUILD = false;", "export const ANNA_PUBLIC_RELEASE_BUILD = true;"
+    [System.IO.File]::WriteAllText($PublicFlagPath, $StampedPublicFlag, $Utf8NoBomPre)
+    Write-Step "Injected build-time __ANNA_PUBLIC_RELEASE__ = true into desktop bundle."
   }
   Write-Step "Building release JS bundle & assets via nsh build --release..."
   Push-Location $DesktopDir
@@ -166,6 +179,9 @@ try {
     }
   } finally {
     Pop-Location
+    if ($null -ne $OrigPublicFlag) {
+      [System.IO.File]::WriteAllText($PublicFlagPath, $OrigPublicFlag, $Utf8NoBomPre)
+    }
   }
 
   foreach ($f in @("app.json", "bundle.nshc", "capabilities.json")) {
@@ -780,8 +796,12 @@ fn anna_host_handlers(host: &nsh_platform_windows::HostChannel) {
   # 4. Bundle minified single-file daemon into nsh/annad.js (no splitting -> miThreads=1, unused ajv stripped)
   $AnnadJsOut = Join-Path $PayloadNshDir "annad.js"
   $BuildDaemonScript = Join-Path $SourceRepo "scripts\build-daemon.ts"
-  Write-Step "Bundling minified single-file nsh/annad.js via build-daemon.ts --single-file..."
-  & bun run $BuildDaemonScript --entry $DaemonEntry --outfile $AnnadJsOut --single-file
+  $BuildDaemonArgs = @("run", $BuildDaemonScript, "--entry", $DaemonEntry, "--outfile", $AnnadJsOut, "--single-file")
+  if ($IsPublicReleaseBuild) {
+    $BuildDaemonArgs += "--public-release"
+  }
+  Write-Step "Bundling minified single-file nsh/annad.js via build-daemon.ts --single-file (channel=$(if ($IsPublicReleaseBuild) { 'public' } else { 'local' }))..."
+  & bun @BuildDaemonArgs
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path $AnnadJsOut)) {
     throw "build-daemon.ts failed with exit code $LASTEXITCODE"
   }
@@ -860,13 +880,17 @@ fn anna_host_handlers(host: &nsh_platform_windows::HostChannel) {
   $UiHash = Get-ArtifactSetSha256 -BaseDir $PayloadDir -RelPaths $UiRelFiles.ToArray()
 
   # 5c. Write nsh/build-meta.json (UTF-8 without BOM) — keeps root folder clean with ONLY ANNA.exe + nsh/
+  #     Public release builds strictly omit local machine paths (sourceRepoPath / installDir).
   $MetaObj = [ordered]@{
     buildCommit    = $BuildCommit
     builtAt        = $BuiltAt
-    sourceRepoPath = $SourceRepo
-    installDir     = $MetaInstallDir
     daemonHash     = $DaemonHash
     uiHash         = $UiHash
+    releaseChannel = $(if ($IsPublicReleaseBuild) { "public" } else { "local" })
+  }
+  if (-not $IsPublicReleaseBuild) {
+    $MetaObj.sourceRepoPath = $SourceRepo
+    $MetaObj.installDir = $MetaInstallDir
   }
   $MetaJson = ($MetaObj | ConvertTo-Json -Depth 4) + "`n"
   $PayloadMetaPath = Join-Path $PayloadNshDir "build-meta.json"

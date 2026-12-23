@@ -1,10 +1,16 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { DECISION_ACTION_HINT_MAX_LENGTH, TaskChecklistStatusSchema } from "@anna/shared";
+import {
+  DECISION_ACTION_HINT_MAX_LENGTH,
+  resolveAnnaFeatureFlags,
+  TaskChecklistStatusSchema,
+  type AnnaFeatureFlags,
+} from "@anna/shared";
 import type { McpOrchestratorBridge, McpSessionContext } from "../types.ts";
 import { registerPushScratchpadTool } from "./scratchpad.tool.ts";
 import { registerReadThreadTool } from "./read-thread.tool.ts";
 import { registerOpenVisualReviewTool } from "./visual-review.tool.ts";
+import { registerMemoryTool } from "./memory.tool.ts";
 
 function textResult(data: unknown) {
   return {
@@ -24,7 +30,9 @@ export function registerSubAgentTools(
   server: McpServer,
   session: McpSessionContext,
   bridge: McpOrchestratorBridge,
+  featureFlags?: AnnaFeatureFlags,
 ): void {
+  const flags = featureFlags ?? resolveAnnaFeatureFlags();
   const getSubAgentId = () => session.subAgentId!;
   const getProjectId = () => session.projectId!;
 
@@ -266,12 +274,13 @@ export function registerSubAgentTools(
 
   server.tool(
     "anna_submit_handoff",
-    "Submit completed work for ScopeFence validation, diff statistics, and Briefing V2 round card (`C-xxx`) handoff to ANNA. `summaryMd` is displayed directly to the user as the V2 round card's final unified feedback — keep it crisp and high-signal (2~5 lines of core changes & verification results; never dump raw logs). After calling this tool, wrap up and end the current CLI turn immediately.",
+    "Submit completed work for ScopeFence validation, ResultEnvelope runtime evidence verification (git diff file match + real agent_traces verification command check), diff statistics, and Briefing V2 round card (`C-xxx`) handoff to ANNA. `summaryMd` is displayed directly to the user as the V2 round card's final unified feedback — keep it crisp and high-signal (2~5 lines of core changes & verification results; never dump raw logs). After calling this tool, wrap up and end the current CLI turn immediately.",
     {
       summaryMd: z.string().min(1),
       changedFiles: z.array(z.string()),
       verifyCommandRan: z.string().optional(),
       verifyPassed: z.boolean(),
+      evidenceRefs: z.array(z.string().min(1)).max(32).optional(),
     },
     async (args) => {
       const blocked = guardTool("anna_submit_handoff");
@@ -282,6 +291,7 @@ export function registerSubAgentTools(
         changedFiles: args.changedFiles,
         verifyCommandRan: args.verifyCommandRan,
         verifyPassed: args.verifyPassed,
+        ...(args.evidenceRefs ? { evidenceRefs: args.evidenceRefs } : {}),
       });
       return textResult(res);
     },
@@ -312,4 +322,13 @@ export function registerSubAgentTools(
     getSubAgentId: () => session.subAgentId,
     guardTool,
   });
+
+  if (flags.v2Memory) {
+    registerMemoryTool(server, bridge, {
+      callerScope: "sub_agent",
+      getProjectId: () => session.projectId,
+      getSubAgentId: () => session.subAgentId,
+      guardTool,
+    });
+  }
 }

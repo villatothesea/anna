@@ -298,7 +298,7 @@ test("UI (headless): Cross-CLI switch renders divider in stream and error banner
   // 1. Open ModelPicker on ANNA global chat (initially claude), switch to Antigravity -> renders divider
   //    Headerless minimalist popover: no title bar / active badge / close button; toggle trigger closes it.
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:anna-model-picker")).not.toBeNull();
+  expect(app.layout("id:paseo-model-picker")).not.toBeNull();
   expect(app.layout("id:picker-active-cli-badge")).toBeNull();
   expect(app.layout("id:model-picker-close")).toBeNull();
   expect(app.layout("id:picker-logo-rail")).not.toBeNull();
@@ -306,7 +306,7 @@ test("UI (headless): Cross-CLI switch renders divider in stream and error banner
   await app.press("id:picker-provider-antigravity");
   await app.press("id:picker-model-gemini-4-neon");
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:anna-model-picker")).toBeNull();
+  expect(app.layout("id:paseo-model-picker")).toBeNull();
 
   const annaSwitch = demoRpcPosts(app, "chat.switchCli").slice(-1)[0];
   expect(annaSwitch?.params.channel).toBe("anna");
@@ -353,4 +353,138 @@ test("UI (headless): Cross-CLI switch renders divider in stream and error banner
   expect(workerSwitch?.params.retryLastFailed).toBe(true);
   expect(workerSwitch?.params.retryPrompt).toBe("完成按钮样式重构");
   expect(app.layout("id:cli-error-recovery-bar")).toBeNull();
+});
+
+test("Store (C-296): switchSessionCli rolls back ANNA global model & surfaces error notice when daemon rejects disabled CLI", async () => {
+  const fakeClient: AnnaClient = {
+    wsUrl: "ws://127.0.0.1:48219/ws",
+    getRuntimeInfo: () => ({
+      wsUrl: "ws://127.0.0.1:48219/ws",
+      httpUrl: "http://127.0.0.1:48219",
+      token: "test",
+      hasToken: true,
+      source: "fallback" as const,
+      pid: 4242,
+      port: 48219,
+      version: "2.0.0",
+      seqId: 10,
+    }),
+    async connect(onStateChange) {
+      onStateChange("connected" as DaemonConnectionState);
+      return "connected";
+    },
+    disconnect() {},
+    sendRpc() {
+      return true;
+    },
+    async callRpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+      if (method === "system.hello") {
+        return {
+          daemonVersion: "2.0.0",
+          pid: 4242,
+          port: 48219,
+          instanceId: "inst-c296",
+          currentSeqId: 10,
+          syncMode: "full_snapshot",
+          snapshot: {
+            systemState: {
+              annaCliDriver: "antigravity",
+              annaStatus: "idle",
+              annaBotSettings: {
+                cli: "antigravity",
+                modelId: "gemini-4-neon",
+                thinking: "high",
+                contextWindow: "200k",
+                fastMode: false,
+              },
+            },
+            settings: {
+              annaCliDriver: "antigravity",
+              annaBotSettings: {
+                cli: "antigravity",
+                modelId: "gemini-4-neon",
+                thinking: "high",
+                contextWindow: "200k",
+                fastMode: false,
+              },
+              providerConfigs: {
+                antigravity: { enabled: true },
+                grok: { enabled: false },
+              },
+            },
+            cliSupply: [
+              {
+                id: "antigravity",
+                installed: true,
+                ready: true,
+                defaultModelId: "gemini-4-neon",
+                models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", supports1M: true }],
+              },
+              {
+                id: "grok",
+                installed: true,
+                ready: true,
+                defaultModelId: "grok-code-fast-1",
+                models: [{ id: "grok-code-fast-1", label: "Grok Code Fast", supports1M: false }],
+              },
+            ],
+            projects: [],
+            recentAnnaMessages: [],
+            pendingDecisions: [],
+            globalMemory: [],
+            botGroups: [],
+          },
+        } as T;
+      }
+      if (method === "chat.switchCli") {
+        const cli = String((params ?? {}).cli ?? "");
+        if (cli === "grok") {
+          throw new Error("CLI 'Grok Build' (grok) 已停用（providerConfigs.grok.enabled === false）");
+        }
+        return { cliChanged: true } as T;
+      }
+      if (method === "chat.history") return { messages: [], hasMore: false } as T;
+      if (method === "cli.list") return { drivers: [] } as T;
+      return {} as T;
+    },
+    openInIde: async () => false,
+    hookList: () => false,
+    hookUpsert: () => false,
+    hookDelete: () => false,
+    hookToggle: () => false,
+    hookTest: () => false,
+    scheduleList: () => false,
+    scheduleUpsert: () => false,
+    scheduleDelete: () => false,
+    scheduleToggle: () => false,
+    scheduleRunNow: () => false,
+    cliAccountStatus: () => false,
+    cliLogin: () => false,
+    cliLogout: () => false,
+    cliSwitchAccount: () => false,
+    cliAddAccount: () => false,
+  };
+
+  const store = createAnnaStore({ demoMode: false, client: fakeClient });
+  store.connectDaemon();
+  await tick(30);
+
+  expect(store.globalState().cliId).toBe("antigravity");
+  expect(store.globalState().modelId).toBe("gemini-4-neon");
+
+  const rejected = await store.switchSessionCli({
+    cli: "grok",
+    modelId: "grok-4.20",
+    thinking: "high",
+    context: "200k",
+    fast: false,
+  });
+  expect(rejected.ok).toBe(false);
+  expect(rejected.error ?? "").toContain("已停用");
+  expect(store.globalState().cliId).toBe("antigravity");
+  expect(store.globalState().modelId).toBe("gemini-4-neon");
+  expect(store.settings().annaModel.cli).toBe("antigravity");
+  expect(store.cliSwitchNotice()?.kind).toBe("error");
+
+  store.disposeConnection();
 });

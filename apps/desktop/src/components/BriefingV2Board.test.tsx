@@ -25,13 +25,14 @@ function makeCard(overrides: Partial<TaskCardRecord> = {}): TaskCardRecord {
     projectId: overrides.projectId ?? "proj-1",
     seq: overrides.seq ?? 1,
     code: overrides.code ?? "C-001",
-    subAgentId: overrides.subAgentId ?? "sa-1",
+    subAgentId: "subAgentId" in overrides ? (overrides.subAgentId ?? null) : "sa-1",
     workerCode: overrides.workerCode ?? "FE-WORKER",
     fromCardId: overrides.fromCardId ?? null,
     releaseId: overrides.releaseId ?? null,
     kind: overrides.kind ?? "code",
     title: overrides.title ?? "实现简报区 V2 轮次卡",
-    goalSummary: overrides.goalSummary ?? "落地第二套简报卡与发版核销体系",
+    goalSummary: "goalSummary" in overrides ? (overrides.goalSummary ?? null) : "落地第二套简报卡与发版核销体系",
+    ...(overrides.specMd !== undefined ? { specMd: overrides.specMd } : {}),
     items: overrides.items ?? [
       { id: "i1", title: "渲染收起态单行", checked: true, updatedAt: now },
       { id: "i2", title: "补齐工程信息折叠区", checked: false, updatedAt: now },
@@ -400,8 +401,8 @@ test("Briefing V2 headless UI: removes legacy V1 toggle, aligns card icons with 
   });
   expect(app.layout(`id:briefing-v2-confirm-release-spinner-${projId}`)).toBeNull();
 
-  // 8. Click 「去发版」 → open ReleaseMatrixPane, confirm Mode A milestone release → settles R-002 & archives C-001
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  // 8. Click pending release row body → open ReleaseMatrixPane, confirm Mode A milestone release → settles R-002 & archives C-001
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   await app.press("id:release-matrix-preview-confirm-btn");
   await app.waitUntil(() => app.layout("id:release-matrix-confirm-sheet") !== null);
@@ -562,9 +563,11 @@ test("Briefing V2 multi-channel release picker, Agent-driven R-xxx live progress
     },
   });
 
-  // Multi-channel project displays clean 1-line 「去发版」 button that pushes into exclusive ReleaseMatrixPane
-  expect(app.texts().join("\n")).toContain("去发版");
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  // C-292: Multi-channel project drops big 「去发版」 button, keeps icon-only timeline button & clickable row body that pushes into ReleaseMatrixPane
+  expect(app.layout(`id:briefing-v2-confirm-release-${projId}`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-summary-${projId}`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-version-timeline-btn-${projId}`)).not.toBeNull();
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   expect(app.layout("id:release-matrix-channel-row-dev-preview")).not.toBeNull();
   expect(app.layout("id:release-matrix-channel-row-local")).not.toBeNull();
@@ -867,7 +870,7 @@ test("Briefing V2 i18n: zh/en dictionaries stay 100% key-aligned and English mod
   // Expand active card + engineering info + open horizontal Release Matrix first
   await app.press("id:briefing-v2-card-row-tc_en_run");
   await app.press("id:briefing-v2-card-eng-toggle-tc_en_run");
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   const pickerTexts = app.texts().join("\n");
   expect(pickerTexts).toContain("Channel Watermarks");
@@ -1005,7 +1008,7 @@ test("Briefing V2 C-026: Built/Released badges per commit (never disabled, auto-
     },
   });
 
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   expect(app.layout("id:release-matrix-row-C-101")).not.toBeNull();
   expect(app.accessibility("id:release-matrix-channel-row-dev")?.disabled).toBe(false);
@@ -1530,26 +1533,28 @@ test("Release V2.5 · Multi-channel sync status bar (synced/behind/unaffected_be
     },
   });
 
-  // 1) C-210 Ultra-minimal 1-line outer pending release entry: no stacked version/channel pills, no outer sniff/record clutter
+  // 1) C-292: Outer pending release card exposes channel status pills directly, drops text buttons, keeps icon-only timeline button
   expect(app.layout(`id:briefing-v2-sync-channels-${projId}`)).toBeNull();
   expect(app.layout(`id:briefing-v2-sync-ch-row-${projId}-desktop`)).toBeNull();
   expect(app.layout(`id:briefing-v2-sniff-banner-${projId}`)).toBeNull();
-  expect(app.layout(`id:briefing-v2-pending-summary-${projId}`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-confirm-release-${projId}`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-channels-${projId}`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-ch-${projId}-desktop`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-ch-${projId}-mobile-ota`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-version-timeline-btn-${projId}`)).not.toBeNull();
   expect(app.layout("id:briefing-v2-pending-card-tc_v25_multi")).toBeNull();
 
   const texts = app.texts().join("\n");
   expect(texts).toContain("已完成待发布");
   expect(texts).toContain("1 端待同步");
-  expect(texts).toContain("1/4 端待发 · 1 项");
-  expect(texts).toContain("去发版");
   expect(texts).not.toContain("检测到多端发布结构");
   expect(texts).not.toContain("9dedb32a");
   expect(texts).not.toContain("59c2ac4a");
 
-  // 2) Open exclusive horizontal ReleaseMatrixPane via 「去发版」:
+  // 2) Open exclusive horizontal ReleaseMatrixPane by clicking the row body:
   //    - Shows sniff bar, human descriptions, synced channels disabled, mobile-ota behind & selectable
   //    - Inline external record form & per-channel skip work inside matrix pane
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   expect(app.layout("id:release-matrix-sniff-bar")).not.toBeNull();
   await app.press("id:release-matrix-sniff-dismiss-btn");
@@ -1831,14 +1836,14 @@ test("Briefing V2 C-057: Compact releasing green button hugs short channel label
     },
   });
 
-  const btnBox = app.layout(`id:briefing-v2-confirm-release-${projId}`);
+  const btnBox = app.layout(`id:briefing-v2-packaging-pill-${projId}`);
   const labelBox = app.layout(`id:briefing-v2-release-btn-${projId}-label`);
   const spinnerBox = app.layout(`id:briefing-v2-confirm-release-spinner-${projId}`);
   expect(btnBox && labelBox && spinnerBox).toBeTruthy();
   const texts = app.texts().join("\n");
   expect(texts).toContain("本地安装…");
   expect(texts).not.toContain(".annaplugi");
-  // Button must tightly hug spinner (10) + gap (4) + label + horizontal padding (16) -> no wide empty green tail
+  // Packaging pill must tightly hug spinner (9) + gap (4) + label + horizontal padding (12) -> no wide empty tail
   expect(btnBox!.width).toBeLessThan(120);
   expect(btnBox!.width - (labelBox!.width + spinnerBox!.width)).toBeLessThanOrEqual(26);
 });
@@ -1980,15 +1985,16 @@ test("Briefing V2 C-065: Release popover honors custom channel descriptions, iso
     },
   });
 
-  // Single-row pending summary without gray channel box or commit hashes
+  // C-292: Exposes per-channel status pills without commit hashes; click row body to open Release Matrix
   expect(app.layout(`id:briefing-v2-sync-channels-${projId}`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-channels-${projId}`)).not.toBeNull();
   const baseTexts = app.texts().join("\n");
-  expect(baseTexts).toContain("2/3 端待发 · 2 项");
+  expect(baseTexts).toContain("待发");
   expect(baseTexts).not.toContain("deadbeef");
   expect(baseTexts).not.toContain("11112222");
 
   // Open Release Matrix -> custom description visible, filter by `mobile-ota` + 「仅看该端待发」 isolates ONLY C-062
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   const deskTexts = app.texts().join("\n");
   expect(deskTexts).toContain("自定义：Windows 绿色免安装版");
@@ -2009,7 +2015,13 @@ test("Briefing V2 C-065: Release popover honors custom channel descriptions, iso
   expect(app.layout("id:release-matrix-skip-ch-desktop")).not.toBeNull();
   await app.press("id:right-back-overview-btn");
   await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
-  expect(app.texts().join("\n")).toContain("1/3 端待发 · 2 项");
+  const afterSkipTexts = app.texts().join("\n");
+  expect(afterSkipTexts).toContain("1 端待同步");
+  expect(afterSkipTexts).toContain("v1.2.0");
+  expect(afterSkipTexts).toContain("+2 commits");
+  expect(afterSkipTexts).toContain("桌面 待发");
+  expect(afterSkipTexts).toContain("手机 ✓");
+  expect(afterSkipTexts).toContain("手机 APK ✓");
 });
 
 test("Briefing V2 C-087: synced channel disabled (preview still enabled), on-demand 「看差异」, C-xxx released badges & unified synced drawer without isolated R-xxx", async () => {
@@ -2188,18 +2200,19 @@ test("Briefing V2 C-087: synced channel disabled (preview still enabled), on-dem
   await app.press("id:briefing-v2-synced-drawer-toggle");
   expect(app.layout(`id:briefing-v2-synced-proj-${projSynced}`)).not.toBeNull();
 
-  // 2) Open Release Matrix via 「去发版」:
+  // 2) Open Release Matrix by clicking row body:
   //    - desktop (synced) channel row is disabled; dev-preview & mobile-ota remain enabled
-  //    - C-087 shows ✓ 已含 for desktop and ● 待发 for mobile-ota
-  await app.press(`id:briefing-v2-confirm-release-${projPending}`);
+  //    - C-087 shows 已含 for desktop and 待发 for mobile-ota (vector icons + clean labels, zero raw glyphs)
+  await app.press(`id:briefing-v2-pending-release-project-${projPending}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   expect(app.accessibility("id:release-matrix-channel-row-desktop")?.disabled).toBe(true);
   expect(app.accessibility("id:release-matrix-channel-row-dev-preview")?.disabled).toBe(false);
   expect(app.accessibility("id:release-matrix-channel-row-mobile-ota")?.disabled).toBe(false);
   expect(app.layout("id:release-matrix-row-C-087")).not.toBeNull();
+  expect(app.layout("id:release-matrix-legend")).not.toBeNull();
   const c087Texts = app.texts().join("\n");
-  expect(c087Texts).toContain("✓ 已含");
-  expect(c087Texts).toContain("● 待发");
+  expect(c087Texts).toContain("已含");
+  expect(c087Texts).toContain("待发");
   expect(c087Texts).toContain("发版区涂灰已同步通道与看差异按需展开");
 });
 
@@ -2697,7 +2710,7 @@ test("Briefing V2 C-093: sticky top slicer filters all 4 sections, active/pendin
   expect(app.layout("id:briefing-v2-card-row-tc_c093_m2")).toBeNull();
   // Both cards landed in Pending Release under devGitProj -> open Release Matrix to verify both cards + Diff/Exempt actions
   expect(app.texts().join("\n")).toContain("2 项");
-  await app.press(`id:briefing-v2-confirm-release-${devGitProj}`);
+  await app.press(`id:briefing-v2-pending-release-project-${devGitProj}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
   expect(app.layout("id:release-matrix-row-C-093")).not.toBeNull();
   expect(app.layout("id:release-matrix-row-C-094")).not.toBeNull();
@@ -3024,4 +3037,312 @@ test("C-131 chk_37: Creative/general delivery track hides ± & ⚙ 工程信息,
   await app.wait(40);
   expect(app.layout("id:briefing-v2-card-tc_c131_creative_1")).toBeNull();
   expect(app.layout(`id:briefing-v2-pending-group-${projId}`)).toBeNull();
+});
+
+test("C-245: Todo C-cards can be stacked without spawning Agents, edited/discarded, and launched via single or batch one-click start with zero header height jump", async () => {
+  const projId = "proj-app-core";
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    host: { params: {}, handlers: { "anna.rpc": null } },
+  });
+
+  // 1) Open inline Todo composer from Active Rounds header, add a Todo card with Markdown spec & checklist
+  expect(app.layout("id:briefing-v2-add-todo-btn")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-start-all-todos")).toBeNull();
+  await app.press("id:briefing-v2-add-todo-btn");
+  expect(app.layout("id:briefing-v2-todo-composer")).not.toBeNull();
+
+  await app.type("id:briefing-v2-todo-title-input", "先挂第一张待办卡");
+  await app.press("id:briefing-v2-todo-more-toggle");
+  await app.type("id:briefing-v2-todo-spec-input", "支持 **Markdown** 渲染的待办说明");
+  await app.type("id:briefing-v2-todo-checklist-input", "步骤一; 步骤二");
+  await app.press("id:briefing-v2-todo-submit");
+  await app.wait(40);
+
+  // Composer closes, card appears with Todo badge & header shows 一键开工 (1)
+  expect(app.layout("id:briefing-v2-todo-composer")).toBeNull();
+  expect(app.layout("id:briefing-v2-start-all-todos")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("先挂第一张待办卡");
+  expect(app.texts().join("\n")).toContain("一键开工 (1)");
+
+  // 2) Push two more stacked Todo cards (C-201, C-202) to verify FIFO order, expand/edit/discard & batch-start
+  const now = Date.now();
+  const todoA = makeCard({
+    id: "tc_c245_todo_a",
+    projectId: projId,
+    seq: 201,
+    code: "C-201",
+    subAgentId: null,
+    workerCode: "",
+    title: "攒着的待办 A",
+    goalSummary: "待办 A 概要",
+    specMd: "请实现 **A 模块** 的无头单测",
+    status: "todo",
+    items: [{ id: "chk_a1", title: "补齐 A 单测", checked: false, updatedAt: now }],
+    diffAdd: 0,
+    diffDel: 0,
+    changedFiles: [],
+    branch: null,
+  });
+  const todoB = makeCard({
+    id: "tc_c245_todo_b",
+    projectId: projId,
+    seq: 202,
+    code: "C-202",
+    subAgentId: null,
+    workerCode: "",
+    title: "攒着的待办 B",
+    goalSummary: null,
+    specMd: null,
+    status: "todo",
+    items: [],
+    diffAdd: 0,
+    diffDel: 0,
+    changedFiles: [],
+    branch: null,
+  });
+  await app.host.send("anna.event", { seqId: 9950, type: "taskCard.created", payload: { card: todoA } });
+  await app.host.send("anna.event", { seqId: 9951, type: "taskCard.created", payload: { card: todoB } });
+
+  expect(app.layout("id:briefing-v2-status-todo-tc_c245_todo_a")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-card-todo-badge-tc_c245_todo_a")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-card-start-todo-tc_c245_todo_a")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-card-select-todo-tc_c245_todo_a")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("一键开工 (3)");
+
+  // Expanding Todo A shows rendered Markdown spec (no raw ** leaked!) & Todo action bar, and hides ⚙ 工程信息
+  await app.press("id:briefing-v2-card-row-tc_c245_todo_a");
+  expect(app.layout("id:briefing-v2-card-todo-spec-tc_c245_todo_a")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-card-todo-actions-tc_c245_todo_a")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-card-eng-bar-tc_c245_todo_a")).toBeNull();
+  expect(app.texts().join("\n")).toContain("A 模块");
+  expect(app.texts().join("\n")).not.toContain("**A 模块**");
+
+  // Edit Todo A inline and save
+  await app.press("id:briefing-v2-card-todo-edit-tc_c245_todo_a");
+  expect(app.layout("id:briefing-v2-todo-edit-form-tc_c245_todo_a")).not.toBeNull();
+  await app.press("id:briefing-v2-todo-edit-cancel-tc_c245_todo_a");
+  expect(app.layout("id:briefing-v2-todo-edit-form-tc_c245_todo_a")).toBeNull();
+
+  // Discard Todo B via expanded discard button
+  await app.press("id:briefing-v2-card-row-tc_c245_todo_b");
+  await app.press("id:briefing-v2-card-todo-discard-tc_c245_todo_b");
+  await app.wait(40);
+  expect(app.layout("id:briefing-v2-card-tc_c245_todo_b")).toBeNull();
+  expect(app.texts().join("\n")).toContain("一键开工 (2)");
+
+  // Multi-select Todo A → inline batch-start bar appears with ZERO header height jump
+  const headerBefore = app.layout("id:briefing-v2-active-header")!;
+  await app.press("id:briefing-v2-card-select-todo-tc_c245_todo_a");
+  const headerAfter = app.layout("id:briefing-v2-active-header")!;
+  expect(app.layout("id:briefing-v2-batch-start-bar")).not.toBeNull();
+  expect(Math.abs(headerAfter.height - headerBefore.height)).toBeLessThanOrEqual(1);
+  expect(app.texts().join("\n")).toContain("已选 1 项");
+
+  // Confirm batch start on Todo A → exact card C-201 flips to running spinner (no longer todo!)
+  await app.press("id:briefing-v2-batch-start-confirm");
+  await app.wait(40);
+  expect(app.layout("id:briefing-v2-spinner-tc_c245_todo_a")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-status-todo-tc_c245_todo_a")).toBeNull();
+  expect(app.texts().join("\n")).toContain("一键开工 (1)");
+
+  // Click header 「一键开工 (1)」 to launch the last remaining Todo card → header button disappears
+  await app.press("id:briefing-v2-start-all-todos");
+  await app.wait(40);
+  expect(app.layout("id:briefing-v2-start-all-todos")).toBeNull();
+});
+
+test("C-269: single-line Todo quick-capture + Enter save, non-switching @card 0-token direct capsule, pause/stop, merge-and-recycle (keepWarm:false), and waiting slot recycle", async () => {
+  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    host: {
+      params: {},
+      handlers: {
+        "anna.rpc": (payload: unknown) => {
+          const p = (payload ?? {}) as { method?: string; params?: Record<string, unknown> };
+          if (typeof p.method === "string") {
+            rpcCalls.push({ method: p.method, params: p.params ?? {} });
+          }
+          return null;
+        },
+      },
+    },
+  });
+
+  // 1) First knife: Todo quick-capture defaults to single-line title input; Spec/Checklist/Isolation folded under 「更多」
+  await app.press("id:briefing-v2-add-todo-btn");
+  expect(app.layout("id:briefing-v2-todo-composer")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-todo-title-input")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-todo-more-toggle")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-todo-spec-input")).toBeNull();
+  expect(app.layout("id:briefing-v2-todo-checklist-input")).toBeNull();
+  expect(app.layout("id:briefing-v2-todo-iso-auto")).toBeNull();
+
+  // Typing a title and pressing Enter immediately saves Todo card without expanding the form
+  await app.type("id:briefing-v2-todo-title-input", "回车秒存单行速记");
+  await app.keyboard.press("enter");
+  await app.wait(40);
+  expect(app.layout("id:briefing-v2-todo-composer")).toBeNull();
+  expect(app.texts().join("\n")).toContain("回车秒存单行速记");
+
+  // Clicking 「更多」 reveals Spec / Checklist / Isolation controls on demand
+  await app.press("id:briefing-v2-add-todo-btn");
+  expect(app.layout("id:briefing-v2-todo-more-panel")).toBeNull();
+  await app.press("id:briefing-v2-todo-more-toggle");
+  expect(app.layout("id:briefing-v2-todo-more-panel")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-todo-spec-input")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-todo-checklist-input")).not.toBeNull();
+  expect(app.layout("id:briefing-v2-todo-iso-worktree")).not.toBeNull();
+  await app.press("id:briefing-v2-todo-cancel");
+  expect(app.layout("id:briefing-v2-todo-composer")).toBeNull();
+
+  // Seed one running card, one review card, and one waiting card bound to real demo agents on `proj-app-core`
+  const projId = "proj-app-core";
+  const runningCard = makeCard({
+    id: "tc_c269_run",
+    projectId: projId,
+    seq: 2691,
+    code: "C-2691",
+    subAgentId: "r-1",
+    workerCode: "REVIEWER-1",
+    title: "运行中卡片",
+    status: "running",
+    branch: "wt/t4-e2e-verify",
+  });
+  const reviewCard = makeCard({
+    id: "tc_c269_rev",
+    projectId: projId,
+    seq: 2692,
+    code: "C-2692",
+    subAgentId: "d-1",
+    workerCode: "DESIGNER-1",
+    title: "待审卡片",
+    status: "review",
+    branch: "wt/t3-nord-tokens",
+  });
+  const waitingCard = makeCard({
+    id: "tc_c269_wait",
+    projectId: projId,
+    seq: 2693,
+    code: "C-2693",
+    subAgentId: "w-1",
+    workerCode: "WORKER-1",
+    title: "空闲待命槽位卡",
+    status: "waiting",
+    branch: "wt/t1-decision-gate",
+  });
+  await app.host.send("anna.event", { seqId: 9960, type: "taskCard.created", payload: { card: runningCard } });
+  await app.host.send("anna.event", { seqId: 9961, type: "taskCard.created", payload: { card: reviewCard } });
+  await app.host.send("anna.event", { seqId: 9962, type: "taskCard.created", payload: { card: waitingCard } });
+
+  // 2) Second knife: Non-switching `@card` temporary direct-dispatch capsule (0 ANNA tokens)
+  // Expand running card → click 「插话」 → center stays on ANNA global console + capsule appears above main composer
+  await app.press("id:briefing-v2-card-row-tc_c269_run");
+  expect(app.layout("id:briefing-v2-card-running-actions-tc_c269_run")).not.toBeNull();
+  await app.press("id:briefing-v2-card-steer-tc_c269_run");
+  await app.wait(30);
+  expect(app.layout("id:composer-route-capsule")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("直发 REVIEWER-1 · C-2691");
+
+  // Pressing Esc dismisses the temporary direct-dispatch capsule
+  await app.keyboard.press("escape");
+  await app.wait(30);
+  expect(app.layout("id:composer-route-capsule")).toBeNull();
+
+  // Expand review card → click 「打回返工」 → type message & send → dispatches `chat.send` with `channel: "sub_agent"` (0 ANNA tokens!) and auto-clears capsule
+  await app.press("id:briefing-v2-card-row-tc_c269_rev");
+  expect(app.layout("id:briefing-v2-card-review-actions-tc_c269_rev")).not.toBeNull();
+  await app.press("id:briefing-v2-card-rework-tc_c269_rev");
+  await app.wait(30);
+  expect(app.layout("id:composer-route-capsule")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("打回 DESIGNER-1 · C-2692");
+
+  rpcCalls.length = 0;
+  await app.type("id:chat-composer-input", "补一下边界空值单测再交");
+  await app.keyboard.press("enter");
+  await app.wait(40);
+  expect(app.layout("id:composer-route-capsule")).toBeNull();
+  const chatSendCalls = rpcCalls.filter((c) => c.method === "chat.send");
+  expect(chatSendCalls.length).toBe(1);
+  expect(chatSendCalls[0]!.params.channel).toBe("sub_agent");
+  expect(chatSendCalls[0]!.params.subAgentId).toBe("d-1");
+  expect(chatSendCalls[0]!.params.text).toBe("补一下边界空值单测再交");
+  expect(app.layout("id:composer-route-receipt")).not.toBeNull();
+  expect(app.texts().join("\n")).toContain("0 总控消耗");
+
+  // 3) Third knife: Running Pause/Stop, Review Merge & Recycle (keepWarm: false), Waiting Slot Recycle (subagent.archive)
+  // 3a) Running card Stop
+  await app.press("id:briefing-v2-card-row-tc_c269_run");
+  rpcCalls.length = 0;
+  await app.press("id:briefing-v2-card-stop-tc_c269_run");
+  await app.wait(30);
+  expect(rpcCalls.some((c) => c.method === "subagent.stop" && c.params.agentId === "r-1")).toBe(true);
+
+  // Push a fresh running card to verify Pause sends `subagent.control` `{ action: "pause" }`
+  const runningCard2 = makeCard({
+    id: "tc_c269_run2",
+    projectId: projId,
+    seq: 2694,
+    code: "C-2694",
+    subAgentId: "r-1",
+    workerCode: "REVIEWER-1",
+    title: "运行中待暂停卡片",
+    status: "running",
+    branch: "wt/t4-e2e-verify",
+  });
+  await app.host.send("anna.event", { seqId: 9963, type: "taskCard.created", payload: { card: runningCard2 } });
+  await app.press("id:briefing-v2-card-row-tc_c269_run2");
+  rpcCalls.length = 0;
+  await app.press("id:briefing-v2-card-pause-tc_c269_run2");
+  await app.wait(30);
+  expect(
+    rpcCalls.some(
+      (c) =>
+        c.method === "subagent.control" &&
+        c.params.subAgentId === "r-1" &&
+        c.params.action === "pause",
+    ),
+  ).toBe(true);
+
+  // 3b) Review card 「合入并回收槽位」 sends `worktree.merge` with `keepWarm: false`
+  const reviewMergeCard = makeCard({
+    id: "tc_c269_rev_merge",
+    projectId: projId,
+    seq: 2695,
+    code: "C-2695",
+    subAgentId: "r-1",
+    workerCode: "REVIEWER-1",
+    title: "待合入并回收槽位卡",
+    status: "review",
+    branch: "wt/t4-e2e-verify",
+  });
+  await app.host.send("anna.event", { seqId: 9964, type: "taskCard.created", payload: { card: reviewMergeCard } });
+  await app.press("id:briefing-v2-card-row-tc_c269_rev_merge");
+  expect(app.layout("id:briefing-v2-card-merge-recycle-tc_c269_rev_merge")).not.toBeNull();
+  rpcCalls.length = 0;
+  await app.press("id:briefing-v2-card-merge-recycle-tc_c269_rev_merge");
+  await app.wait(40);
+  expect(
+    rpcCalls.some(
+      (c) =>
+        c.method === "worktree.merge" &&
+        c.params.subAgentId === "r-1" &&
+        c.params.keepWarm === false &&
+        c.params.postMerge === "archive",
+    ),
+  ).toBe(true);
+
+  // 3c) Waiting card 「回收释放」 sends `subagent.archive` and hides the recycle action
+  await app.press("id:briefing-v2-card-row-tc_c269_wait");
+  expect(app.layout("id:briefing-v2-card-recycle-slot-tc_c269_wait")).not.toBeNull();
+  rpcCalls.length = 0;
+  await app.press("id:briefing-v2-card-recycle-slot-tc_c269_wait");
+  await app.wait(30);
+  expect(rpcCalls.some((c) => c.method === "subagent.archive" && c.params.agentId === "w-1")).toBe(true);
+  expect(app.layout("id:briefing-v2-card-recycle-slot-tc_c269_wait")).toBeNull();
 });

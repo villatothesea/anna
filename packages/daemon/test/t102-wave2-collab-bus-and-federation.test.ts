@@ -225,7 +225,7 @@ describe("Wave 2 N-P0-2 & N-P0-3: Durable Collaboration Bus & Cross-Host Federat
       const answered = bus2.answerQuestion({
         questionIdOrMessageId: question.messageId,
         answerText: "ap-northeast",
-        answeredBy: "Alex",
+        answeredBy: "VILLA",
       });
       expect(answered.status).toBe("answered");
 

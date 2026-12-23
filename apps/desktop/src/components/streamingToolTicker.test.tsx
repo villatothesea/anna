@@ -5,6 +5,8 @@ import {
   computeToolTickerOffsets,
   resolveNextToolTickerIndex,
   resolvePreferredToolTickerIndex,
+  STREAMING_TOOLS_POPOVER_MAX_HEIGHT,
+  STREAMING_TOOLS_POPOVER_WIDTH,
   TOOL_TICKER_DURATION_MS,
   TOOL_TICKER_HEIGHT,
   TOOL_TICKER_INTERVAL_MS,
@@ -566,4 +568,148 @@ test("Streaming Tool Ticker — visible by default (showProcessInChat=false) in 
   });
   expect(app.layout("id:chat-streaming-tool-ticker")).toBeNull();
   expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
+});
+
+test("Streaming Tool Ticker Popover — opens upward above 19/19 row, caps height with internal scroll, keeps open on inside press, and closes on outside/chevron/escape", async () => {
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "windows",
+    clock: {},
+  });
+
+  const turnStart = Date.now() - 12_000;
+  let seq = 99900;
+  await app.host.send("anna.event", {
+    seqId: ++seq,
+    transient: true,
+    ts: turnStart,
+    type: "chat.activity",
+    payload: {
+      turn: {
+        turnId: "turn-popover-19",
+        scope: { kind: "anna", id: "anna", name: "ANNA", projectId: null },
+        cli: "agy",
+        startedAt: turnStart,
+        endedAt: null,
+        status: "running",
+        stepCount: 19,
+        toolCallCount: 19,
+        durationMs: null,
+      },
+    },
+  });
+
+  for (let i = 1; i <= 19; i++) {
+    await app.host.send("anna.event", {
+      seqId: ++seq,
+      transient: true,
+      ts: turnStart + i * 200,
+      type: "chat.trace",
+      payload: {
+        scope: { kind: "anna", id: "anna", name: "ANNA", projectId: null },
+        item: {
+          id: `pop-t-${i}`,
+          turnId: "turn-popover-19",
+          ts: turnStart + i * 200,
+          kind: "tool",
+          toolName: i === 19 ? "run_command" : "read_file",
+          title: `Tool step #${i} · inspect apps/desktop/src/components/ChatView.tsx`,
+          detail: `detail-line-${i} verifying compact capped scroll popover behavior`,
+          status: i === 19 ? "running" : "ok",
+          durationMs: i === 19 ? undefined : 45 + i,
+        },
+      },
+    });
+  }
+
+  // Push a streaming delta below the status row so we can assert opening NEVER shifts content down
+  await app.host.send("anna.event", {
+    seqId: ++seq,
+    transient: true,
+    ts: turnStart + 4_200,
+    type: "chat.delta",
+    payload: {
+      scope: { kind: "anna", id: "anna", name: "ANNA", projectId: null },
+      turnId: "turn-popover-19",
+      delta: "正在整理修改建议…",
+    },
+  });
+
+  // Status row wording, count (19/19), and elapsed remain untouched
+  const beforeTexts = app.texts().join("\n");
+  expect(beforeTexts).toContain("正在思考与生成回复...");
+  expect(beforeTexts).toContain("19/19");
+  expect(app.layout("id:chat-streaming-elapsed")).not.toBeNull();
+  expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
+
+  const statusBefore = app.layout("id:chat-streaming-status-row")!;
+  const tickerBefore = app.layout("id:chat-streaming-tool-ticker")!;
+  const deltaBefore = app.layout("id:chat-streaming-delta-text");
+  const bottomAnchorBefore = app.layout("id:chat-scroll-bottom-anchor")!;
+  expect(Math.round(statusBefore.height)).toBe(TOOL_TICKER_HEIGHT);
+
+  // 1. Press the right chevron -> compact popover pops gently UPWARD above the status row
+  await app.press("id:chat-streaming-tool-ticker-chevron");
+  const popoverRect = app.layout("id:chat-streaming-tools-expanded");
+  const scrollRect = app.layout("id:chat-streaming-tools-expanded-scroll");
+  expect(popoverRect).not.toBeNull();
+  expect(scrollRect).not.toBeNull();
+
+  // Positioned ABOVE status row (does not drop downward), right-aligned with trigger
+  expect(popoverRect!.y + popoverRect!.height).toBeLessThanOrEqual(statusBefore.y + 1);
+  expect(Math.abs(popoverRect!.x + popoverRect!.width - (tickerBefore.x + tickerBefore.width))).toBeLessThanOrEqual(4);
+
+  // Compact capped size even with 19 verbose tool records (scroll viewport strictly capped)
+  expect(popoverRect!.width).toBeLessThanOrEqual(STREAMING_TOOLS_POPOVER_WIDTH + 2);
+  expect(popoverRect!.height).toBeLessThanOrEqual(STREAMING_TOOLS_POPOVER_MAX_HEIGHT + 2);
+  expect(scrollRect!.height).toBeLessThanOrEqual(STREAMING_TOOLS_POPOVER_MAX_HEIGHT - 8);
+
+  // Status row & downstream content do NOT get pushed down when popover opens
+  const statusAfter = app.layout("id:chat-streaming-status-row")!;
+  const bottomAnchorAfter = app.layout("id:chat-scroll-bottom-anchor")!;
+  expect(Math.abs(statusAfter.y - statusBefore.y)).toBeLessThanOrEqual(1);
+  expect(Math.round(statusAfter.height)).toBe(TOOL_TICKER_HEIGHT);
+  expect(Math.abs(bottomAnchorAfter.y - bottomAnchorBefore.y)).toBeLessThanOrEqual(1);
+  if (deltaBefore) {
+    const deltaAfter = app.layout("id:chat-streaming-delta-text");
+    expect(deltaAfter).not.toBeNull();
+    expect(Math.abs(deltaAfter!.y - deltaBefore.y)).toBeLessThanOrEqual(1);
+  }
+
+  // Chevron accessibility expanded state updates while open
+  expect(app.accessibility("id:chat-streaming-tool-ticker")?.expanded).toBe(true);
+
+  // 2. Scrolling inside the capped popover keeps it open and reaches later tool records (e.g. #19)
+  const firstBeforeScroll = app.layout("id:chat-streaming-tool-detail-pop-t-1");
+  await app.scroll("id:chat-streaming-tools-expanded-scroll", 900);
+  expect(app.layout("id:chat-streaming-tools-expanded")).not.toBeNull();
+  const firstAfterScroll = app.layout("id:chat-streaming-tool-detail-pop-t-1");
+  if (firstBeforeScroll && firstAfterScroll) {
+    expect(firstAfterScroll.y).toBeLessThan(firstBeforeScroll.y);
+  }
+  const lastAfterScroll = app.layout("id:chat-streaming-tool-detail-pop-t-19");
+  expect(lastAfterScroll).not.toBeNull();
+
+  // 3. Pressing the chevron again closes it cleanly
+  await app.press("id:chat-streaming-tool-ticker-chevron");
+  expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
+  expect(app.accessibility("id:chat-streaming-tool-ticker")?.expanded).toBe(false);
+
+  // 4. Re-open, then pressing OUTSIDE (same-screen control that leaves ChatView visible) closes it via Overlay.onPressOutside
+  await app.press("id:chat-streaming-tool-ticker");
+  expect(app.layout("id:chat-streaming-tools-expanded")).not.toBeNull();
+  await app.press("id:briefing-v2-filter-all");
+  expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
+
+  // 5. Re-open, then Escape closes it cleanly via Overlay.onCancel
+  await app.press("id:chat-streaming-tool-ticker");
+  expect(app.layout("id:chat-streaming-tools-expanded")).not.toBeNull();
+  await app.keyboard.press("escape");
+  expect(app.layout("id:chat-streaming-tools-expanded")).toBeNull();
+
+  // 6. Status row wording, 19/19 count, and elapsed remain unchanged after interactions
+  const afterTexts = app.texts().join("\n");
+  expect(afterTexts).toContain("正在思考与生成回复...");
+  expect(afterTexts).toContain("19/19");
 });

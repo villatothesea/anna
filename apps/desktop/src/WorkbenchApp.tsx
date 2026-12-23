@@ -22,6 +22,8 @@ import type { CloseReason, TrayModule, WindowRef } from "nsh/desktop";
 import proc from "process";
 import { isAnnaPluginFileName, parseInstallPluginArg } from "../../../packages/shared/src/plugin-protocol";
 import { createAnnaStore, isAnnaDevMode, isAnnaShowcaseMode, type AnnaStore } from "./client/annaClient";
+import { setDesktopWindowFocused } from "./client/windowVisibility";
+import { addImageToComposer } from "./client/composerBridge";
 import { hasAnnaPluginDrop, registerPluginFileDropHandler } from "./client/pluginPackageBridge";
 import { createTrayController } from "./client/trayController";
 import { BOOT_FADE_DURATION_MS, BootSplash } from "./components/BootSplash";
@@ -752,6 +754,7 @@ export function WorkbenchShell(props?: WorkbenchShellProps) {
       const focused = Boolean(ws.focused);
       untracked(() => {
         store.setWindowVisibility(visible);
+        setDesktopWindowFocused(focused);
         pluginHost.runtime.setHostWindowVisible(visible);
         if ((prevFocused === false && focused) || (prevVisible === false && visible)) {
           void store.refreshLocalUsageIfStale();
@@ -1026,10 +1029,21 @@ export function WorkbenchShell(props?: WorkbenchShellProps) {
           {/* Top-Level Borderless Fullscreen Image Lightbox */}
           <ImageLightbox
             image={store.lightboxImage}
+            gallery={store.lightboxGallery}
+            index={store.lightboxIndex}
             palette={palette}
             locale={store.locale}
+            onNavigate={(delta) => store.navigateImageLightbox(delta)}
             onClose={() => store.closeImageLightbox()}
             onResolveFallback={(path) => store.resolveLightboxFallback(path)}
+            onSendToChat={(item) => {
+              addImageToComposer({
+                ...(item.path ? { path: item.path } : {}),
+                ...(typeof item.src === "string" ? { src: item.src } : {}),
+                name: item.name,
+              });
+              store.closeImageLightbox();
+            }}
           />
 
           {/* Global `.annaplugin` Drag-and-Drop Overlay */}

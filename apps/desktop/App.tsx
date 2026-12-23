@@ -1,3 +1,4 @@
+import "./src/publicReleaseFlag";
 import { mount } from "nsh";
 import { WorkbenchApp } from "./src/WorkbenchApp";
 import { preloadBootThemePrefs } from "./src/theme/bootThemePrefs";

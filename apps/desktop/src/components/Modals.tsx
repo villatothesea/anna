@@ -286,7 +286,7 @@ export function MergeModal(props: {
           testID="modal-new-proj-cancel"
           onPress={props.onClose}
           hoverStyle={{ backgroundColor: props.palette().bgHover }}
-          style={{ paddingHorizontal: 12, paddingVertical: 7, cursor: "pointer" }}
+          style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: props.palette().radius.sm, cursor: "pointer" }}
         >
           <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), color: props.palette().textSecondary }}>
             {t(props.store.locale(), "common.cancel")}
@@ -299,12 +299,13 @@ export function MergeModal(props: {
           hoverStyle={{ opacity: 0.9 }}
           style={{
             backgroundColor: props.palette().greenSolid,
+            borderRadius: props.palette().radius.sm,
             paddingHorizontal: 14,
             paddingVertical: 7,
             cursor: "pointer",
           }}
         >
-          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), fontWeight: "600", color: props.palette().accentFg }}>
+          <Text style={{ fontFamily: FONT_MONO, fontSize: fs(12), fontWeight: "600", color: "#FFFFFF" }}>
             {running()
               ? t(props.store.locale(), "modal.mergeRunning")
               : loserCount() > 0
@@ -3325,6 +3326,26 @@ export function NewAgentModal(props: {
     }
   };
 
+  const routingOptions: Array<{
+    id: "orchestrator" | "direct";
+    bypass: boolean;
+    labelKey: "modal.newAgentRouteOrchestrator" | "modal.newAgentRouteDirect";
+    subKey: "modal.newAgentRouteOrchestratorSub" | "modal.newAgentRouteDirectSub";
+  }> = [
+    {
+      id: "orchestrator",
+      bypass: false,
+      labelKey: "modal.newAgentRouteOrchestrator",
+      subKey: "modal.newAgentRouteOrchestratorSub",
+    },
+    {
+      id: "direct",
+      bypass: true,
+      labelKey: "modal.newAgentRouteDirect",
+      subKey: "modal.newAgentRouteDirectSub",
+    },
+  ];
+
   const isolationOptions: Array<{ id: IsolationMode; labelKey: "modal.newAgentIsolationWorktree" | "modal.newAgentIsolationDirect" }> = [
     { id: "worktree", labelKey: "modal.newAgentIsolationWorktree" },
     { id: "direct", labelKey: "modal.newAgentIsolationDirect" },
@@ -3480,7 +3501,77 @@ export function NewAgentModal(props: {
           </View>
         </View>
 
-        {/* Initial Instruction / Role (Optional — empty creates standby direct-chat Agent) */}
+        {/* Collaboration Routing Mode: Via Orchestrator vs Direct (maps to bypassOrchestrator) */}
+        <View style={{ gap: 5 }}>
+          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), fontWeight: "600", color: props.palette().textSecondary }}>
+            {t(props.store.locale(), "modal.newAgentRoutingMode")}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 6 }}>
+            <Each of={routingOptions} key={(opt) => opt.id}>
+              {(optAccessor) => {
+                const active = () => bypassOrchestrator() === optAccessor().bypass;
+                return (
+                  <View
+                    role="button"
+                    testID={`new-agent-route-${optAccessor().id}`}
+                    accessibilityState={{ selected: active() }}
+                    onPress={() => {
+                      const next = optAccessor().bypass;
+                      bypassOrchestrator.set(next);
+                      if (!userPickedIsolation) {
+                        isolationMode.set(resolveDefaultIsolation(project(), next));
+                      }
+                    }}
+                    hoverStyle={{ backgroundColor: active() ? props.palette().bgActive : props.palette().bgHover }}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 7,
+                      paddingHorizontal: 10,
+                      gap: 2,
+                      borderRadius: props.palette().radius.sm,
+                      borderWidth: 1,
+                      borderColor: active() ? props.palette().accent : props.palette().lineSubtle,
+                      backgroundColor: active() ? props.palette().bgActive : props.palette().bgSurface,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(12),
+                        fontWeight: active() ? "700" : "600",
+                        color: active() ? props.palette().accentText : props.palette().textPrimary,
+                      }}
+                    >
+                      {t(props.store.locale(), optAccessor().labelKey)}
+                    </Text>
+                    <Text
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(10.5),
+                        color: active() ? props.palette().textSecondary : props.palette().textMuted,
+                      }}
+                    >
+                      {t(props.store.locale(), optAccessor().subKey)}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+          <Text
+            testID="new-agent-routing-hint"
+            style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textMuted }}
+          >
+            {bypassOrchestrator()
+              ? t(props.store.locale(), "modal.newAgentRouteDirectHint")
+              : t(props.store.locale(), "modal.newAgentRouteOrchestratorHint")}
+          </Text>
+        </View>
+
+        {/* Initial Instruction / Role (Optional — empty creates standby Agent) */}
         <View style={{ gap: 5 }}>
           <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), fontWeight: "600", color: props.palette().textSecondary }}>
             {t(props.store.locale(), "modal.newAgentInstruction")}
@@ -3608,64 +3699,6 @@ export function NewAgentModal(props: {
               modelSel.set(next);
             }}
           />
-        </View>
-
-        {/* Direct-Chat Toggle (bypassOrchestrator, default ON) */}
-        <View
-          role="button"
-          testID="new-agent-direct-chat-toggle"
-          onPress={() => {
-            const next = !bypassOrchestrator();
-            bypassOrchestrator.set(next);
-            if (!userPickedIsolation) {
-              isolationMode.set(resolveDefaultIsolation(project(), next));
-            }
-          }}
-          hoverStyle={{ backgroundColor: props.palette().bgHover }}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            paddingHorizontal: 10,
-            paddingVertical: 8,
-            borderRadius: props.palette().radius.sm,
-            borderWidth: 1,
-            borderColor: props.palette().lineSubtle,
-            backgroundColor: props.palette().bgSurface,
-            cursor: "pointer",
-          }}
-        >
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), fontWeight: "600", color: props.palette().textPrimary }}>
-              {t(props.store.locale(), "modal.newAgentDirectChat")}
-            </Text>
-            <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textMuted }}>
-              {t(props.store.locale(), "modal.newAgentDirectChatHint")}
-            </Text>
-          </View>
-          <View
-            style={{
-              width: 30,
-              height: 17,
-              borderRadius: props.palette().radius.pill,
-              backgroundColor: bypassOrchestrator() ? props.palette().accent : props.palette().lineStrong,
-              padding: 2,
-              flexDirection: "row",
-              justifyContent: bypassOrchestrator() ? "flex-end" : "flex-start",
-              alignItems: "center",
-              flexShrink: 0,
-            }}
-          >
-            <View
-              style={{
-                width: 13,
-                height: 13,
-                borderRadius: props.palette().radius.pill,
-                backgroundColor: props.palette().accentFg,
-              }}
-            />
-          </View>
         </View>
 
         {/* Inline Error Message */}

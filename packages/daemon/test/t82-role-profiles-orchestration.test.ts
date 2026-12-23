@@ -61,7 +61,7 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
     expect(emptyList.groups).toEqual([]);
     const emptyHello = await callRpc(env, "system.hello", {
       clientName: "anna-desktop-nsh",
-      clientVersion: "0.1.00",
+      clientVersion: "0.1.01",
       lastSeqId: 0,
     });
     expect(emptyHello.snapshot?.roleProfiles).toEqual([]);
@@ -233,18 +233,18 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
       rootPath: repoDir,
     });
 
-    // Set global concurrency limit: claude-opus-5-5 max 2
+    // Set global concurrency limit: gemini-4-neon max 2
     const settingsRes = await callRpc(env, "settings.update", {
       orchestrationSettings: {
-        modelConcurrencyLimits: { "claude-opus-5-5": 2 },
+        modelConcurrencyLimits: { "gemini-4-neon": 2 },
         headlessUiTestRedline: true,
       },
     });
     expect(settingsRes.settings.orchestrationSettings?.modelConcurrencyLimits).toEqual({
-      "claude-opus-5-5": 2,
+      "gemini-4-neon": 2,
     });
 
-    // Spawn #1 with roleId=UI-DESIGNER (primary = claude:claude-opus-5-5) -> stays primary
+    // Spawn #1 with roleId=UI-DESIGNER (primary = antigravity:gemini-4-neon) -> stays primary
     const sa1 = await daemon.lifecycleService.spawnSubAgent({
       projectId: project.id,
       roleId: "UI-DESIGNER",
@@ -252,8 +252,8 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
       specMd: "实现卡片 A",
       autoStart: false,
     });
-    expect(sa1.cliDriver).toBe("claude");
-    expect(sa1.modelId).toBe("claude-opus-5-5");
+    expect(sa1.cliDriver).toBe("antigravity");
+    expect(sa1.modelId).toBe("gemini-4-neon");
     expect(sa1.fallbackReason).toBeNull();
     // Mark #1 running
     daemon.repos.subAgents.update(sa1.id, { status: "running" });
@@ -266,8 +266,8 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
       specMd: "实现卡片 B",
       autoStart: false,
     });
-    expect(sa2.cliDriver).toBe("claude");
-    expect(sa2.modelId).toBe("claude-opus-5-5");
+    expect(sa2.cliDriver).toBe("antigravity");
+    expect(sa2.modelId).toBe("gemini-4-neon");
     expect(sa2.fallbackReason).toBeNull();
     daemon.repos.subAgents.update(sa2.id, { status: "running" });
 
@@ -280,9 +280,9 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
       autoStart: false,
     });
     expect(sa3.cliDriver).toBe("antigravity");
-    expect(sa3.modelId).toBe("gemini-4-neon");
+    expect(sa3.modelId).toBe("gemini-helium");
     expect(sa3.thinking).toBe("high");
-    expect(sa3.fallbackReason).toContain("claude-opus-5-5");
+    expect(sa3.fallbackReason).toContain("gemini-4-neon");
     expect(sa3.fallbackReason).toContain("2/2");
 
     // Verify a clear fallback system message was logged on sa3
@@ -305,8 +305,8 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
       specMd: "实现卡片 D",
       autoStart: false,
     });
-    expect(sa4.cliDriver).toBe("claude");
-    expect(sa4.modelId).toBe("claude-opus-5-5");
+    expect(sa4.cliDriver).toBe("antigravity");
+    expect(sa4.modelId).toBe("gemini-4-neon");
     expect(sa4.fallbackReason).toBeNull();
 
     // Legacy backward-compatible spawn without roleId still works untouched
@@ -617,11 +617,18 @@ describe("T82: Three-tier Role Profiles, Project Roster & Orchestration Preferen
         },
       });
 
-      // UI-DESIGNER primary is claude:claude-opus-5-5, fallback is antigravity:gemini-4-neon
+      // Create a role pointing at disabled claude primary + antigravity fallback
+      await callRpc(env, "roleProfile.create", {
+        code: "LEGACY-CLAUDE-UI",
+        name: "旧版 Claude UI",
+        isolationMode: "worktree",
+        primaryModel: { cli: "claude", modelId: "claude-opus-5-5", thinking: "high" },
+        fallbackModel: { cli: "antigravity", modelId: "gemini-4-neon", thinking: "high" },
+      });
       // -> must skip disabled claude and resolve to antigravity:gemini-4-neon with transparent fallbackReason
       const saUi = await daemon.lifecycleService.spawnSubAgent({
         projectId: project.id,
-        roleId: "UI-DESIGNER",
+        roleId: "LEGACY-CLAUDE-UI",
         taskTitle: "设计新分组标签页",
         autoStart: false,
       });

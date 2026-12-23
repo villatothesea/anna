@@ -1,12 +1,16 @@
-import type {
-  ChatQueueItemDTO,
-  CliDriverId,
-  IsolationMode,
-  SubAgentDTO,
-  WorkerErrorCategory,
+import {
+  normalizeOrchestrationSettings,
+  type ChatQueueItemDTO,
+  type CliDriverId,
+  type IsolationMode,
+  type MergePolicy,
+  type SubAgentDTO,
+  type WorkerErrorCategory,
 } from "@anna/shared";
 import type { Repositories } from "../db/repos/index.ts";
 import type { AnnaSqlite } from "../db/sqlite.ts";
+import { recordOrchV2Probe } from "../diagnostics/orch-v2-probe.ts";
+import type { JoinCoordinator } from "./join-coordinator.ts";
 import { getWorkerErrorMeta } from "./worker-execution-monitor.ts";
 
 export type WorkerAutoWakeEventKind =
@@ -77,6 +81,9 @@ export interface PendingAnnaWakeItem {
   capturedTurnId: string | null;
   capturedAt: number;
   stallInfo?: WorkerStallEscalationInfo | null;
+  joinGroupId?: string | null;
+  joinExpectedCount?: number | null;
+  joinPolicy?: "all_settled" | "fail_fast" | null;
 }
 
 export const DEFAULT_AUTO_WAKE_DEBOUNCE_MS = 1_200;
@@ -86,6 +93,8 @@ export const DEFAULT_SIBLING_MAX_WAIT_MS = 15_000;
 export interface AutoWakeHost {
   sqlite: AnnaSqlite;
   repos: Repositories;
+  joinCoordinator?: JoinCoordinator;
+  probeEnabled?: boolean;
   isStopping: () => boolean;
   getActiveTurnId: (subAgentId: string) => string | undefined;
   enqueueAutoWakeToAnnaGlobal: (
@@ -110,6 +119,13 @@ export class WorkerAutoWakeCoordinator {
   private readonly pendingEvents = new Map<string, PendingAnnaWakeItem>();
   private readonly queuedItems = new Map<string, PendingAnnaWakeItem>();
   private queuedRowId: string | null = null;
+  private queuedJoinGroupSummary: {
+    groupId: string;
+    settledCount: number;
+    expectedCount: number;
+    joinPolicy: "all_settled" | "fail_fast";
+    triggeredFailFast: boolean;
+  } | null = null;
   private readonly recentFailureFingerprints = new Map<string, number>();
   private globalTimer: ReturnType<typeof setTimeout> | null = null;
   public debounceMs: number;
@@ -160,8 +176,10 @@ export class WorkerAutoWakeCoordinator {
       return { matched: false, freshItems: [] };
     }
     const tracked = Array.from(this.queuedItems.values());
+    const joinSummary = this.queuedJoinGroupSummary;
     this.queuedItems.clear();
     this.queuedRowId = null;
+    this.queuedJoinGroupSummary = null;
     const freshItems = tracked.filter((entry) => this.isItemValid(entry));
     if (freshItems.length === 0) {
       return { matched: true, freshItems: [] };
@@ -171,6 +189,7 @@ export class WorkerAutoWakeCoordinator {
       freshItems,
       renderedText: renderAutoWakeBatchMarkdown(freshItems, {
         hasOtherActiveWorkers: this.hasOtherActiveWorkersForItems(freshItems),
+        ...(joinSummary ? { joinGroupSummary: joinSummary } : {}),
       }),
     };
   }
@@ -190,6 +209,7 @@ export class WorkerAutoWakeCoordinator {
     if (!hasTrackedRow) {
       this.queuedItems.clear();
       this.queuedRowId = null;
+      this.queuedJoinGroupSummary = null;
     }
 
     const mergedMap = new Map<string, PendingAnnaWakeItem>();
@@ -212,6 +232,7 @@ export class WorkerAutoWakeCoordinator {
 
     const rendered = renderAutoWakeBatchMarkdown(mergedItems, {
       hasOtherActiveWorkers: this.hasOtherActiveWorkersForItems(mergedItems),
+      ...(this.queuedJoinGroupSummary ? { joinGroupSummary: this.queuedJoinGroupSummary } : {}),
     });
     const queuedItem = this.host.enqueueAutoWakeToAnnaGlobal(rendered, {
       replaceTrackedRow: hasTrackedRow,
@@ -235,6 +256,7 @@ export class WorkerAutoWakeCoordinator {
     this.pendingEvents.clear();
     this.queuedItems.clear();
     this.queuedRowId = null;
+    this.queuedJoinGroupSummary = null;
     this.recentFailureFingerprints.clear();
   }
 
@@ -342,7 +364,47 @@ export class WorkerAutoWakeCoordinator {
       capturedTurnId: effectiveTurnId,
       capturedAt: Date.now(),
       ...(evt.stallInfo ? { stallInfo: evt.stallInfo } : {}),
+      ...(sa.joinGroupId || activeCard?.joinGroupId
+        ? {
+            joinGroupId: sa.joinGroupId ?? activeCard?.joinGroupId ?? null,
+            joinExpectedCount: sa.joinExpectedCount ?? activeCard?.joinExpectedCount ?? null,
+            joinPolicy: sa.joinPolicy ?? activeCard?.joinPolicy ?? "all_settled",
+          }
+        : {}),
     };
+
+    // Orchestration V2: JoinCoordinator wave barrier — buffer all members of an explicit joinGroup
+    // and emit EXACTLY ONE aggregated Auto-Wake once expectedCount settles (or fail_fast triggers).
+    if (item.joinGroupId && this.host.joinCoordinator) {
+      const outcome = this.host.joinCoordinator.recordMemberSettled({
+        groupId: item.joinGroupId,
+        projectId: project.id,
+        expectedCount: item.joinExpectedCount ?? 1,
+        joinPolicy: item.joinPolicy ?? "all_settled",
+        item,
+      });
+      if (!outcome.released) {
+        return false;
+      }
+      for (const settledItem of outcome.items) {
+        this.pendingEvents.set(settledItem.subAgentId, settledItem);
+      }
+      if (this.globalTimer) {
+        clearTimeout(this.globalTimer);
+        this.globalTimer = null;
+      }
+      this.flushGlobalBatch({
+        joinGroupCoalesced: true,
+        joinGroupSummary: {
+          groupId: outcome.groupId,
+          settledCount: outcome.settledCount,
+          expectedCount: outcome.expectedCount,
+          joinPolicy: outcome.joinPolicy,
+          triggeredFailFast: outcome.triggeredFailFast,
+        },
+      });
+      return true;
+    }
 
     if (policy === "always" || evt.kind === "failed" || Boolean(evt.stallInfo)) {
       this.promoteProjectSiblingBufferToGlobal(project.id);
@@ -475,6 +537,43 @@ export class WorkerAutoWakeCoordinator {
   }
 
   public invalidate(subAgentId: string): void {
+    // P2-5: If a discarded/archived member belonged to an open joinGroup, shrink/release the barrier
+    // immediately so settled siblings never hang forever waiting for a vanished worker.
+    if (this.host.joinCoordinator) {
+      const sa = this.host.repos.subAgents.getById(subAgentId);
+      const isTerminalRemoved =
+        sa !== null &&
+        (sa.archivedAt != null ||
+          sa.status === "discarded" ||
+          sa.status === "archived" ||
+          sa.status === "pending_gc");
+      if (isTerminalRemoved && sa.joinGroupId) {
+        const outcome = this.host.joinCoordinator.handleMemberRemoved({
+          groupId: sa.joinGroupId,
+          subAgentId: sa.id,
+        });
+        if (outcome?.released && outcome.items.length > 0 && !this.host.isStopping()) {
+          for (const settledItem of outcome.items) {
+            this.pendingEvents.set(settledItem.subAgentId, settledItem);
+          }
+          if (this.globalTimer) {
+            clearTimeout(this.globalTimer);
+            this.globalTimer = null;
+          }
+          this.flushGlobalBatch({
+            joinGroupCoalesced: true,
+            joinGroupSummary: {
+              groupId: outcome.groupId,
+              settledCount: outcome.settledCount,
+              expectedCount: outcome.expectedCount,
+              joinPolicy: outcome.joinPolicy,
+              triggeredFailFast: outcome.triggeredFailFast,
+            },
+          });
+        }
+      }
+    }
+
     for (const [projectId, projBuf] of this.projectSiblingBuffers.entries()) {
       if (projBuf.delete(subAgentId) && projBuf.size === 0) {
         this.projectSiblingBuffers.delete(projectId);
@@ -505,6 +604,7 @@ export class WorkerAutoWakeCoordinator {
       }
       if (remaining.length === 0) {
         this.queuedRowId = null;
+        this.queuedJoinGroupSummary = null;
         this.host.sqlite.transaction(() => {
           this.host.repos.chatQueue.delete(rowId);
           this.host.journalQueue("anna:global");
@@ -512,6 +612,8 @@ export class WorkerAutoWakeCoordinator {
       } else {
         const refreshedText = renderAutoWakeBatchMarkdown(remaining, {
           hasOtherActiveWorkers: this.hasOtherActiveWorkersForItems(remaining),
+          mergePolicy: this.currentMergePolicy(),
+          ...(this.queuedJoinGroupSummary ? { joinGroupSummary: this.queuedJoinGroupSummary } : {}),
         });
         this.host.sqlite.transaction(() => {
           this.host.sqlite.db
@@ -523,7 +625,16 @@ export class WorkerAutoWakeCoordinator {
     }
   }
 
-  private flushGlobalBatch(): void {
+  private flushGlobalBatch(opts?: {
+    joinGroupCoalesced?: boolean;
+    joinGroupSummary?: {
+      groupId: string;
+      settledCount: number;
+      expectedCount: number;
+      joinPolicy: "all_settled" | "fail_fast";
+      triggeredFailFast: boolean;
+    };
+  }): void {
     if (this.globalTimer) {
       clearTimeout(this.globalTimer);
       this.globalTimer = null;
@@ -538,6 +649,7 @@ export class WorkerAutoWakeCoordinator {
     if (!hasTrackedRow) {
       this.queuedItems.clear();
       this.queuedRowId = null;
+      this.queuedJoinGroupSummary = null;
     }
 
     const mergedMap = new Map<string, PendingAnnaWakeItem>();
@@ -572,19 +684,45 @@ export class WorkerAutoWakeCoordinator {
       return;
     }
 
+    const effectiveJoinSummary = opts?.joinGroupSummary ?? this.queuedJoinGroupSummary;
+    if (opts?.joinGroupSummary) {
+      this.queuedJoinGroupSummary = opts.joinGroupSummary;
+    }
     const rendered = renderAutoWakeBatchMarkdown(items, {
       hasOtherActiveWorkers: this.hasOtherActiveWorkersForItems(items),
+      mergePolicy: this.currentMergePolicy(),
+      ...(effectiveJoinSummary ? { joinGroupSummary: effectiveJoinSummary } : {}),
     });
     const queuedItem = this.host.enqueueAutoWakeToAnnaGlobal(rendered, {
       replaceTrackedRow: hasTrackedRow,
     });
     this.queuedRowId = queuedItem.id;
 
+    recordOrchV2Probe(
+      {
+        event: "autowake_dispatched",
+        autowake_wave_size: items.length,
+        join_group_coalesced: opts?.joinGroupCoalesced ? 1 : 0,
+        saved_wakes: Math.max(0, items.length - 1),
+      },
+      { enabled: this.host.probeEnabled },
+    );
+
     const notifiedAt = Date.now();
     for (const it of newlyAccepted) {
       if (it.status === "review" || it.kind === "handoff" || it.kind === "review_implicit") {
         this.host.repos.subAgents.update(it.subAgentId, { reviewNotifiedAt: notifiedAt });
       }
+    }
+  }
+
+  private currentMergePolicy(): MergePolicy {
+    try {
+      return normalizeOrchestrationSettings(
+        this.host.repos.settings.getFullSettings().orchestrationSettings,
+      ).mergePolicy;
+    } catch {
+      return "on_demand";
     }
   }
 
@@ -643,9 +781,12 @@ export class WorkerAutoWakeCoordinator {
         );
       }
     }
+    const mergePolicy = this.currentMergePolicy();
     lines.push(
       "",
-      "请调用 `anna_inspect_worker` 核验上述待验收 Worker，通过则执行 `anna_trigger_merge`（或 `anna_update_checklist` 结项），需修改则调 `anna_send_to_worker` 返工。",
+      mergePolicy === "auto_small_fix"
+        ? "请调用 `anna_inspect_worker` 核验上述待验收 Worker，通过则执行 `anna_trigger_merge`（或 `anna_update_checklist` 结项），需修改则调 `anna_send_to_worker` 返工。"
+        : "当前合入策略为按需合入（`mergePolicy = on_demand`）：请调用 `anna_inspect_worker` 核验上述待验收 Worker，向用户汇报改动与校验摘要并等待确认后再合入（严禁未经用户拍板静默调用 `anna_trigger_merge`；`direct` 项验收后调 `anna_update_checklist` 标 `done`，需修改则调 `anna_send_to_worker` 返工）。",
     );
 
     this.host.enqueueAutoWakeToAnnaGlobal(lines.join("\n"));
@@ -659,7 +800,17 @@ export class WorkerAutoWakeCoordinator {
 
 export function renderAutoWakeBatchMarkdown(
   items: PendingAnnaWakeItem[],
-  opts?: { hasOtherActiveWorkers?: boolean },
+  opts?: {
+    hasOtherActiveWorkers?: boolean;
+    mergePolicy?: MergePolicy;
+    joinGroupSummary?: {
+      groupId: string;
+      settledCount: number;
+      expectedCount: number;
+      joinPolicy: "all_settled" | "fail_fast";
+      triggeredFailFast: boolean;
+    };
+  },
 ): string {
   const byProject = new Map<string, { projectName: string; items: PendingAnnaWakeItem[] }>();
   for (const it of items) {
@@ -671,9 +822,12 @@ export function renderAutoWakeBatchMarkdown(
     group.items.push(it);
   }
 
-  const lines: string[] = [
-    `[ANNA SubAgent Auto-Wake] 收到 ${byProject.size} 个项目共 ${items.length} 个 Worker 状态回报：`,
-  ];
+  const jg = opts?.joinGroupSummary;
+  const headerLine = jg
+    ? `[ANNA SubAgent Auto-Wake] [JoinGroup: ${jg.groupId} · ${jg.settledCount}/${jg.expectedCount} · ${jg.joinPolicy}${jg.triggeredFailFast ? " (fail_fast)" : ""}] 收到 ${byProject.size} 个项目共 ${items.length} 个 Worker 聚合状态回报：`
+    : `[ANNA SubAgent Auto-Wake] 收到 ${byProject.size} 个项目共 ${items.length} 个 Worker 状态回报：`;
+
+  const lines: string[] = [headerLine];
 
   let idx = 0;
   for (const [projectId, group] of byProject.entries()) {
@@ -746,15 +900,25 @@ export function renderAutoWakeBatchMarkdown(
       it.status === "blocked" ||
       it.verifyPassed === false,
   );
+  const mergePolicy: MergePolicy = opts?.mergePolicy ?? "on_demand";
+  const autoMergeAllowed = mergePolicy === "auto_small_fix";
   const closureHint =
     opts?.hasOtherActiveWorkers === false
-      ? "当前项目已无其他 running/review 活跃 Worker：若本轮验收/合入后已停下等待用户（不再继续派发 Worker），Daemon 会自动展开完整气泡（无需手写 `[FINAL_DELIVERY]`，仍向后兼容），请直接面向用户给出清晰精炼的交付摘要。"
+      ? autoMergeAllowed
+        ? "当前项目已无其他 running/review 活跃 Worker：若本轮验收/合入后已停下等待用户（不再继续派发 Worker），Daemon 会自动展开完整气泡（无需手写 `[FINAL_DELIVERY]`，仍向后兼容），请直接面向用户给出清晰精炼的交付摘要。"
+        : "当前项目已无其他 running/review 活跃 Worker：核验完成后请直接面向用户汇报验收结论、改动预览与待确认合入项（Daemon 会自动展开完整气泡），等待用户拍板确认后再执行合入。"
       : "仅当本轮属于纯中间过程（打回返工、继续派发下一步或仍有 Worker 在后台运行，且回复不含图片/文件链接/交付物/提问）时才会收折为单行条（此时请 1~2 句精炼作答）；一旦停下等待用户或包含图片/文件/交付物/提问，Daemon 会自动展开完整气泡（无需手写 `[FINAL_DELIVERY]`）。";
+  const reviewActionOnFailure = autoMergeAllowed
+    ? "对 `review` 项调用 `anna_inspect_worker` 核验后执行 `anna_trigger_merge`（`direct` 项验收后调 `anna_update_checklist` 标 `done`）。"
+    : "对 `review` 项调用 `anna_inspect_worker` 核验后向用户汇报摘要并等待确认合入（`mergePolicy = on_demand` 下严禁未获用户确认静默 `anna_trigger_merge`；`direct` 项验收后调 `anna_update_checklist` 标 `done`）。";
+  const normalAction = autoMergeAllowed
+    ? `请按两层总控规范后台处理（当前 \`mergePolicy = auto_small_fix\`）：对 \`review\` 项调用 \`anna_inspect_worker\` 核验后执行 \`anna_trigger_merge\`（\`direct\` 项验收后调 \`anna_update_checklist\` 标 \`done\`，不合规则 \`anna_send_to_worker\` 打回返工）；对 \`waiting\` 阶段汇报项按需继续追问或验收。代码卡合入后进入 \`merged_unreleased\` 待发版队列（纯文档/测试卡可调 \`anna_manage_release(action: "exempt_card", cardId)\` 免发版归档；正式发版核销 \`confirm\` 须由用户明确确认后触发）。${closureHint}`
+    : `请按两层总控规范处理（当前 \`mergePolicy = on_demand\` 按需合入）：对 \`review\` 项先调用 \`anna_inspect_worker\` 核验，不合规则 \`anna_send_to_worker\` 打回返工；验真通过后直接向用户汇报改动预览与验收结论等待拍板确认（**严禁在未获用户明确授权前静默调用 \`anna_trigger_merge\`**，仅待用户拍板或通过 \`anna_ask_decision\` 获批后再携带 \`userConfirmed: true\` / \`approvedDecisionId\` 合入；\`direct\` 项验收后调 \`anna_update_checklist\` 标 \`done\`）；对 \`waiting\` 阶段汇报项按需继续追问或验收。${closureHint}`;
   lines.push(
     "",
     hasFailedItem
-      ? "请按两层总控规范立即处理：对 `failed`/`blocked`/`stall` 或 `verify=FAIL` 异常项务必立刻介入（`stall` 静默挂起请先排查活跃子进程/挂起命令并决定续跑或重启；`invalid_argument` 建议带 `freshSession: true` 重建干净会话续跑；`quota_exceeded` 建议熔断切换兜底 CLI/模型或 fork 交接；若需用户拍板请直接面向用户说明或调 `anna_ask_decision`，本回合回复将直接以完整气泡对用户展示）；对 `review` 项调用 `anna_inspect_worker` 核验后执行 `anna_trigger_merge`（`direct` 项验收后调 `anna_update_checklist` 标 `done`）。"
-      : `请按两层总控规范后台处理：对 \`review\` 项调用 \`anna_inspect_worker\` 核验后执行 \`anna_trigger_merge\`（\`direct\` 项验收后调 \`anna_update_checklist\` 标 \`done\`，不合规则 \`anna_send_to_worker\` 打回返工）；对 \`waiting\` 阶段汇报项按需继续追问或验收。代码卡合入后进入 \`merged_unreleased\` 待发版队列（纯文档/测试卡可调 \`anna_manage_release(action: "exempt_card", cardId)\` 免发版归档；正式发版核销 \`confirm\` 须由用户明确确认后触发）。${closureHint}`,
+      ? `请按两层总控规范立即处理：对 \`failed\`/\`blocked\`/\`stall\` 或 \`verify=FAIL\` 异常项务必立刻介入（\`stall\` 静默挂起请先排查活跃子进程/挂起命令并决定续跑或重启；\`invalid_argument\` 建议带 \`freshSession: true\` 重建干净会话续跑；\`quota_exceeded\` 建议熔断切换兜底 CLI/模型或 fork 交接；若需用户拍板请直接面向用户说明或调 \`anna_ask_decision\`，本回合回复将直接以完整气泡对用户展示）；${reviewActionOnFailure}`
+      : normalAction,
   );
 
   return lines.join("\n");

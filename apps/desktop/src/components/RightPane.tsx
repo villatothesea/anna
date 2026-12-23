@@ -25,6 +25,7 @@ import {
   floatingSurfaceStyle,
   FONT_MONO,
   FONT_SANS,
+  hexToRgba,
   LAYOUT_SPACE,
   SHELL_METRICS,
   SPACE,
@@ -44,6 +45,7 @@ import { ReleaseTimelinePane } from "./ReleaseTimelinePane";
 import { RemotePeerPane, resolveRemotePeerDisplayName } from "./RemotePeerPane";
 import { SettingsAuditTab } from "./SettingsAuditTab";
 import { SettingsPane } from "./SettingsPane";
+import { resolveSideCollapseA11yKey, SideChatPane } from "./SideChatPane";
 import { createSlidingTabs, SegmentedControl, SlidingTabContent, type SlidingTabDef } from "./SlidingTabs";
 import { glideScroll } from "../theme/glideScroll";
 
@@ -62,6 +64,7 @@ export const RIGHT_PANE_VIEW_ORDER: readonly SlidingTabDef<RightPaneViewKind>[] 
   { id: "calendar" },
   { id: "audit" },
   { id: "plugin" },
+  { id: "side_chat" },
   { id: "overview" },
   { id: "release_timeline" },
   { id: "release_matrix" },
@@ -340,7 +343,7 @@ export function RightPane(props: RightPaneProps) {
     active: () => view().kind,
     onChange: () => {},
     keepAliveIds: ["overview"],
-    ttlKeepAliveIds: ["calendar", "audit", "files", "settings"],
+    ttlKeepAliveIds: ["calendar", "audit", "files", "settings", "side_chat"],
   });
 
   const activeDiffFileShort = () => {
@@ -362,6 +365,7 @@ export function RightPane(props: RightPaneProps) {
     if (v.kind === "md") return "file-text";
     if (v.kind === "img") return "image";
     if (v.kind === "plugin") return "widget";
+    if (v.kind === "side_chat") return "chat";
     if (v.kind === "remote_peer") return "globe";
     if (v.kind === "release_timeline") return "clock";
     if (v.kind === "release_matrix") return "box";
@@ -401,6 +405,9 @@ export function RightPane(props: RightPaneProps) {
       const sub = live?.title();
       const name = pluginDisplayName(entry.manifest, store.locale());
       return t(store.locale(), "rightPane.pluginHeader", { name: sub ? `${name} · ${sub}` : name });
+    }
+    if (v.kind === "side_chat") {
+      return t(store.locale(), "sideThread.paneHeader");
     }
     if (v.kind === "remote_peer") {
       const peer = store.remotePeers().find((p) => p.id === v.peerId);
@@ -450,6 +457,14 @@ export function RightPane(props: RightPaneProps) {
         label: t(loc, "rightPane.backToMatrix"),
         a11y: t(loc, "rightPane.backToMatrixA11y"),
         showLabel: true,
+      };
+    }
+    if (v.kind === "side_chat") {
+      const key = resolveSideCollapseA11yKey(store.allSideThreads());
+      return {
+        label: t(loc, key),
+        a11y: t(loc, key),
+        showLabel: false,
       };
     }
     return {
@@ -586,6 +601,115 @@ export function RightPane(props: RightPaneProps) {
             </Text>
           </View>
         </View>
+        <If when={view().kind === "side_chat"}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <Text
+              testID="side-pane-ephemeral-badge"
+              style={{
+                fontFamily: FONT_SANS,
+                fontSize: fs(10.5),
+                color: props.palette().textFaint,
+                flexShrink: 0,
+              }}
+            >
+              {t(store.locale(), "sideThread.burnTag")}
+            </Text>
+            <View
+              role="button"
+              testID="side-pane-minimize-btn"
+              accessibilityLabel={t(store.locale(), resolveSideCollapseA11yKey(store.allSideThreads()))}
+              tooltip={
+                <Tooltip
+                  placement="bottom"
+                  offset={6}
+                  delay={180}
+                  style={{
+                    ...floatingSurfaceStyle(props.palette()),
+                    borderRadius: props.palette().radius.sm,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: FONT_SANS,
+                      fontSize: fs(12),
+                      color: props.palette().textPrimary,
+                    }}
+                  >
+                    {t(store.locale(), resolveSideCollapseA11yKey(store.allSideThreads()))}
+                  </Text>
+                </Tooltip>
+              }
+              onPress={() => store.collapseSideChatPane()}
+              hoverStyle={{
+                backgroundColor: props.palette().bgHover,
+                borderColor: props.palette().lineDefault,
+              }}
+              style={{
+                ...HOVER_TRANSITION,
+                width: 26,
+                height: 26,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: props.palette().radius.md,
+                backgroundColor: props.palette().bgSurface,
+                borderWidth: 1,
+                borderColor: props.palette().lineSubtle,
+                cursor: "pointer",
+              }}
+            >
+              <SolarIcon name="fold-all" size={14} color={props.palette().textSecondary} />
+            </View>
+            <View
+              role="button"
+              testID="side-pane-close-btn"
+              accessibilityLabel={t(store.locale(), "sideThread.closeAndDestroyA11y")}
+              tooltip={
+                <Tooltip
+                  placement="bottom"
+                  offset={6}
+                  delay={180}
+                  style={{
+                    ...floatingSurfaceStyle(props.palette()),
+                    borderRadius: props.palette().radius.sm,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: FONT_SANS,
+                      fontSize: fs(12),
+                      color: props.palette().redText,
+                    }}
+                  >
+                    {t(store.locale(), "sideThread.closeAndDestroyA11y")}
+                  </Text>
+                </Tooltip>
+              }
+              onPress={() => void store.closeAndDestroySideChat()}
+              hoverStyle={{
+                backgroundColor: props.palette().redTint,
+                borderColor: hexToRgba(props.palette().red, 0.35),
+              }}
+              style={{
+                ...HOVER_TRANSITION,
+                width: 26,
+                height: 26,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: props.palette().radius.md,
+                backgroundColor: props.palette().bgSurface,
+                borderWidth: 1,
+                borderColor: props.palette().lineSubtle,
+                cursor: "pointer",
+              }}
+            >
+              <SolarIcon name="close" size={13} color={props.palette().textSecondary} />
+            </View>
+          </View>
+        </If>
         <If when={pluginWindowTarget()}>
           {(target) => (
             <View
@@ -726,6 +850,17 @@ export function RightPane(props: RightPaneProps) {
                     initialChannel={activeInitialChannel}
                   />
                 </If>
+              </View>
+            );
+          }
+          if (slotKind === "side_chat") {
+            return (
+              <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
+                <SideChatPane
+                  store={store}
+                  palette={props.palette}
+                  themeMode={props.themeMode}
+                />
               </View>
             );
           }

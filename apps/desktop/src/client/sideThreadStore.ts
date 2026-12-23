@@ -1,4 +1,5 @@
 import { batch, computed, signal, untracked } from "nsh";
+import { isCliDriverId } from "../../../../packages/shared/src/domain";
 import {
   SIDE_THREAD_LIMITS,
   clampSideText,
@@ -7,7 +8,7 @@ import {
   type SideThreadDTO,
   type SideThreadStatus,
 } from "../../../../packages/shared/src/side-thread";
-import type { CliDriverId } from "./types";
+import type { ChatAttachment, CliDriverId } from "./types";
 
 export type {
   SideMessageDTO,
@@ -24,7 +25,20 @@ export interface SideThreadStreamingOverlay {
   text: string;
 }
 
-export type SideThreadDrawerMode = "closed" | "minimized" | "expanded";
+/** Quote capsule staged inside SideChat's full Composer (sent via `quoteText`). */
+export interface SideComposerQuote {
+  id: string;
+  text: string;
+  sender?: string;
+}
+
+/** Ephemeral per-thread Composer state (lives purely in memory; wiped immediately on thread close). */
+export interface SideThreadComposerDraft {
+  text: string;
+  quotes: SideComposerQuote[];
+  attachments: ChatAttachment[];
+  includeParentContext: boolean;
+}
 
 /** Per-thread explicit CLI/model override (`null` means follow main Agent). */
 export interface SideThreadModelOverride {
@@ -43,6 +57,8 @@ export interface SendSideThreadInput {
   threadId: string;
   text: string;
   quoteText?: string;
+  quotes?: readonly SideComposerQuote[];
+  attachments?: readonly ChatAttachment[];
   includeParentContext?: boolean;
   parentContextLimit?: number;
   cliDriver?: CliDriverId;
@@ -73,7 +89,6 @@ export interface SideThreadControllerDeps {
 }
 
 const EMPTY_THREADS: SideThreadDTO[] = [];
-const VALID_CLI_DRIVERS = new Set<string>(["claude", "antigravity", "codex", "opencode"]);
 
 /**
  * Matches `/side` or `/side <question>` at the start of the main Composer draft.
@@ -118,7 +133,7 @@ export function parseSideThread(raw: unknown): SideThreadDTO | null {
   const status: SideThreadStatus =
     r.status === "streaming" || r.status === "error" ? r.status : "idle";
   const cliDriver: CliDriverId =
-    typeof r.cliDriver === "string" && VALID_CLI_DRIVERS.has(r.cliDriver)
+    isCliDriverId(r.cliDriver)
       ? (r.cliDriver as CliDriverId)
       : "antigravity";
   const slotIndex =
@@ -199,6 +214,52 @@ export function formatSideBringBackQuote(text: string): string {
 }
 
 /**
+ * Formats SideChat Composer text + attached files/images into a clean prompt payload
+ * compatible with `sideThread.send`. When the user sends attachments with empty text,
+ * synthesizes a concise prompt referencing the attached files so the turn runs cleanly.
+ */
+export function formatSideAttachmentsForPrompt(
+  rawText: string,
+  attachments?: readonly ChatAttachment[],
+): string {
+  const cleaned = rawText.trim();
+  if (!attachments || attachments.length === 0) {
+    return clampSideText(cleaned, SIDE_THREAD_LIMITS.maxPromptChars);
+  }
+  const lines = attachments.map((att) => {
+    const kindTag = att.kind === "image" ? "image" : att.kind === "code" ? "code" : "file";
+    const loc = att.path?.trim() || att.previewUrl?.trim() || "";
+    return loc ? `- [${kindTag}] ${att.name} (${loc})` : `- [${kindTag}] ${att.name}`;
+  });
+  const block = `<attached_files>\n${lines.join("\n")}\n</attached_files>`;
+  const combined = cleaned ? `${cleaned}\n\n${block}` : `[Attachments]\n${block}`;
+  return clampSideText(combined, SIDE_THREAD_LIMITS.maxPromptChars);
+}
+
+export function mergeSideQuotesText(
+  quoteText?: string,
+  quotes?: readonly SideComposerQuote[],
+): string | undefined {
+  const parts: string[] = [];
+  if (quoteText?.trim()) parts.push(quoteText.trim());
+  if (quotes && quotes.length > 0) {
+    for (const q of quotes) {
+      const t = q.text.trim();
+      if (t) parts.push(t);
+    }
+  }
+  if (parts.length === 0) return undefined;
+  return clampSideText(parts.join("\n\n"), SIDE_THREAD_LIMITS.maxQuoteChars);
+}
+
+const EMPTY_DRAFT: SideThreadComposerDraft = Object.freeze({
+  text: "",
+  quotes: [],
+  attachments: [],
+  includeParentContext: false,
+});
+
+/**
  * Isolated reactive state controller for ephemeral `/side` pure-chat threads.
  * Completely independent from `PluginSidechatContext` (`plugin.agent.*`) and main `chat_queue`.
  */
@@ -206,10 +267,26 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
   const threadsByParent = signal<Record<string, SideThreadDTO[]>>({});
   const streamsByThread = signal<Record<string, SideThreadStreamingOverlay>>({});
   const selectedThreadIdByParent = signal<Record<string, string>>({});
+  const focusedThreadId = signal<string | null>(null);
   const errorByParent = signal<Record<string, string | null>>({});
   const modelOverrideByThread = signal<Record<string, SideThreadModelOverride>>({});
+  const draftByThread = signal<Record<string, SideThreadComposerDraft>>({});
+  const attachmentsByMessage = signal<Record<string, ChatAttachment[]>>({});
 
   let demoSeq = 1;
+
+  const allSideThreads = computed<SideThreadDTO[]>(() => {
+    const map = threadsByParent();
+    const flat: SideThreadDTO[] = [];
+    for (const list of Object.values(map)) {
+      for (const th of list) flat.push(th);
+    }
+    return flat.sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      if (a.slotIndex !== b.slotIndex) return a.slotIndex - b.slotIndex;
+      return a.id.localeCompare(b.id);
+    });
+  });
 
   const activeSideThreads = computed<SideThreadDTO[]>(() => {
     const key = deps.activeParentKey();
@@ -233,8 +310,30 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
     return activeSideThreads().find((t) => t.id === id) ?? null;
   });
 
+  const focusedSideThreadId = computed<string | null>(() => {
+    const all = allSideThreads();
+    if (all.length === 0) return null;
+    const explicit = focusedThreadId();
+    if (explicit && all.some((t) => t.id === explicit)) return explicit;
+    const parentActive = activeSideThreadId();
+    if (parentActive && all.some((t) => t.id === parentActive)) return parentActive;
+    return all[0]!.id;
+  });
+
+  const focusedSideThread = computed<SideThreadDTO | null>(() => {
+    const id = focusedSideThreadId();
+    if (!id) return null;
+    return allSideThreads().find((t) => t.id === id) ?? null;
+  });
+
   const activeSideThreadStream = computed<SideThreadStreamingOverlay | null>(() => {
     const cur = activeSideThread();
+    if (!cur) return null;
+    return streamsByThread()[cur.id] ?? null;
+  });
+
+  const focusedSideThreadStream = computed<SideThreadStreamingOverlay | null>(() => {
+    const cur = focusedSideThread();
     if (!cur) return null;
     return streamsByThread()[cur.id] ?? null;
   });
@@ -244,11 +343,63 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
     return key ? (errorByParent()[key] ?? null) : null;
   });
 
+  const focusedSideThreadError = computed<string | null>(() => {
+    const cur = focusedSideThread();
+    const parentErr = cur ? (errorByParent()[cur.parentConversationKey] ?? null) : null;
+    return parentErr ?? activeSideThreadError();
+  });
+
   const activeSideThreadModelOverride = computed<SideThreadModelOverride | null>(() => {
     const id = activeSideThreadId();
     if (!id) return null;
     return modelOverrideByThread()[id] ?? null;
   });
+
+  const focusedSideThreadModelOverride = computed<SideThreadModelOverride | null>(() => {
+    const id = focusedSideThreadId();
+    if (!id) return null;
+    return modelOverrideByThread()[id] ?? null;
+  });
+
+  function getSideThreadDraft(threadId: string | null | undefined): SideThreadComposerDraft {
+    if (!threadId) return EMPTY_DRAFT;
+    return draftByThread()[threadId] ?? EMPTY_DRAFT;
+  }
+
+  function updateSideThreadDraft(
+    threadId: string,
+    updater: (prev: SideThreadComposerDraft) => SideThreadComposerDraft,
+  ) {
+    if (!threadId) return;
+    draftByThread.update((cur) => {
+      const prev = cur[threadId] ?? EMPTY_DRAFT;
+      const nextDraft = updater(prev);
+      return { ...cur, [threadId]: nextDraft };
+    });
+  }
+
+  function stageSideThreadPayload(
+    threadId: string,
+    payload: {
+      text?: string;
+      quotes?: readonly SideComposerQuote[];
+      attachments?: readonly ChatAttachment[];
+    },
+  ) {
+    if (!threadId) return;
+    updateSideThreadDraft(threadId, (prev) => ({
+      ...prev,
+      text: payload.text !== undefined ? payload.text : prev.text,
+      quotes:
+        payload.quotes && payload.quotes.length > 0
+          ? [...prev.quotes, ...payload.quotes]
+          : prev.quotes,
+      attachments:
+        payload.attachments && payload.attachments.length > 0
+          ? [...prev.attachments, ...payload.attachments]
+          : prev.attachments,
+    }));
+  }
 
   function clearStreamForThread(threadId: string) {
     if (!(threadId in untracked(streamsByThread))) return;
@@ -278,6 +429,9 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
           cur[key] === thread.id ? cur : { ...cur, [key]: thread.id },
         );
       }
+      if (opts?.select || !untracked(focusedThreadId)) {
+        focusedThreadId.set(thread.id);
+      }
       if (thread.status !== "error" && untracked(errorByParent)[key]) {
         errorByParent.update((cur) => ({ ...cur, [key]: null }));
       }
@@ -287,6 +441,15 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
   function applyClosedThread(threadId: string, parentConversationKey?: string | null) {
     batch(() => {
       let affectedParent: string | null = parentConversationKey ?? null;
+      let removedMsgIds: string[] = [];
+      const curMap = untracked(threadsByParent);
+      for (const list of Object.values(curMap)) {
+        const hit = list.find((t) => t.id === threadId);
+        if (hit) {
+          removedMsgIds = hit.messages.map((m) => m.id);
+          break;
+        }
+      }
       threadsByParent.update((cur) => {
         const res = removeSideThreadFromMap(cur, threadId, parentConversationKey);
         affectedParent = res.removedFromParent ?? affectedParent;
@@ -299,6 +462,25 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
         delete next[threadId];
         return next;
       });
+      draftByThread.update((cur) => {
+        if (!(threadId in cur)) return cur;
+        const next = { ...cur };
+        delete next[threadId];
+        return next;
+      });
+      if (removedMsgIds.length > 0) {
+        attachmentsByMessage.update((cur) => {
+          let changed = false;
+          const next = { ...cur };
+          for (const mid of removedMsgIds) {
+            if (mid in next) {
+              delete next[mid];
+              changed = true;
+            }
+          }
+          return changed ? next : cur;
+        });
+      }
       if (affectedParent) {
         const pKey = affectedParent;
         const remaining = untracked(threadsByParent)[pKey] ?? EMPTY_THREADS;
@@ -309,6 +491,10 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
           else delete next[pKey];
           return next;
         });
+      }
+      if (untracked(focusedThreadId) === threadId) {
+        const remainingAll = untracked(allSideThreads);
+        focusedThreadId.set(remainingAll.length > 0 ? remainingAll[0]!.id : null);
       }
     });
   }
@@ -321,18 +507,35 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
   }
 
   function selectSideThread(threadId: string, parentConversationKey?: string) {
-    const key = parentConversationKey ?? untracked(deps.activeParentKey);
-    if (!key) return;
-    const list = untracked(threadsByParent)[key] ?? EMPTY_THREADS;
-    if (!list.some((t) => t.id === threadId)) return;
-    selectedThreadIdByParent.update((cur) =>
-      cur[key] === threadId ? cur : { ...cur, [key]: threadId },
-    );
+    const map = untracked(threadsByParent);
+    let resolvedKey = parentConversationKey ?? null;
+    if (resolvedKey && !(map[resolvedKey] ?? EMPTY_THREADS).some((t) => t.id === threadId)) {
+      resolvedKey = null;
+    }
+    if (!resolvedKey) {
+      for (const [k, list] of Object.entries(map)) {
+        if (list.some((t) => t.id === threadId)) {
+          resolvedKey = k;
+          break;
+        }
+      }
+    }
+    if (!resolvedKey) return;
+    batch(() => {
+      selectedThreadIdByParent.update((cur) =>
+        cur[resolvedKey!] === threadId ? cur : { ...cur, [resolvedKey!]: threadId },
+      );
+      focusedThreadId.set(threadId);
+    });
   }
 
   function clearSideThreadError(parentConversationKey?: string) {
-    const key = parentConversationKey ?? untracked(deps.activeParentKey);
+    const focusedKey = untracked(focusedSideThread)?.parentConversationKey ?? null;
+    const key = parentConversationKey ?? focusedKey ?? untracked(deps.activeParentKey);
     setError(key, null);
+    if (focusedKey && untracked(deps.activeParentKey) && focusedKey !== untracked(deps.activeParentKey)) {
+      setError(untracked(deps.activeParentKey), null);
+    }
   }
 
   /**
@@ -528,8 +731,10 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
   async function sendSideThreadMessage(
     input: SendSideThreadInput,
   ): Promise<SendSideThreadResult | null> {
-    const text = clampSideText(input.text, SIDE_THREAD_LIMITS.maxPromptChars);
+    const attachments = input.attachments ? [...input.attachments] : [];
+    const text = formatSideAttachmentsForPrompt(input.text, attachments);
     if (!text) return null;
+    const mergedQuoteText = mergeSideQuotesText(input.quoteText, input.quotes);
     const parentKey = untracked(deps.activeParentKey);
     setError(parentKey, null);
 
@@ -556,7 +761,7 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
         id: `demo-smsg-${demoSeq++}`,
         role: "user",
         text,
-        ...(input.quoteText?.trim() ? { quoteText: input.quoteText.trim() } : {}),
+        ...(mergedQuoteText ? { quoteText: mergedQuoteText } : {}),
         ...(input.includeParentContext ? { includedParentContext: true } : {}),
         createdAt: now,
       };
@@ -564,7 +769,7 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
       const replyMsg: SideMessageDTO = {
         id: `demo-smsg-${demoSeq++}`,
         role: "assistant",
-        text: `已收到旁白问题：**${text}**（演示模式离线回复，不写入主会话历史）。`,
+        text: `已收到旁白问题：**${input.text.trim() || text}**（演示模式离线回复，不写入主会话历史）。`,
         createdAt: now + 10,
       };
       const updated: SideThreadDTO = {
@@ -577,7 +782,7 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
           : {}),
         title:
           target.messages.length === 0
-            ? deriveSideThreadAutoTitle(text, target.title)
+            ? deriveSideThreadAutoTitle(input.text.trim() || text, target.title)
             : target.title,
         status: "idle",
         activeTurnId: null,
@@ -585,7 +790,12 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
         messages: [...target.messages, userMsg, replyMsg],
         updatedAt: now + 10,
       };
-      applyUpdatedThread(updated, { select: true });
+      batch(() => {
+        if (attachments.length > 0) {
+          attachmentsByMessage.update((cur) => ({ ...cur, [userMsg.id]: attachments }));
+        }
+        applyUpdatedThread(updated, { select: true });
+      });
       return { thread: updated, message: userMsg, turnId };
     }
 
@@ -599,7 +809,7 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
         {
           threadId: input.threadId,
           text,
-          ...(input.quoteText?.trim() ? { quoteText: input.quoteText.trim() } : {}),
+          ...(mergedQuoteText ? { quoteText: mergedQuoteText } : {}),
           includeParentContext: Boolean(input.includeParentContext),
           ...(typeof input.parentContextLimit === "number"
             ? { parentContextLimit: input.parentContextLimit }
@@ -613,7 +823,12 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
       const message = parseSideMessage(res?.message);
       const turnId = typeof res?.turnId === "string" ? res.turnId : "";
       if (thread) {
-        applyUpdatedThread(thread, { select: true });
+        batch(() => {
+          if (message && attachments.length > 0) {
+            attachmentsByMessage.update((cur) => ({ ...cur, [message.id]: attachments }));
+          }
+          applyUpdatedThread(thread, { select: true });
+        });
       }
       if (thread && message) {
         return { thread, message, turnId };
@@ -667,6 +882,35 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Immediately closes and destroys ALL live ephemeral side threads across all conversations
+   * (burn-after-reading: wipes all drafts, streams, overrides, and calls `sideThread.close` for each).
+   */
+  async function closeAllSideThreads(): Promise<number> {
+    const ids = untracked(allSideThreads).map((t) => t.id);
+    batch(() => {
+      threadsByParent.set({});
+      streamsByThread.set({});
+      selectedThreadIdByParent.set({});
+      focusedThreadId.set(null);
+      errorByParent.set({});
+      modelOverrideByThread.set({});
+      draftByThread.set({});
+      attachmentsByMessage.set({});
+    });
+    if (ids.length === 0 || deps.isDemoMode()) return ids.length;
+    await Promise.allSettled(
+      ids.map((threadId) =>
+        deps.callRpc<{ closed?: boolean; threadId?: string }>(
+          "sideThread.close",
+          { threadId },
+          15_000,
+        ),
+      ),
+    );
+    return ids.length;
   }
 
   /**
@@ -741,12 +985,23 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
     sideThreadsByParent: threadsByParent,
     sideThreadStreams: streamsByThread,
     sideThreadModelOverrides: modelOverrideByThread,
+    sideThreadDrafts: draftByThread,
+    sideThreadMessageAttachments: attachmentsByMessage,
+    allSideThreads,
     activeSideThreads,
     activeSideThreadId,
     activeSideThread,
     activeSideThreadStream,
     activeSideThreadError,
     activeSideThreadModelOverride,
+    focusedSideThreadId,
+    focusedSideThread,
+    focusedSideThreadStream,
+    focusedSideThreadError,
+    focusedSideThreadModelOverride,
+    getSideThreadDraft,
+    updateSideThreadDraft,
+    stageSideThreadPayload,
     ingestServerEvent,
     listSideThreads,
     createSideThread,
@@ -754,6 +1009,7 @@ export function createSideThreadController(deps: SideThreadControllerDeps) {
     setSideThreadModelOverride,
     cancelSideThread,
     closeSideThread,
+    closeAllSideThreads,
     selectSideThread,
     clearSideThreadError,
   };

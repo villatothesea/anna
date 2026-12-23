@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type {
+  AnnaFeatureFlags,
   MessageDTO,
   PluginSidechatContext,
   WorkerLastErrorDTO,
@@ -24,10 +25,13 @@ import type { TaskCardService } from "./task-card-service.ts";
 import type { EventJournal } from "../db/event-journal.ts";
 import type { Repositories } from "../db/repos/index.ts";
 import type { AnnaSqlite } from "../db/sqlite.ts";
-import type { DriverFactory } from "../harness/driver-factory.ts";
+import { assertCliProviderEnabled, type DriverFactory } from "../harness/driver-factory.ts";
 import type { ProcessTreeRegistry } from "../harness/win32-job.ts";
 import { buildAnnaGlobalStateUpdate, buildAnnaGlobalSystemPrompt } from "../harness/prompt-builder.ts";
 import { globalMemorySnapshotCache } from "../harness/memory-snapshot.ts";
+import { sharedMemoryPackAssembler } from "../harness/memory-pack.ts";
+import type { MemoryV2Service } from "./memory-v2-service.ts";
+import type { ModelCooldownLedger } from "./model-cooldown-ledger.ts";
 import {
   buildCliSwitchHandoffPreamble,
   buildRecentConversationHandoff,
@@ -74,6 +78,7 @@ export interface AnnaServiceDeps {
   registerAbortController: (key: string, ctrl: AbortController) => void;
   clearAbortController: (key: string, ctrl: AbortController) => void;
   markTurnReplying?: (key: string, ctrl: AbortController) => void;
+  clearTurnReplying?: (key: string, ctrl: AbortController) => void;
   markTurnSettling?: (key: string, ctrl: AbortController) => void;
   registerForceCancel?: (key: string, fn: () => void) => () => void;
   /** Live execution trace / audit trail recorder (optional: absent → no trace). */
@@ -82,6 +87,12 @@ export interface AnnaServiceDeps {
   networkRecovery?: NetworkRecoveryManager;
   /** Optional declarative custom CLI tool registry for safe child-process env injection. */
   customToolsService?: CustomToolsService;
+  /** C-266 Memory V2: L0 Constitution freeze + dynamic tail `<memory_pack>` assembler. */
+  memoryV2Service?: MemoryV2Service;
+  /** C-266 Orchestration V2: Active runtime 429 model cooldown ledger. */
+  modelCooldownLedger?: ModelCooldownLedger;
+  /** Feature flags gating V2 prompt hints, memory pack, and probe logging. */
+  featureFlags?: AnnaFeatureFlags;
 }
 
 function formatThinkingLabel(level: string | null | undefined): string {
@@ -220,7 +231,12 @@ export class AnnaService {
   }
 
   public async buildWorkspaceSnapshot(): Promise<WorkspaceSnapshotDTO> {
-    const cliSupply = await this.deps.cliRegistry.list();
+    // Zero-CLI-blocking cold boot: read in-memory / disk-cached / PATH-only supply synchronously
+    // instead of stalling `system.hello` behind multi-second CLI subprocess probes.
+    const cliSupply =
+      typeof this.deps.cliRegistry.listInstant === "function"
+        ? this.deps.cliRegistry.listInstant()
+        : await this.deps.cliRegistry.list();
     autoBindInitialDefaultsFromSupply(this.deps.repos, cliSupply);
     const systemState = this.deps.repos.settings.get();
     const settings = this.deps.repos.settings.getFullSettings();
@@ -276,6 +292,8 @@ export class AnnaService {
       ...(activeStreams.length > 0 ? { activeStreams } : {}),
       systemState,
       settings,
+      ...(this.deps.featureFlags ? { featureFlags: this.deps.featureFlags } : {}),
+      modelCooldowns: this.deps.modelCooldownLedger ? this.deps.modelCooldownLedger.listActive() : [],
       cliSupply,
       cliAccounts,
       globalMemory,
@@ -319,12 +337,13 @@ export class AnnaService {
     const autoWakeCardCodes = input.autoWakeContext?.cardCodes ?? [];
     const autoWakeProjectIds = input.autoWakeContext?.projectIds ?? [];
     const state = this.deps.repos.settings.get();
-    this.deps.breaker.assertNotTripped(undefined, state.annaCliDriver);
     const fullSettings = this.deps.repos.settings.getFullSettings();
+    const cli = state.annaCliDriver;
+    assertCliProviderEnabled(cli, fullSettings.providerConfigs);
+    this.deps.breaker.assertNotTripped(undefined, cli);
     const suppressBackgroundStream =
       isBackgroundAutoWakeTurn && !autoWakeHasAnomaly && fullSettings.showProcessInChat !== true;
     const isFreshSession = input.sessionMode === "fresh";
-    const cli = state.annaCliDriver;
     const abortKey = "anna:global";
     const abortCtrl = new AbortController();
     // Register the controller synchronously BEFORE any `await` (e.g. `resolveDriver`) so concurrent
@@ -365,7 +384,12 @@ export class AnnaService {
       mcpSessionToken = mcpSession.token;
       const mcpUrl = `${this.deps.getHttpUrl()}/mcp?st=${encodeURIComponent(mcpSession.token)}`;
 
-      const liveGlobalMemory = this.deps.repos.memory.listGlobalActive();
+      const strictMemoryInjectionGuard = fullSettings.strictMemoryInjectionGuard !== false;
+      const liveGlobalMemory = this.deps.memoryV2Service
+        ? this.deps.memoryV2Service.listL0AsGlobalMemoryItems(Date.now(), {
+            strictMemoryInjectionGuard,
+          })
+        : this.deps.repos.memory.listGlobalActive();
       const resolvedMemory = globalMemorySnapshotCache.resolveForTurn({
         scopeKey: `${cli}:anna:global`,
         sessionId: isFreshSession ? null : sidRes.externalSid,
@@ -374,11 +398,39 @@ export class AnnaService {
         liveVersion: state.globalMemoryVersion,
       });
       const projects = this.deps.projectService.listProjects(false);
-      // STABLE system prompt (frozen at session start for KV-Cache) + tail <memory_delta> + VOLATILE <state_update>.
+      // STABLE system prompt (only L0 constitution <= 8 frozen at session start for KV-Cache) +
+      // dynamic tail <memory_pack> (L1 domain + L2 focused project + L3 recall, SHA-256 deduped) +
+      // tail <memory_delta> + VOLATILE <state_update>.
       const systemPrompt = buildAnnaGlobalSystemPrompt({
         globalMemory: resolvedMemory.prefixMemory,
         userName: this.deps.repos.settings.getUserName(),
+        featureFlags: this.deps.featureFlags,
       });
+      const focusedProjectRec = input.focusedProjectId
+        ? this.deps.repos.projects.getById(input.focusedProjectId)
+        : null;
+      const l0Chars = resolvedMemory.prefixMemory.reduce((acc, m) => acc + m.content.length, 0);
+      const assembledMemoryPack = this.deps.memoryV2Service
+        ? sharedMemoryPackAssembler.assembleForTurn({
+            memoryV2: this.deps.memoryV2Service,
+            scopeKey: `${cli}:anna:global`,
+            sessionId: isFreshSession ? null : sidRes.externalSid,
+            isFreshSession,
+            focusedProject: focusedProjectRec
+              ? {
+                  id: focusedProjectRec.id,
+                  name: focusedProjectRec.name,
+                  slug: focusedProjectRec.slug,
+                  botKind: focusedProjectRec.botKind,
+                  description: focusedProjectRec.description,
+                }
+              : null,
+            userPrompt: input.prompt,
+            l0Chars,
+            strictMemoryInjectionGuard,
+            probeEnabled: this.deps.featureFlags?.v2Probe,
+          })
+        : null;
       const stateBlock = buildAnnaGlobalStateUpdate({
         focusedProjectId: input.focusedProjectId ?? null,
         projectsSummary: projects.map((p) => {
@@ -426,6 +478,7 @@ export class AnnaService {
             costSpentUsd: p.costSpentUsd,
             activeWorkers,
             unreleasedCardsCount: this.deps.repos.taskCards.countByProjectAndStatus(p.id, ["merged_unreleased"]),
+            todoCardsCount: this.deps.repos.taskCards.countByProjectAndStatus(p.id, ["todo"]),
             ...(releaseSyncSummary ? { releaseSyncSummary } : {}),
           };
         }),
@@ -438,6 +491,7 @@ export class AnnaService {
         cli: state.annaBotSettings.cli,
         modelId: state.annaBotSettings.modelId,
         thinking: state.annaBotSettings.thinking,
+        workMode: state.annaBotSettings.workMode,
       });
       // Continuity: only hand the sid to the CLI that produced it; bridge a switch / failed resume with
       // a capped handoff that drivers inject ONLY when they really start a new session.
@@ -507,6 +561,10 @@ export class AnnaService {
         ...(extraMcpServers.length > 0 ? { extraMcpServers } : {}),
         stateUpdate: stateBlock,
         ...(resolvedMemory.memoryDeltaBlock ? { memoryDelta: resolvedMemory.memoryDeltaBlock } : {}),
+        ...(assembledMemoryPack?.block ? { memoryPack: assembledMemoryPack.block } : {}),
+        ...(assembledMemoryPack?.rawBlock
+          ? { freshSessionMemoryPack: assembledMemoryPack.rawBlock }
+          : {}),
         ...(newSessionPreamble ? { newSessionPreamble } : {}),
         // Persistent conversation → warm session pool + per-session state hashes (never for "fresh").
         ...(isFreshSession
@@ -556,6 +614,9 @@ export class AnnaService {
             }
           } else if (ev.type === "trace") {
             if (ev.item.kind === "tool") {
+              if (ev.item.status === "running") {
+                this.deps.clearTurnReplying?.(abortKey, abortCtrl);
+              }
               flushReplySegment();
             }
             trace?.record(ev.item);
@@ -576,6 +637,17 @@ export class AnnaService {
         result.usage && ctxWindow !== null && !result.usage.contextWindow
           ? { ...result.usage, contextWindow: ctxWindow }
           : result.usage;
+      const reportedModelId =
+        result.effectiveModelId !== undefined
+          ? result.effectiveModelId?.trim() || null
+          : (model.modelId ?? null);
+      const reportedThinking =
+        result.effectiveThinkingLevel !== undefined
+          ? (result.effectiveThinkingLevel ?? null)
+          : (model.thinkingLevel ?? null);
+      if (result.effectiveModelId !== undefined) {
+        trace?.setModelId(reportedModelId);
+      }
       trace?.setUsage(enrichedUsage);
       if (!isFreshSession && ctxTokens !== null && ctxTokens > 0) {
         this.deps.repos.settings.setAnnaContextUsage(ctxTokens, ctxWindow);
@@ -598,6 +670,7 @@ export class AnnaService {
       }
       if (!isFreshSession && !result.aborted && !abortCtrl.signal.aborted && !turnFailed) {
         resolvedMemory.commit(result.externalSid ?? sidRes.externalSid);
+        assembledMemoryPack?.commit(result.externalSid ?? sidRes.externalSid);
         if (pendingHandoff) {
           this.deps.repos.settings.setAnnaPendingCliHandoff(null);
         }
@@ -771,14 +844,14 @@ export class AnnaService {
         isBackgroundAutoWakeTurn && !shouldEscalateAutoWakeReply
           ? buildAutoWakeCollapsedSummary(replyText, traceSteps, autoWakeCardCodes)
           : undefined;
-      const thinkLabel = formatThinkingLabel(model.thinkingLevel);
-      const conciseSubtag = [model.modelId ?? "", thinkLabel].filter(Boolean).join(" · ");
+      const thinkLabel = formatThinkingLabel(reportedThinking ?? undefined);
+      const conciseSubtag = [reportedModelId ?? "", thinkLabel].filter(Boolean).join(" · ");
       const enrichedMeta: Record<string, unknown> = {
         ...(reply.meta ?? {}),
         traceTurnId: input.turnId,
         cli,
-        ...(model.modelId ? { modelId: model.modelId } : {}),
-        ...(model.thinkingLevel ? { thinking: model.thinkingLevel } : {}),
+        ...(reportedModelId ? { modelId: reportedModelId } : {}),
+        ...(reportedThinking ? { thinking: reportedThinking } : {}),
         ...(isBackgroundAutoWakeTurn
           ? shouldEscalateAutoWakeReply
             ? {

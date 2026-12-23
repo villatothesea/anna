@@ -123,6 +123,78 @@ const ANNA_UI_MD = [
 
 const STREAMING_UI_MD = ['```anna-ui', '{"title": "Streaming Draft", "root": {"type": "col"'].join("\n");
 const INVALID_MERMAID_MD = ["```mermaid", "not_a_valid_diagram ???", "```"].join("\n");
+
+const CJK_MERMAID_MD = [
+  "```mermaid",
+  "flowchart TD",
+  '  subgraph Desktop["桌面端 Native UI\\n(D2D + QuickJS)"]',
+  "    direction LR",
+  '    A["ANNA 全局总控对话面板\\n流式渲染与侧栏协作"] -->|"JSON-RPC 双向同步"| B["原生矢量画布引擎<br/>中文自适应排版"]',
+  "  end",
+  '  subgraph Daemon["核心守护进程\\n(annad + SQLite)"]',
+  "    direction LR",
+  '    C["多路 CLI 并发调度器\\n热复用与进程树隔离"] -- "WAL 增量落盘" --> D[("本地 SQLite 数据库\\n零破坏迁移")]',
+  "  end",
+  '  B -->|"派单指令"| C',
+  '  C -.->|"合入回报"| A',
+  "```",
+].join("\n");
+
+const STREAMING_MERMAID_STEPS: readonly { md: string; streaming: boolean }[] = [
+  {
+    streaming: true,
+    md: ["正在生成架构图：", "", "```mermaid", "flowchart TD", '  A["桌面客户端\\n原生渲染"]'].join("\n"),
+  },
+  {
+    streaming: true,
+    md: [
+      "正在生成架构图：",
+      "",
+      "```mermaid",
+      "flowchart TD",
+      '  A["桌面客户端\\n原生渲染"] -->|"JSON-RPC"| B["核心守护进程\\n调度器"]',
+      '  B -->|"SQLite WAL"| C[("本地状态库")]',
+      "  C -.->|回推",
+    ].join("\n"),
+  },
+  {
+    streaming: true,
+    md: [
+      "正在生成架构图：",
+      "",
+      "```mermaid",
+      "flowchart TD",
+      '  subgraph UI["前端交互层"]',
+      '    A["桌面客户端\\n原生渲染"] -->|"JSON-RPC"| B["核心守护进程\\n调度器"]',
+      "  end",
+      '  subgraph Core["后台编排层"]',
+      '    B -->|"SQLite WAL"| C[("本地状态库")]',
+      '    C -.->|"状态同步"| D["隔离 Worktree 执行器\\n并发合并流水线"]',
+      '    D -->|"门禁通过"| E["主干合入验收"]',
+      "  end",
+    ].join("\n"),
+  },
+  {
+    streaming: true,
+    md: [
+      "正在生成架构图：",
+      "",
+      "```mermaid",
+      "flowchart TD",
+      '  subgraph UI["前端交互层"]',
+      '    A["桌面客户端\\n原生渲染"] -->|"JSON-RPC"| B["核心守护进程\\n调度器"]',
+      "  end",
+      '  subgraph Core["后台编排层"]',
+      '    B -->|"SQLite WAL"| C[("本地状态库")]',
+      '    C -.->|"状态同步"| D["隔离 Worktree 执行器\\n并发合并流水线"]',
+      '    D -->|"门禁通过"| E["主干合入验收"]',
+      "  end",
+      "```",
+      "",
+      "以上为完整链路，后续说明继续流式输出中…",
+    ].join("\n"),
+  },
+];
 const NUMBERING_MD = [
   "1. **核心模块** `FE-WORKER`：这是第一条说明文字，用于验证首字精准对齐。",
   "   1.1 **子级要点** `C-139`：二级编号左边缘对齐一级正文首字。",
@@ -144,11 +216,14 @@ type Scenario =
   | "anna-ui"
   | "streaming-ui"
   | "invalid-mermaid"
-  | "numbering";
+  | "numbering"
+  | "cjk-mermaid"
+  | "streaming-mermaid";
 
 function InlineCanvasFixture() {
   const store = createAnnaStore({ demoMode: true });
   const scenario = signal<Scenario>("svg");
+  const streamStep = signal<number>(0);
   const mode = signal<ThemeMode>("light");
   const palette = () => resolveThemePalette(mode(), "ocean", "ocean", 8);
 
@@ -160,7 +235,22 @@ function InlineCanvasFixture() {
     if (s === "streaming-ui") return STREAMING_UI_MD;
     if (s === "invalid-mermaid") return INVALID_MERMAID_MD;
     if (s === "numbering") return NUMBERING_MD;
+    if (s === "cjk-mermaid") return CJK_MERMAID_MD;
+    if (s === "streaming-mermaid") {
+      const idx = Math.max(0, Math.min(STREAMING_MERMAID_STEPS.length - 1, streamStep()));
+      return STREAMING_MERMAID_STEPS[idx]!.md;
+    }
     return SVG_MD;
+  };
+
+  const isStreamingScenario = () => {
+    const s = scenario();
+    if (s === "streaming-ui") return true;
+    if (s === "streaming-mermaid") {
+      const idx = Math.max(0, Math.min(STREAMING_MERMAID_STEPS.length - 1, streamStep()));
+      return STREAMING_MERMAID_STEPS[idx]!.streaming;
+    }
+    return false;
   };
 
   return (
@@ -175,13 +265,26 @@ function InlineCanvasFixture() {
     >
       <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
         {(
-          ["svg", "mermaid", "flow", "anna-ui", "streaming-ui", "invalid-mermaid", "numbering"] as const
+          [
+            "svg",
+            "mermaid",
+            "flow",
+            "anna-ui",
+            "streaming-ui",
+            "invalid-mermaid",
+            "numbering",
+            "cjk-mermaid",
+            "streaming-mermaid",
+          ] as const
         ).map(
           (id) => (
             <View
               role="button"
               testID={`fixture-tab-${id}`}
-              onPress={() => scenario.set(id)}
+              onPress={() => {
+                if (id === "streaming-mermaid") streamStep.set(0);
+                scenario.set(id);
+              }}
               style={{
                 paddingHorizontal: 8,
                 paddingVertical: 4,
@@ -196,6 +299,22 @@ function InlineCanvasFixture() {
             </View>
           ),
         )}
+        <View
+          role="button"
+          testID="fixture-stream-next"
+          onPress={() =>
+            streamStep.update((n) => Math.min(STREAMING_MERMAID_STEPS.length - 1, n + 1))
+          }
+          style={{
+            paddingHorizontal: 8,
+            paddingVertical: 4,
+            borderRadius: 6,
+            backgroundColor: palette().bgElevated,
+            cursor: "pointer",
+          }}
+        >
+          <Text style={{ color: palette().textPrimary }}>{`step:${streamStep()}`}</Text>
+        </View>
         <View
           role="button"
           testID="fixture-toggle-theme"
@@ -215,7 +334,7 @@ function InlineCanvasFixture() {
       <Scroll style={{ flex: 1 }}>
         <MarkdownMessage
           markdown={mdText}
-          streaming={scenario() === "streaming-ui"}
+          streaming={isStreamingScenario()}
           store={store}
           palette={palette}
           themeMode={mode}

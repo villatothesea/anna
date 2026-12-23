@@ -1,12 +1,14 @@
 /**
  * Shared pure CLI quota & remaining-percentage helpers for Desktop and Mobile.
  */
-import type {
-  CliDriverId,
-  CliUsageBucketDTO,
-  CliUsageResultDTO,
-  QuotaDisplayConfigDTO,
-} from "./domain.ts";
+import {
+  CLI_DRIVER_IDS,
+  isCliDriverId,
+  type CliDriverId,
+  type CliUsageBucketDTO,
+  type CliUsageResultDTO,
+  type QuotaDisplayConfigDTO,
+} from "./domain";
 
 export type QuotaTone = "green" | "amber" | "red";
 
@@ -14,7 +16,6 @@ export type QuotaTone = "green" | "amber" | "red";
 export const QUOTA_FALLBACK_5H_ID = "__window_5h__";
 export const QUOTA_FALLBACK_WEEKLY_ID = "__window_weekly__";
 
-const VALID_QUOTA_DRIVERS = new Set<CliDriverId>(["claude", "antigravity", "codex", "opencode"]);
 const MAX_HIDDEN_BUCKETS = 256;
 
 export const DEFAULT_QUOTA_DISPLAY_CONFIG: Readonly<QuotaDisplayConfigDTO> = {
@@ -109,8 +110,8 @@ export function normalizeQuotaDisplayConfig(raw: unknown): QuotaDisplayConfigDTO
   const seenProviders = new Set<CliDriverId>();
   if (Array.isArray(obj.hiddenProviders)) {
     for (const item of obj.hiddenProviders) {
-      if (typeof item === "string" && VALID_QUOTA_DRIVERS.has(item as CliDriverId)) {
-        const drv = item as CliDriverId;
+      if (isCliDriverId(item)) {
+        const drv = item;
         if (!seenProviders.has(drv)) {
           seenProviders.add(drv);
           hiddenProviders.push(drv);
@@ -127,9 +128,9 @@ export function normalizeQuotaDisplayConfig(raw: unknown): QuotaDisplayConfigDTO
       const trimmed = item.trim();
       const colonIdx = trimmed.indexOf(":");
       if (colonIdx <= 0 || colonIdx >= trimmed.length - 1) continue;
-      const drv = trimmed.slice(0, colonIdx) as CliDriverId;
+      const drv = trimmed.slice(0, colonIdx);
       const bucketId = trimmed.slice(colonIdx + 1).trim();
-      if (!VALID_QUOTA_DRIVERS.has(drv) || !bucketId) continue;
+      if (!isCliDriverId(drv) || !bucketId) continue;
       const canonical = `${drv}:${bucketId}`;
       if (!seenBuckets.has(canonical)) {
         seenBuckets.add(canonical);
@@ -426,16 +427,19 @@ export const CLI_PROVIDER_DISPLAY_NAMES: Record<CliDriverId, string> = {
   antigravity: "Antigravity",
   claude: "Claude Code",
   codex: "Codex CLI",
+  devin: "Devin CLI",
+  gemini: "Gemini CLI",
+  grok: "Grok Build",
+  kimi: "Kimi Code",
+  minimax: "MiniMax Code",
+  omp: "Oh My Pi",
   opencode: "OpenCode",
+  pi: "Pi",
+  qwen: "Qwen Code",
 };
 
 /** Canonical alphabetical (A–Z) provider order shared across Settings, Quota, and ModelPicker. */
-export const CLI_PROVIDER_ORDER: readonly CliDriverId[] = [
-  "antigravity",
-  "claude",
-  "codex",
-  "opencode",
-];
+export const CLI_PROVIDER_ORDER: readonly CliDriverId[] = CLI_DRIVER_IDS;
 
 /** Canonical alphabetical (A–Z) order for quota-capable providers. */
 export const QUOTA_PROVIDER_ORDER: readonly CliDriverId[] = [

@@ -29,6 +29,7 @@ import {
   MAX_UPLOAD_ATTACHMENT_BYTES,
   saveUploadedAttachmentBytes,
 } from "../orchestrator/attachment-helpers.ts";
+import { formatAttachmentUploadLogLine } from "../orchestrator/attachment-transfer.ts";
 import { parseBase64DataUrl } from "../utils/image-transcode.ts";
 import type { EventJournal } from "../db/event-journal.ts";
 import type { Repositories } from "../db/repos/index.ts";
@@ -1611,6 +1612,7 @@ export class HttpWsGateway {
     // 5a. Authenticated attachment upload endpoint (POST /assets/uploads)
     //     Bypasses native WebSocket frame caps (e.g. nsh's 8 MiB client limit) and auto-transcodes BMP → PNG.
     if (url.pathname === "/assets/uploads" && req.method === "POST") {
+      const uploadStartedAt = Date.now();
       const auth = this.authenticateRequest(req, server);
       if (!auth.ok) {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -1709,6 +1711,23 @@ export class HttpWsGateway {
         auth.kind === "local"
           ? { httpUrl: this.httpUrl, authToken: this.deps.authToken }
           : undefined,
+      );
+      const durationMs = Math.max(0, Date.now() - uploadStartedAt);
+      const speedMBps =
+        durationMs > 0
+          ? Number(((saved.sizeBytes / (1024 * 1024)) / (durationMs / 1000)).toFixed(2))
+          : null;
+      console.log(
+        formatAttachmentUploadLogLine({
+          channel: auth.kind === "local" ? "local" : "lan",
+          via: "http",
+          uploadId: attId,
+          name: saved.name,
+          bytes: saved.sizeBytes,
+          chunks: 1,
+          durationMs,
+          speedMBps,
+        }),
       );
       return Response.json({ ok: true, attachment: saved }, { status: 200 });
     }

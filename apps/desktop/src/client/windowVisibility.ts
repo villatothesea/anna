@@ -7,6 +7,12 @@ import { signal } from "nsh";
  */
 const desktopWindowVisible = signal<boolean>(true);
 
+/**
+ * Process-wide reactive desktop window focus signal (`true` when the main window has OS focus).
+ * Defaults to `true` so headless tests behave as foreground unless explicitly toggled.
+ */
+const desktopWindowFocused = signal<boolean>(true);
+
 export function isDesktopWindowVisible(): boolean {
   return desktopWindowVisible();
 }
@@ -14,5 +20,15 @@ export function isDesktopWindowVisible(): boolean {
 export function setDesktopWindowVisible(visible: boolean): void {
   if (desktopWindowVisible() !== visible) {
     desktopWindowVisible.set(visible);
+  }
+}
+
+export function isDesktopWindowFocused(): boolean {
+  return desktopWindowFocused();
+}
+
+export function setDesktopWindowFocused(focused: boolean): void {
+  if (desktopWindowFocused() !== focused) {
+    desktopWindowFocused.set(focused);
   }
 }

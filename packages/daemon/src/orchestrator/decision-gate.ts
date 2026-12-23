@@ -6,6 +6,7 @@ import {
   DECISION_ACTION_HINT_MAX_LENGTH,
   JSON_RPC_ERRORS,
   type DecisionActionKind,
+  type DecisionApprovalBindingDTO,
   type DecisionCardDTO,
   type DecisionKind,
   type DecisionOptionDTO,
@@ -48,6 +49,7 @@ export interface RequestDecisionInput {
   rawToolInput?: unknown;
   options: DecisionOptionDTO[];
   trustFingerprint?: string | null;
+  approvalBinding?: DecisionApprovalBindingDTO | null;
 }
 
 interface DeferredDecision {
@@ -243,6 +245,7 @@ export class DecisionGate {
         options: effectiveOptions,
         recommendedOptionId: recommended,
         trustFingerprint: input.trustFingerprint ?? null,
+        ...(input.approvalBinding ? { approvalBinding: input.approvalBinding } : {}),
       });
 
       const ev = this.journal.append({

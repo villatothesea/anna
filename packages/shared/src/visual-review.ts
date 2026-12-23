@@ -7,25 +7,45 @@ import { z } from "zod";
  * and structured Markdown summary formatting shared across Daemon, Desktop, and Mobile.
  */
 
-export type VisualReviewTargetKind = "url" | "dir";
+export type VisualReviewTargetKind = "url" | "dir" | "nsh";
+
+export type VisualReviewNshMode = "native" | "web";
+
+export type VisualReviewBrowserMode = "default" | "app";
 
 export type VisualReviewSessionStatus = "active" | "closed";
 
-export type VisualReviewDiscoveredTargetKind = "static" | "nsh_web" | "dist";
+export type VisualReviewDiscoveredTargetKind = "live_url" | "nsh_app" | "nsh_web" | "dist" | "static";
+
+export type VisualReviewLaunchMode = "browser_proxy" | "nsh_hot";
 
 export interface VisualReviewDiscoveredTargetDTO {
-  /** Human-readable label (e.g. `apps/website`, `dist/web`). */
+  /** Human-readable label (e.g. `apps/website`, `apps/desktop`, `http://127.0.0.1:5173`). */
   label: string;
-  /** POSIX-style path relative to the project root (`.` for project root itself). */
+  /** POSIX-style path relative to the project root (`.` for project root, or live URL host:port). */
   relativePath: string;
-  /** Canonical absolute directory path ready for `visualReview.open({ targetDir })`. */
+  /** Canonical absolute directory path (empty string for `live_url` targets). */
   dirPath: string;
-  /** Target flavor (`nsh_web` for `.wasm` / `nsh --target web` outputs, `dist` for build folders, else `static`). */
+  /** Target flavor (`live_url`, `nsh_app`, `nsh_web`, `dist`, or `static`). */
   kind: VisualReviewDiscoveredTargetKind;
   /** Suggested preview window/session title. */
   suggestedTitle: string;
-  /** Last modified timestamp (ms) of `index.html`. */
+  /** Last modified timestamp (ms) of `index.html` / `nsh.json`, or discovery timestamp for live ports. */
   updatedAt: number;
+  /** Recommended launch mode (`nsh_hot` for `nsh_app`, `browser_proxy` for web/static/live_url). */
+  launchMode?: VisualReviewLaunchMode;
+  /** Live loopback URL when `kind === "live_url"`. */
+  targetUrl?: string | null;
+  /** Resolved NSH entry module (e.g. `App.tsx`) when `kind === "nsh_app"`. */
+  entryFile?: string | null;
+  /** Display name from `nsh.json` when `kind === "nsh_app"`. */
+  nshAppName?: string | null;
+  /** Listening TCP port when `kind === "live_url"`. */
+  port?: number | null;
+  /** Listening process name when `kind === "live_url"`. */
+  processName?: string | null;
+  /** Optional Worker code when discovered from a Worker port or subdomain route. */
+  subAgentCode?: string | null;
 }
 
 export const VISUAL_REVIEW_LIMITS = {
@@ -128,6 +148,7 @@ export interface VisualReviewSubmissionDTO {
   submissionId: string;
   sessionId: string;
   conversationKey: string;
+  title?: string | null;
   projectId?: string | null;
   projectName?: string | null;
   taskCardId?: string | null;
@@ -137,9 +158,10 @@ export interface VisualReviewSubmissionDTO {
   targetLabel: string;
   targetUrl: string | null;
   targetDir: string | null;
+  targetNshDir?: string | null;
   pageUrl: string | null;
   pins: VisualPinCommentDTO[];
-  /** Structured Markdown feedback ready for Agent consumption or Composer preview. */
+  /** Structured Markdown feedback ready for Agent consumption or Composer capsule preview. */
   summaryMd: string;
   note: string | null;
   /** True when the submission was immediately dispatched into the target conversation via `chat.send`. */
@@ -163,6 +185,22 @@ export interface VisualReviewSessionDTO {
   targetKind: VisualReviewTargetKind;
   targetUrl: string | null;
   targetDir: string | null;
+  /** Canonical NSH app directory when `targetKind === "nsh"`. */
+  targetNshDir?: string | null;
+  /** NSH hot preview mode (`native` independent desktop window or `web` browser-proxied dev server). */
+  nshMode?: VisualReviewNshMode | null;
+  /** Resolved NSH entry file relative to `targetNshDir` (e.g. `App.tsx`). */
+  nshEntry?: string | null;
+  /** Allocated loopback dev-server port for NSH hot reload. */
+  nshPort?: number | null;
+  /** OS process ID of the managed `nsh dev` hot-reload process. */
+  nshPid?: number | null;
+  /** Whether the managed `nsh dev` hot-reload process is currently alive. */
+  nshRunning?: boolean;
+  /** Command line used to spawn the NSH hot-reload process. */
+  nshCommand?: string | null;
+  /** Last non-fatal launch or exit error from NSH hot preview. */
+  nshLastError?: string | null;
   proxyUrl: string;
   proxyPort: number;
   status: VisualReviewSessionStatus;
@@ -258,6 +296,7 @@ export function formatVisualReviewSummaryMd(input: {
   targetKind: VisualReviewTargetKind;
   targetUrl?: string | null;
   targetDir?: string | null;
+  targetNshDir?: string | null;
   pageUrl?: string | null;
   pins: readonly VisualPinCommentDTO[];
   note?: string | null;
@@ -265,7 +304,15 @@ export function formatVisualReviewSummaryMd(input: {
   const targetLabel =
     input.targetKind === "url"
       ? (input.targetUrl?.trim() || "(unknown url)")
-      : (input.targetDir?.trim() || "(local directory)");
+      : input.targetKind === "nsh"
+        ? (input.targetNshDir?.trim() || input.targetDir?.trim() || "(nsh app)")
+        : (input.targetDir?.trim() || "(local directory)");
+  const targetKindLabel =
+    input.targetKind === "url"
+      ? "Web URL"
+      : input.targetKind === "nsh"
+        ? "NSH 独立热预览"
+        : "本地静态目录";
   const headingSuffix = input.title?.trim() ? ` · ${input.title.trim()}` : "";
   const lines: string[] = [
     `### 视觉批注汇总（${input.pins.length} 条）${headingSuffix}`,
@@ -283,7 +330,7 @@ export function formatVisualReviewSummaryMd(input: {
     lines.push(`- **关联任务卡**：${taskCardTitle}`);
   }
 
-  lines.push(`- **目标来源**（${input.targetKind === "url" ? "Web URL" : "本地静态目录"}）：\`${targetLabel}\``);
+  lines.push(`- **目标来源**（${targetKindLabel}）：\`${targetLabel}\``);
 
   const pageUrl = input.pageUrl?.trim();
   if (pageUrl) {

@@ -14,6 +14,7 @@
  * `sessionMode: "fresh"` turns never reach the pool (orchestrators don't set `sessionScopeKey`).
  */
 import type { ClientConnection } from "@agentclientprotocol/sdk";
+import type { ThinkingLevel } from "@anna/shared";
 import type { AgentTurnRequest, McpSessionLease } from "./driver.interface.ts";
 import { resolveWindowsCliExecutable } from "../cli-supply/registry.ts";
 import { JsonlStore } from "./jsonl-store.ts";
@@ -62,6 +63,10 @@ export class AcpAgentProcess {
   public readonly pid: number;
   public sink: AcpTurnSink | null = null;
   public sessionId: string | null = null;
+  /** Actual model ID active on this ACP session (honestly reported; never a rejected/unapplied guess). */
+  public effectiveModelId: string | null = null;
+  /** Actual thinking level active on this ACP session (null when unset or unsupported). */
+  public effectiveThinkingLevel: ThinkingLevel | null = null;
   public initialized = false;
   public caps: { loadSession?: boolean; mcpCapabilities?: { http?: boolean } } = {};
   public exited = false;

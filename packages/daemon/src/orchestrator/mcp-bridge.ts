@@ -7,21 +7,31 @@ import type {
   ChatQueueItemDTO,
   ChatRoutedFrom,
   CliDriverId,
+  ForwardedFromMetaDTO,
   IsolationMode,
   SubAgentDTO,
+  TaskCardDTO,
+  ThinkingLevel,
 } from "@anna/shared";
 import {
+  AnnaRpcError,
   BUILTIN_ORCHESTRATION_SKILLS,
+  collectStartableTodoCards,
   evaluateBotMcpToolAccess,
   FRESH_SESSION_WORKER_STATUSES,
   filterSkillCatalogEntries,
   isBuiltinSkillSource,
+  JSON_RPC_ERRORS,
   normalizeOrchestrationSettings,
+  resolveAnnaFeatureFlags,
   resolveEffectiveProjectRoles,
 } from "@anna/shared";
 import { sha256Hex } from "../cli-supply/skill-importer.ts";
 import { detectProjectLogo, validateProjectLogoPath } from "../config/logo-detector.ts";
 import { buildWorkerRoundDispatchPrompt } from "../harness/prompt-builder.ts";
+import { inferActiveMemoryDomain } from "../harness/memory-pack.ts";
+import { recordOrchV2Probe } from "../diagnostics/orch-v2-probe.ts";
+import type { MemoryCallerIdentity } from "./memory-v2-service.ts";
 import { McpToolError } from "../mcp/errors.ts";
 import { isPathInsideRoot, validateVisualReviewTargetDir } from "../server/visual-review-service.ts";
 import { assertSafeGlobalMemoryContent } from "../db/memory-security.ts";
@@ -38,9 +48,14 @@ import { DeliverableService } from "./deliverable-service.ts";
 import { isGitInitDecisionCard } from "./git-init-decision.ts";
 import { resolveProjectBotCli, type LifecycleService } from "./lifecycle-service.ts";
 import {
+  buildReleaseApprovalBinding,
+  computeReleaseApprovalArgsHash,
+  consumeReleaseApprovalToken,
   enforceSpawnWorkerBoundaryGuardrail,
   OrchestrationPolicy,
+  resolveCanonicalReleaseApprovalParams,
 } from "./orchestration-policy.ts";
+import { resolveEffectiveProjectReleaseProfiles } from "./release-service.ts";
 import { resolveWorkerSpawnRouting, TEAM_MEMBER_ADD_FINGERPRINT_PREFIX } from "./role-routing.ts";
 import {
   listUnifiedAgentProfileViews,
@@ -80,6 +95,7 @@ export interface McpBridgeHost {
   hasLiveSubAgentTurn: CommandBus["hasLiveSubAgentTurn"];
   isConversationBusy: (convKey: string) => boolean;
   isTurnReplying: (abortKey: string) => boolean;
+  isTurnSettling?: (convKey: string) => boolean;
   enqueueChat: (
     target: QueueTarget,
     input: {
@@ -116,6 +132,35 @@ export { enforceSpawnWorkerBoundaryGuardrail };
 
 export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestratorBridge {
   const policy = new OrchestrationPolicy(host.deps.repos);
+  const featureFlags = host.deps.featureFlags ?? resolveAnnaFeatureFlags();
+  const startingTodoCardIds = new Set<string>();
+
+  const resolveTodoCardRef = (ref: string, projectId?: string): TaskCardDTO => {
+    const clean = ref.trim();
+    if (!clean) {
+      throw new AnnaRpcError("INVALID_PARAMS", "cardId is required", JSON_RPC_ERRORS.INVALID_PARAMS);
+    }
+    const byId = host.deps.repos.taskCards.getById(clean);
+    if (byId) return byId;
+    if (projectId) {
+      const proj = host.resolveTargetProject(projectId);
+      const byCode = host.deps.repos.taskCards.getByCode(proj.id, clean);
+      if (byCode) return byCode;
+    } else {
+      const matched = host.deps.repos.taskCards
+        .list({ limit: 500 })
+        .filter((c) => c.code.toUpperCase() === clean.toUpperCase());
+      if (matched.length === 1) return matched[0]!;
+      if (matched.length > 1) {
+        throw new AnnaRpcError(
+          "INVALID_PARAMS",
+          `TaskCard code "${clean}" matches multiple projects; please specify projectId or cardId.`,
+          JSON_RPC_ERRORS.INVALID_PARAMS,
+        );
+      }
+    }
+    throw new AnnaRpcError("NOT_FOUND", `TaskCard ${clean} not found`, JSON_RPC_ERRORS.NOT_FOUND);
+  };
 
   const emitSubAgentUpdated = (sa: SubAgentDTO): void => {
     host.deps.journal.append({
@@ -229,8 +274,8 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
       const activeTaskCards = host.deps.repos.taskCards
         .list({
           projectId: project.id,
-          statuses: ["running", "blocked", "waiting", "review", "failed"],
-          limit: 30,
+          statuses: ["todo", "running", "blocked", "waiting", "review", "failed"],
+          limit: 40,
         })
         .map((c) => ({
           id: c.id,
@@ -241,6 +286,10 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
           kind: c.kind,
           title: c.title,
           goalSummary: c.goalSummary,
+          ...(c.status === "todo" && c.plannedRoleId ? { plannedRoleId: c.plannedRoleId } : {}),
+          ...(c.status === "todo" && c.plannedIsolationMode
+            ? { plannedIsolationMode: c.plannedIsolationMode }
+            : {}),
           itemsDone: c.items.filter((i) => i.checked).length,
           itemsTotal: c.items.length,
           ...(c.livePhase ? { livePhase: c.livePhase } : {}),
@@ -311,7 +360,10 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         roles: effectiveRoles,
         ...(hasExplicitProjectRoles
           ? {
-              rolePolicyNotice: `本项目已显式勾选偏好角色（见上方 roles）。派单原则：1）始终「复用优先」——同类型空闲槽位必须优先复用；2）优先从已选 roles 中匹配派单；3）若任务需求缺少匹配角色，严禁报错卡死，可调 anna_ask_decision(approveTeamMemberRoleId, nonBlocking: true 或 timeoutMinutes: ${roleFallbackTimeoutMinutes}) 询问用户是否新增该角色，超时（${roleFallbackTimeoutMinutes} 分钟）未反馈时自动选用项目内最临近的已有角色先行开工（直接传未勾选角色时路由层也会自动软兜底至最临近角色）。`,
+              rolePolicyNotice:
+                roleFallbackTimeoutMinutes === 0
+                  ? "本项目已显式勾选偏好角色（见上方 roles），且全局缺角色策略为「立即软兜底（0 分钟）」：派单优先复用同角色空闲槽位并匹配已选 roles；若任务缺少对应角色，直接传目标角色或省略 roleId 时后端会自动软兜底至项目内最临近已选角色先行开工，不硬报错卡死。"
+                  : `本项目已显式勾选偏好角色（见上方 roles）。派单原则：1）始终「复用优先」——同类型空闲槽位必须优先复用；2）优先从已选 roles 中匹配派单；3）若任务需求缺少匹配角色，可调 anna_ask_decision(approveTeamMemberRoleId, nonBlocking: true 或 timeoutMinutes: ${roleFallbackTimeoutMinutes}) 询问用户是否临时放行/新增该角色（超时 ${roleFallbackTimeoutMinutes} 分钟；越界直派需携带 approvedDecisionId，或将全局 roleFallbackTimeoutMinutes 设为 0 开启立即软兜底）。`,
             }
           : {}),
         ...(disabledClis.length > 0 ? { disabledClis } : {}),
@@ -586,6 +638,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
           content: safeContent,
           source: "anna",
         });
+        host.deps.memoryV2Service?.syncLegacyGlobalMemoryUpsert(item);
         host.deps.journal.append({
           type: "memory.globalUpdated",
           payload: { version, item },
@@ -600,6 +653,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         if (!host.deps.repos.memory.deactivateGlobal(memoryId)) {
           throw new McpToolError("NOT_FOUND", `Global memory item not found: ${memoryId}`);
         }
+        host.deps.memoryV2Service?.syncLegacyGlobalMemoryDeactivate(memoryId);
         const version = host.deps.repos.settings.incrementGlobalMemoryVersion();
         host.deps.journal.append({
           type: "memory.globalUpdated",
@@ -651,6 +705,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
       const svc = new BookmarkService({
         bookmarks: host.deps.repos.bookmarks,
         journal: host.deps.journal,
+        memoryV2: host.deps.memoryV2Service,
       });
       const reqId = () =>
         requireNonEmpty(
@@ -1123,24 +1178,84 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         const project = host.resolveTargetProject(
           requireNonEmpty(input.projectId, "projectId", "preview"),
         );
-        return host.deps.releaseService.previewRelease(
+        const targetChannelId = input.channelId ?? input.profileId;
+        const preview = await host.deps.releaseService.previewRelease(
           project.id,
           input.channels,
-          input.channelId ?? input.profileId,
+          targetChannelId,
         );
+        const canonical = resolveCanonicalReleaseApprovalParams({
+          projectId: project.id,
+          requestedChannelId: targetChannelId ?? null,
+          resolvedProfileId: preview.profileId ?? null,
+          targetCommit: preview.headCommit,
+          explicitVersion: input.version ?? null,
+          previewNextVersion: preview.nextVersion ?? null,
+          previewCurrentVersion: preview.currentVersion ?? null,
+          channels: input.channels,
+        });
+        const approvalBinding = buildReleaseApprovalBinding(canonical);
+        return {
+          ...preview,
+          approvalBinding,
+        };
       }
       if (input.action === "confirm") {
         const project = host.resolveTargetProject(
           requireNonEmpty(input.projectId, "projectId", "confirm"),
         );
+        const requestedProfileId = input.channelId ?? input.profileId ?? null;
+        const effectiveProfiles = resolveEffectiveProjectReleaseProfiles(
+          project,
+          host.deps.repos.releaseChannels,
+        );
+        const matchedProfile = requestedProfileId
+          ? effectiveProfiles.find(
+              (p) =>
+                p.id.toLowerCase() === requestedProfileId.toLowerCase() ||
+                (p.aliases ?? []).some((a) => a.toLowerCase() === requestedProfileId.toLowerCase()),
+            ) ?? null
+          : effectiveProfiles.length === 1
+            ? effectiveProfiles[0]!
+            : null;
+        const confirmPreview = await host.deps.releaseService.previewRelease(
+          project.id,
+          input.channels,
+          matchedProfile?.id ?? requestedProfileId ?? undefined,
+        );
+        let headCommit: string | null = confirmPreview.headCommit ?? null;
+        if (!headCommit) {
+          try {
+            headCommit = await getHeadCommit(project.rootPath);
+          } catch {
+            headCommit = null;
+          }
+        }
+        const canonical = resolveCanonicalReleaseApprovalParams({
+          projectId: project.id,
+          requestedChannelId: requestedProfileId,
+          resolvedProfileId: confirmPreview.profileId ?? matchedProfile?.id ?? null,
+          targetCommit: headCommit,
+          explicitVersion: input.version ?? null,
+          previewNextVersion: confirmPreview.nextVersion ?? null,
+          previewCurrentVersion: confirmPreview.currentVersion ?? null,
+          channels: input.channels,
+        });
+        const argsHash = computeReleaseApprovalArgsHash(canonical);
         const releaseConfirmationAudit = policy.evaluateReleaseConfirm({
           project,
           caller: "mcp",
           userConfirmed: input.userConfirmed,
           approvedDecisionId: input.approvedDecisionId,
           confirmationNote: input.confirmationNote,
-          profileId: input.channelId ?? input.profileId,
-          channels: input.channels,
+          profileId: requestedProfileId,
+          channelId: canonical.channelId,
+          channelKind: matchedProfile?.kind ?? null,
+          targetCommit: canonical.targetCommit,
+          argsHash,
+          channels: canonical.channels,
+          enforceFormalHashLock: featureFlags.v2Orchestration,
+          consumeToken: false,
         });
         console.info(
           `[annad] [OrchestrationPolicy] Mode ${releaseConfirmationAudit.releaseMode} release confirm authorized via ${releaseConfirmationAudit.source}${releaseConfirmationAudit.approvedDecisionId ? ` (decision=${releaseConfirmationAudit.approvedDecisionId})` : ""} for project "${project.name}".`,
@@ -1148,12 +1263,23 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         const confirmed = await host.deps.releaseService.confirmRelease({
           projectId: project.id,
           channels: input.channels,
-          profileId: input.channelId ?? input.profileId,
+          profileId: matchedProfile?.id ?? requestedProfileId ?? undefined,
           version: input.version,
           summaryMd: input.summaryMd,
           packageCmd: input.packageCmd,
           artifactPaths: input.artifactPaths,
           skipPrebuiltCheck: input.skipPrebuiltCheck,
+          asyncScript: featureFlags.v2Orchestration ? (input.asyncScript ?? "auto") : false,
+          onBeforeCommit:
+            releaseConfirmationAudit.source === "decision_card" &&
+            releaseConfirmationAudit.approvedDecisionId
+              ? () =>
+                  consumeReleaseApprovalToken(
+                    host.deps.repos.decisions,
+                    releaseConfirmationAudit.approvedDecisionId!,
+                    Date.now(),
+                  )
+              : undefined,
         });
         return {
           ...confirmed,
@@ -1191,6 +1317,330 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
       const cardId = requireNonEmpty(input.cardId, "cardId", "exempt_card");
       return {
         card: host.deps.taskCardService.archiveExemptCard(cardId, input.reason, input.channels),
+      };
+    },
+
+    startTodoTaskCard: async (input) => {
+      if (!host.deps.taskCardService) {
+        throw new McpToolError("INTERNAL_ERROR", "TaskCardService is not initialized on this daemon.");
+      }
+      const card = resolveTodoCardRef(input.cardId);
+      if (card.status !== "todo") {
+        throw new AnnaRpcError(
+          "INVALID_PARAMS",
+          `TaskCard ${card.code} is in status "${card.status}", not "todo"`,
+          JSON_RPC_ERRORS.INVALID_PARAMS,
+        );
+      }
+      if (startingTodoCardIds.has(card.id)) {
+        throw new AnnaRpcError(
+          "INVALID_PARAMS",
+          `TaskCard ${card.code} is already starting`,
+          JSON_RPC_ERRORS.INVALID_PARAMS,
+        );
+      }
+      startingTodoCardIds.add(card.id);
+      try {
+        const freshCard = host.deps.repos.taskCards.getById(card.id);
+        if (!freshCard || freshCard.status !== "todo") {
+          throw new AnnaRpcError(
+            "INVALID_PARAMS",
+            `TaskCard ${card.code} is no longer in "todo" status`,
+            JSON_RPC_ERRORS.INVALID_PARAMS,
+          );
+        }
+        const effectiveChecklist =
+          freshCard.items.length > 0
+            ? freshCard.items.map((it) => ({
+                title: it.title,
+                ...(it.summary ? { summary: it.summary } : {}),
+              }))
+            : [
+                {
+                  title: freshCard.title,
+                  ...(freshCard.goalSummary ? { summary: freshCard.goalSummary } : {}),
+                },
+              ];
+        const effectiveSpecMd =
+          freshCard.specMd?.trim() || freshCard.goalSummary?.trim() || freshCard.title;
+        const effectiveAllowedPaths =
+          input.allowedPaths && input.allowedPaths.length > 0
+            ? input.allowedPaths
+            : freshCard.plannedAllowedPaths && freshCard.plannedAllowedPaths.length > 0
+              ? freshCard.plannedAllowedPaths
+              : undefined;
+        const effectiveRoleId = input.roleId ?? freshCard.plannedRoleId ?? undefined;
+        const effectiveWorkerCode = input.workerCode ?? freshCard.plannedWorkerCode ?? undefined;
+        const effectiveIsolation = input.isolationMode ?? freshCard.plannedIsolationMode ?? undefined;
+        const cliOverriddenAwayFromCard = Boolean(
+          input.cliDriver && freshCard.cliDriver && input.cliDriver !== freshCard.cliDriver,
+        );
+        const effectiveCli = input.cliDriver ?? freshCard.cliDriver ?? undefined;
+        const effectiveModel =
+          input.modelId ?? (cliOverriddenAwayFromCard ? undefined : (freshCard.modelId ?? undefined));
+        const effectiveThinking = input.thinking ?? freshCard.thinking ?? undefined;
+
+        if (input.subAgentId?.trim()) {
+          const sendRes = (await bridge.sendToSubAgent({
+            subAgentId: input.subAgentId.trim(),
+            projectId: freshCard.projectId,
+            instruction: effectiveSpecMd,
+            mode: "auto",
+            freshSession: true,
+            newRound: true,
+            taskTitle: freshCard.title,
+            ...(freshCard.goalSummary !== null ? { taskSummary: freshCard.goalSummary } : {}),
+            specMd: effectiveSpecMd,
+            checklist: effectiveChecklist,
+            ...(effectiveCli ? { cliDriver: effectiveCli } : {}),
+            ...(effectiveModel ? { modelId: effectiveModel } : {}),
+            ...(effectiveThinking ? { thinking: effectiveThinking } : {}),
+            ...(effectiveAllowedPaths ? { addAllowedPaths: effectiveAllowedPaths } : {}),
+            ...(input.userConfirmedOverride === true ? { userConfirmedOverride: true } : {}),
+            existingTaskCardId: freshCard.id,
+            ...(input.autoStart !== undefined ? { autoStart: input.autoStart } : {}),
+          })) as { subAgentId?: string };
+          const boundSa = sendRes.subAgentId
+            ? host.deps.repos.subAgents.getById(sendRes.subAgentId)
+            : null;
+          const updatedCard = host.deps.taskCardService.getCard(freshCard.id);
+          if (!boundSa) {
+            throw new AnnaRpcError(
+              "INTERNAL_ERROR",
+              `Started Todo card ${freshCard.code} but bound Worker was not found`,
+              JSON_RPC_ERRORS.INTERNAL_ERROR,
+            );
+          }
+          return { card: updatedCard, subAgent: boundSa, reusedExistingSlot: true };
+        }
+
+        const spawnRes = (await bridge.spawnSubAgent({
+          projectId: freshCard.projectId,
+          taskTitle: freshCard.title,
+          ...(freshCard.goalSummary !== null ? { taskSummary: freshCard.goalSummary } : {}),
+          specMd: effectiveSpecMd,
+          checklist: effectiveChecklist,
+          ...(effectiveRoleId ? { roleId: effectiveRoleId } : {}),
+          ...(effectiveWorkerCode ? { code: effectiveWorkerCode } : {}),
+          ...(effectiveIsolation ? { isolationMode: effectiveIsolation } : {}),
+          ...(effectiveCli ? { cliDriver: effectiveCli } : {}),
+          ...(effectiveModel ? { modelId: effectiveModel } : {}),
+          ...(effectiveThinking ? { thinking: effectiveThinking } : {}),
+          ...(effectiveAllowedPaths ? { allowedPaths: effectiveAllowedPaths } : {}),
+          ...(input.forceNewSlot === true ? { forceNewSlot: true } : {}),
+          ...(input.userConfirmedOverride === true ? { userConfirmedOverride: true } : {}),
+          existingTaskCardId: freshCard.id,
+          ...(input.autoStart !== undefined ? { autoStart: input.autoStart } : {}),
+        })) as { subAgentId?: string; id?: string; reusedExistingSlot?: boolean };
+
+        const saId = spawnRes.subAgentId ?? spawnRes.id ?? "";
+        const boundSa = saId ? host.deps.repos.subAgents.getById(saId) : null;
+        const updatedCard = host.deps.taskCardService.getCard(freshCard.id);
+        if (!boundSa) {
+          throw new AnnaRpcError(
+            "INTERNAL_ERROR",
+            `Started Todo card ${freshCard.code} but spawned Worker was not found`,
+            JSON_RPC_ERRORS.INTERNAL_ERROR,
+          );
+        }
+        return {
+          card: updatedCard,
+          subAgent: boundSa,
+          reusedExistingSlot: Boolean(spawnRes.reusedExistingSlot),
+        };
+      } finally {
+        startingTodoCardIds.delete(card.id);
+      }
+    },
+
+    startTodoTaskCards: async (input) => {
+      if (!host.deps.taskCardService) {
+        throw new McpToolError("INTERNAL_ERROR", "TaskCardService is not initialized on this daemon.");
+      }
+      let targets: TaskCardDTO[] = [];
+      if (input?.cardIds && input.cardIds.length > 0) {
+        const seen = new Set<string>();
+        for (const rawId of input.cardIds) {
+          const card = resolveTodoCardRef(rawId, input.projectId);
+          if (seen.has(card.id)) continue;
+          seen.add(card.id);
+          targets.push(card);
+        }
+      } else {
+        const resolvedProjectId = input?.projectId
+          ? host.resolveTargetProject(input.projectId).id
+          : undefined;
+        const rawTodos = host.deps.repos.taskCards.list({
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+          statuses: ["todo"],
+          limit: 100,
+        });
+        targets = collectStartableTodoCards(rawTodos, resolvedProjectId);
+      }
+
+      const started: Array<{ card: TaskCardDTO; subAgent: SubAgentDTO; reusedExistingSlot: boolean }> =
+        [];
+      const failed: Array<{ cardId: string; code: string; error: string }> = [];
+
+      for (const target of targets) {
+        try {
+          const res = await bridge.startTodoTaskCard({
+            cardId: target.id,
+            ...(input?.forceNewSlot === true ? { forceNewSlot: true } : {}),
+            ...(input?.autoStart !== undefined ? { autoStart: input.autoStart } : {}),
+            ...(input?.userConfirmedOverride === true ? { userConfirmedOverride: true } : {}),
+          });
+          started.push(res);
+        } catch (err) {
+          failed.push({
+            cardId: target.id,
+            code: target.code,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      return {
+        started,
+        failed,
+        totalRequested: targets.length,
+      };
+    },
+
+    manageTaskCards: async (input) => {
+      if (!host.deps.taskCardService) {
+        throw new McpToolError("INTERNAL_ERROR", "TaskCardService is not initialized on this daemon.");
+      }
+      if (input.action === "list") {
+        const resolvedProjectId = input.projectId
+          ? host.resolveTargetProject(input.projectId).id
+          : undefined;
+        const cards = host.deps.taskCardService.listCards({
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+          statuses: input.statuses && input.statuses.length > 0 ? input.statuses : ["todo"],
+          limit: input.limit ?? 50,
+        });
+        return {
+          ok: true,
+          count: cards.length,
+          cards: cards.map((c) => ({
+            id: c.id,
+            code: c.code,
+            projectId: c.projectId,
+            status: c.status,
+            kind: c.kind,
+            title: c.title,
+            goalSummary: c.goalSummary,
+            ...(c.specMd ? { specMd: c.specMd } : {}),
+            items: c.items,
+            ...(c.plannedRoleId ? { plannedRoleId: c.plannedRoleId } : {}),
+            ...(c.plannedWorkerCode ? { plannedWorkerCode: c.plannedWorkerCode } : {}),
+            ...(c.plannedIsolationMode ? { plannedIsolationMode: c.plannedIsolationMode } : {}),
+            ...(c.plannedAllowedPaths?.length ? { plannedAllowedPaths: c.plannedAllowedPaths } : {}),
+            ...(c.cliDriver ? { cliDriver: c.cliDriver } : {}),
+            ...(c.modelId ? { modelId: c.modelId } : {}),
+            ...(c.thinking ? { thinking: c.thinking } : {}),
+            subAgentId: c.subAgentId,
+            workerCode: c.workerCode,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+          })),
+        };
+      }
+      if (input.action === "create_todo") {
+        const projectRef = requireNonEmpty(input.projectId, "projectId", "create_todo");
+        const title = requireNonEmpty(input.title, "title", "create_todo");
+        const project = host.resolveTargetProject(projectRef);
+        const card = host.deps.taskCardService.createTodoCard({
+          projectId: project.id,
+          title,
+          goalSummary: input.goalSummary,
+          specMd: input.specMd,
+          kind: input.kind,
+          checklist: input.checklist,
+          roleId: input.roleId,
+          workerCode: input.workerCode,
+          isolationMode: input.isolationMode,
+          cliDriver: input.cliDriver,
+          modelId: input.modelId,
+          thinking: input.thinking,
+          allowedPaths: input.allowedPaths ?? undefined,
+        });
+        return { ok: true, projectName: project.name, card };
+      }
+      if (input.action === "update_todo") {
+        const cardRef = requireNonEmpty(input.cardId, "cardId", "update_todo");
+        const resolved = resolveTodoCardRef(cardRef, input.projectId);
+        const card = host.deps.taskCardService.updateTodoCard({
+          cardId: resolved.id,
+          title: input.title,
+          goalSummary: input.goalSummary,
+          specMd: input.specMd,
+          kind: input.kind,
+          checklist: input.checklist,
+          roleId: input.roleId,
+          workerCode: input.workerCode,
+          isolationMode: input.isolationMode,
+          cliDriver: input.cliDriver,
+          modelId: input.modelId,
+          thinking: input.thinking,
+          allowedPaths: input.allowedPaths,
+        });
+        return { ok: true, card };
+      }
+      if (input.action === "discard_todo") {
+        const cardRef = requireNonEmpty(input.cardId, "cardId", "discard_todo");
+        const resolved = resolveTodoCardRef(cardRef, input.projectId);
+        const card = host.deps.taskCardService.discardTodoCard(resolved.id, input.reason);
+        return { ok: true, card };
+      }
+      if (input.action === "start_todo") {
+        const cardRef = requireNonEmpty(input.cardId, "cardId", "start_todo");
+        const resolved = resolveTodoCardRef(cardRef, input.projectId);
+        const res = await bridge.startTodoTaskCard({
+          cardId: resolved.id,
+          ...(input.roleId ? { roleId: input.roleId } : {}),
+          ...(input.workerCode ? { workerCode: input.workerCode } : {}),
+          ...(input.subAgentId ? { subAgentId: input.subAgentId } : {}),
+          ...(input.isolationMode ? { isolationMode: input.isolationMode } : {}),
+          ...(input.cliDriver ? { cliDriver: input.cliDriver } : {}),
+          ...(input.modelId ? { modelId: input.modelId } : {}),
+          ...(input.thinking ? { thinking: input.thinking } : {}),
+          ...(input.allowedPaths?.length ? { allowedPaths: input.allowedPaths } : {}),
+          ...(input.forceNewSlot === true ? { forceNewSlot: true } : {}),
+        });
+        return {
+          ok: true,
+          card: res.card,
+          subAgentId: res.subAgent.id,
+          workerCode: res.subAgent.code,
+          cliDriver: res.subAgent.cliDriver,
+          modelId: res.subAgent.modelId,
+          thinking: res.subAgent.thinking,
+          reusedExistingSlot: res.reusedExistingSlot,
+        };
+      }
+      // action === "start_todos"
+      const batchRes = await bridge.startTodoTaskCards({
+        ...(input.cardIds?.length ? { cardIds: input.cardIds } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.forceNewSlot === true ? { forceNewSlot: true } : {}),
+      });
+      return {
+        ok: batchRes.failed.length === 0,
+        totalRequested: batchRes.totalRequested,
+        startedCount: batchRes.started.length,
+        failedCount: batchRes.failed.length,
+        started: batchRes.started.map((s) => ({
+          cardId: s.card.id,
+          code: s.card.code,
+          title: s.card.title,
+          status: s.card.status,
+          subAgentId: s.subAgent.id,
+          workerCode: s.subAgent.code,
+          reusedExistingSlot: s.reusedExistingSlot,
+        })),
+        failed: batchRes.failed,
       };
     },
 
@@ -1244,10 +1694,14 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
             )
             .catch(() => undefined)
         : undefined;
+      const routingRoleId =
+        boundaryCheck.softFallbackApplied && !input.roleId?.trim()
+          ? (boundaryCheck.effectiveRoleId ?? undefined)
+          : input.roleId;
       const routing = resolveWorkerSpawnRouting({
         repos: host.deps.repos,
         project,
-        roleId: input.roleId,
+        roleId: routingRoleId,
         profileId: input.profileId,
         explicitCliDriver: input.cliDriver ?? resolvedProfile?.provider ?? undefined,
         explicitModelId: input.modelId ?? resolvedProfile?.model ?? undefined,
@@ -1258,6 +1712,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         allowedPaths: effectiveAllowedPaths,
         gitReady,
         cliSupply: cliSupplyItems,
+        modelCooldownLedger: host.deps.modelCooldownLedger,
         allowUnselectedRole: boundaryCheck.overrideApproved,
       });
 
@@ -1339,6 +1794,16 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
                   ...(input.taskSummary !== undefined ? { summary: input.taskSummary } : {}),
                 },
               ];
+        const explicitReuseCli = input.cliDriver ?? undefined;
+        const explicitReuseModel = input.modelId?.trim()
+          ? (validatedModelId ?? input.modelId.trim())
+          : undefined;
+        const explicitReuseThinking =
+          input.thinking !== undefined
+            ? (validatedThinking ?? input.thinking)
+            : input.modelId?.trim() && validatedThinking !== null && validatedThinking !== routing.thinking
+              ? validatedThinking
+              : undefined;
         const sendRes = (await bridge.sendToSubAgent({
           subAgentId: target.id,
           projectId: project.id,
@@ -1350,9 +1815,14 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
           ...(input.taskSummary !== undefined ? { taskSummary: input.taskSummary } : {}),
           ...(input.specMd !== undefined ? { specMd: input.specMd } : {}),
           checklist: effectiveChecklist,
+          ...(explicitReuseCli ? { cliDriver: explicitReuseCli } : {}),
+          ...(explicitReuseModel ? { modelId: explicitReuseModel } : {}),
+          ...(explicitReuseThinking ? { thinking: explicitReuseThinking } : {}),
           ...(effectiveAllowedPaths?.length ? { addAllowedPaths: effectiveAllowedPaths } : {}),
           ...(input.approvedDecisionId ? { approvedDecisionId: input.approvedDecisionId } : {}),
           ...(input.userConfirmedOverride === true ? { userConfirmedOverride: true } : {}),
+          ...(input.existingTaskCardId ? { existingTaskCardId: input.existingTaskCardId } : {}),
+          ...(input.autoStart !== undefined ? { autoStart: input.autoStart } : {}),
         })) as Record<string, unknown>;
         const refreshedSa = host.deps.repos.subAgents.getById(target.id) ?? target;
         return {
@@ -1406,7 +1876,9 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         modelId: validatedModelId,
         thinking: validatedThinking,
         preResolvedRouting: finalRouting,
-        autoStart: true,
+        ...(input.existingTaskCardId ? { existingTaskCardId: input.existingTaskCardId } : {}),
+        joinGroup: featureFlags.v2Orchestration ? input.joinGroup : undefined,
+        autoStart: input.autoStart ?? true,
       });
 
       const concurrencyHint = slotEval.concurrencyHint;
@@ -1522,6 +1994,72 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         !host.deps.repos.taskCards.findActiveBySubAgent(sa.id) ||
         freshSession ||
         explicitNewRound;
+      const convKey = conversationKeyFor("sub_agent", sa.projectId, sa.id);
+
+      const requestedCli = input.cliDriver ?? undefined;
+      const requestedModelId = input.modelId?.trim() || undefined;
+      const requestedThinking = input.thinking ?? undefined;
+      const targetCli: CliDriverId = requestedCli ?? sa.cliDriver;
+      const cliChanged = targetCli !== sa.cliDriver;
+      let nextModelId: string | null = cliChanged ? null : (sa.modelId ?? null);
+      let nextThinking: ThinkingLevel | null = sa.thinking ?? null;
+
+      if (cliChanged) {
+        try {
+          host.deps.breaker.assertNotTripped(sa.projectId, targetCli);
+        } catch (err) {
+          throw new McpToolError(
+            "BUDGET_EXCEEDED",
+            err instanceof Error ? err.message : "Budget or circuit breaker tripped.",
+            {
+              hint: "Wait for user to resolve the pending budget decision card or release the breaker.",
+            },
+          );
+        }
+        await host.deps.driverFactory.resolveDriver(targetCli);
+      }
+
+      if (requestedModelId !== undefined || requestedThinking !== undefined) {
+        const validated = await host.validateModelChoice(
+          targetCli,
+          requestedModelId,
+          requestedThinking,
+        );
+        if (requestedModelId !== undefined) {
+          nextModelId = validated.modelId ?? requestedModelId;
+        }
+        if (validated.thinking !== undefined) {
+          nextThinking = validated.thinking;
+        }
+      }
+
+      const modelConfigChanged =
+        cliChanged ||
+        nextModelId !== (sa.modelId ?? null) ||
+        nextThinking !== (sa.thinking ?? null);
+
+      if (
+        modelConfigChanged &&
+        (!(FRESH_SESSION_WORKER_STATUSES as readonly string[]).includes(sa.status) ||
+          host.isConversationBusy(convKey) ||
+          host.hasLiveSubAgentTurn(sa.id))
+      ) {
+        throw new McpToolError(
+          "INVALID_WORKER_STATE",
+          `Overriding cliDriver/modelId/thinking requires an idle Worker (waiting / review / failed); ${sa.code} is "${sa.status}".`,
+          {
+            hint: "Wait for the Worker to finish or pause/stop the active turn before changing its CLI, model, or thinking level.",
+            details: {
+              subAgentId: sa.id,
+              code: sa.code,
+              status: sa.status,
+              requestedCli: targetCli,
+              requestedModelId: nextModelId,
+              requestedThinking: nextThinking,
+            },
+          },
+        );
+      }
 
       const projForPolicy = host.deps.repos.projects.getById(sa.projectId);
       if (projForPolicy && input.addAllowedPaths?.length) {
@@ -1538,10 +2076,10 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
       // Unified OrchestrationPolicy Pillar 3 (send_wake path): enforce global & per-model concurrency limits
       // before waking an idle Worker (running/queued/provisioning workers bypass so steer/queue is never blocked)
       const effectiveWakeModelId =
-        sa.modelId ??
-        projForPolicy?.modelConfig?.modelId ??
-        projForPolicy?.modelConfig?.model ??
-        null;
+        (modelConfigChanged ? nextModelId : sa.modelId) ??
+        (!cliChanged || projForPolicy?.orchestratorCli === targetCli
+          ? (projForPolicy?.modelConfig?.modelId ?? projForPolicy?.modelConfig?.model ?? null)
+          : null);
       policy.enforceConcurrencyGate({
         path: "send_wake",
         projectId: sa.projectId,
@@ -1583,7 +2121,6 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         );
       }
 
-      const convKey = conversationKeyFor("sub_agent", sa.projectId, sa.id);
       host.deps.networkRecovery?.cancelSession(convKey);
 
       let freshSessionResult:
@@ -1593,6 +2130,57 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         freshSessionResult = await host.lifecycleService.resetWorkerForFreshSession(sa.id);
         if (freshSessionResult.worktreeAlignment === "aligned") {
           await host.deps.diffService.refreshAndBroadcast(sa.id).catch(() => {});
+        }
+      }
+
+      if (freshSession || modelConfigChanged) {
+        await host.deps.driverFactory.evictWarmSession(`sub_agent:${sa.id}`).catch(() => {});
+      }
+
+      if (modelConfigChanged) {
+        const nowTs = Date.now();
+        const clearFailedOnCliSwitch = cliChanged && sa.status === "failed";
+        const patchedRuntime = host.deps.repos.subAgents.update(sa.id, {
+          cliDriver: targetCli,
+          modelId: nextModelId,
+          thinking: nextThinking,
+          ...(cliChanged
+            ? {
+                externalSid: null,
+                externalSidCli: null,
+                contextTokens: null,
+                contextWindow: null,
+                pendingCliHandoff: freshSession
+                  ? null
+                  : {
+                      fromCli: sa.cliDriver,
+                      fromModelId: sa.modelId ?? null,
+                      fromThinking: sa.thinking ?? null,
+                      toCli: targetCli,
+                      toModelId: nextModelId,
+                      toThinking: nextThinking,
+                      switchedAt: nowTs,
+                      switchedAtSeqId: host.deps.journal.getLatestSeqId(),
+                      lastFailedPrompt: sa.lastFailedPrompt ?? sa.pendingCliHandoff?.lastFailedPrompt ?? null,
+                    },
+              }
+            : freshSession
+              ? { pendingCliHandoff: null }
+              : {}),
+          ...(clearFailedOnCliSwitch
+            ? {
+                status: "waiting",
+                lastErrorCategory: null,
+                lastErrorCode: null,
+                lastErrorMessage: null,
+                lastErrorRecoveryHint: null,
+                lastErrorAt: null,
+                lastErrorRecoverable: null,
+              }
+            : {}),
+        });
+        if (patchedRuntime) {
+          emitSubAgentUpdated(patchedRuntime);
         }
       }
 
@@ -1689,6 +2277,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         freshSession,
         newRound: explicitNewRound,
         ...(capturedCardBaseCommit ? { cardBaseCommit: capturedCardBaseCommit } : {}),
+        ...(input.existingTaskCardId ? { existingTaskCardId: input.existingTaskCardId } : {}),
       });
 
       let dispatchedCard =
@@ -1777,6 +2366,9 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         subAgentId: sa.id,
         projectId: sa.projectId,
         code: sa.code,
+        cliDriver: latestSaForCard.cliDriver,
+        modelId: latestSaForCard.modelId,
+        thinking: latestSaForCard.thinking,
         previousStatus,
         currentStatus: "running",
         dispatched: true,
@@ -1805,9 +2397,9 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
 
       if (sa.status === "running" && host.isConversationBusy(convKey)) {
         const deliveryMode: ChatDeliveryMode = input.mode === "steer" ? "steer" : "queue";
-        const workerReplying = host.isTurnReplying(`sub_agent:${sa.id}`);
+        const workerSettling = host.isTurnSettling?.(convKey) ?? false;
         const effectiveDeliveryMode: ChatDeliveryMode =
-          deliveryMode === "steer" && workerReplying ? "queue" : deliveryMode;
+          deliveryMode === "steer" && workerSettling ? "queue" : deliveryMode;
         const queued = host.enqueueChat(
           {
             conversationKey: convKey,
@@ -1820,7 +2412,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
             attachments: [],
             mode: effectiveDeliveryMode,
             routedFrom: "anna_console_direct",
-            ...(deliveryMode === "steer" && workerReplying ? { prioritize: true } : {}),
+            ...(deliveryMode === "steer" && workerSettling ? { prioritize: true } : {}),
           },
         );
         if (effectiveDeliveryMode === "steer") {
@@ -1831,6 +2423,26 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
           ...sharedRes,
           delivery: effectiveDeliveryMode === "steer" ? "steered" : "queued",
           queuedId: queued.id,
+        };
+      }
+
+      if (input.autoStart === false) {
+        const queuedSa = host.deps.repos.subAgents.update(sa.id, { status: "queued" });
+        if (queuedSa) emitSubAgentUpdated(queuedSa);
+        return {
+          ...sharedRes,
+          currentStatus: "queued",
+          delivery: "deferred",
+          ...(freshSessionResult
+            ? {
+                freshSession: {
+                  sessionReset: true,
+                  archivedChecklistCount: freshSessionResult.archivedChecklistCount,
+                  worktreeAlignment: freshSessionResult.worktreeAlignment,
+                  ...(freshSessionResult.alignedTo ? { alignedTo: freshSessionResult.alignedTo } : {}),
+                },
+              }
+            : {}),
         };
       }
 
@@ -2050,6 +2662,17 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
           `Cannot merge worker ${sa.code} while in status "${sa.status}". Wait until it reaches "review" (or "waiting").`,
         );
       }
+      const mergeProject = host.deps.repos.projects.getById(sa.projectId);
+      const mergeAuth = mergeProject
+        ? policy.evaluateMergePolicy({
+            project: mergeProject,
+            subAgent: sa,
+            caller: "mcp",
+            userConfirmed: input.userConfirmed,
+            approvedDecisionId: input.approvedDecisionId,
+            confirmationNote: input.confirmationNote,
+          })
+        : null;
       const res = await host.lifecycleService.triggerMerge(sa.id, {
         skipVerify: input.skipVerify,
         commitMessage: input.commitMessage,
@@ -2094,6 +2717,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         keptWarm: Boolean(res.keptWarm),
         releaseMode: orchestration.releaseMode,
         mergePolicy: orchestration.mergePolicy,
+        ...(mergeAuth ? { mergeAuthorization: mergeAuth.source } : {}),
         settledTaskCard: settledCard
           ? {
               id: settledCard.id,
@@ -2295,6 +2919,7 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
           ? { actionInstructions: input.actionInstructions }
           : {}),
         ...(input.riskPreview !== undefined ? { riskPreview: input.riskPreview } : {}),
+        ...(input.approvalBinding !== undefined ? { approvalBinding: input.approvalBinding } : {}),
         options: effectiveOptions,
       };
       if (input.nonBlocking) {
@@ -2345,9 +2970,236 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
       }
     },
 
+    memoryV2: async (input) => {
+      if (!featureFlags.v2Memory) {
+        throw new McpToolError("FORBIDDEN", "Memory V2 is disabled by feature flag (v2Memory=false).");
+      }
+      const svc = host.deps.memoryV2Service;
+      if (!svc) {
+        throw new McpToolError("INTERNAL_ERROR", "Memory V2 service is not initialized on this daemon.");
+      }
+      // Strictly derive Identity + Reach::subtree from runtime MCP session context (never trust LLM params!)
+      let caller: MemoryCallerIdentity;
+      if (input.callerScope === "sub_agent") {
+        const saId = input.callerSubAgentId?.trim();
+        const sa = saId ? host.deps.repos.subAgents.getById(saId) : null;
+        const proj = sa
+          ? host.deps.repos.projects.getById(sa.projectId)
+          : input.callerProjectId
+            ? host.deps.repos.projects.getById(input.callerProjectId)
+            : null;
+        if (!sa || !proj) {
+          throw new McpToolError("FORBIDDEN", "Sub-agent memory context could not be verified.");
+        }
+        const secPolicy = resolveSubAgentSecurityPolicy(host.deps.repos, sa);
+        const projectDomain = inferActiveMemoryDomain(
+          {
+            id: proj.id,
+            name: proj.name,
+            slug: proj.slug,
+            botKind: proj.botKind,
+            description: proj.description,
+          },
+          sa.taskTitle,
+        );
+        caller = {
+          kind: "sub_agent",
+          subAgentId: sa.id,
+          projectId: proj.id,
+          projectSlug: proj.slug,
+          projectDomain,
+          scopedMemory: secPolicy?.scopedMemory === true,
+        };
+      } else {
+        caller = { kind: "anna" };
+      }
+
+      switch (input.action) {
+        case "recall":
+          return svc.recall(caller, {
+            query: requireNonEmpty(input.query, "query", "recall"),
+            scope: input.scope,
+            layer: input.layer,
+            domain: input.domain,
+            topK: input.topK,
+            includeInactive: input.includeInactive,
+          });
+        case "fetch":
+          return svc.fetch(caller, {
+            uri: input.uri,
+            uris: input.uris,
+            id: input.id,
+          });
+        case "store": {
+          const res = svc.store(caller, {
+            uri: requireNonEmpty(input.uri, "uri", "store"),
+            content: requireNonEmpty(input.content, "content", "store"),
+            title: input.title,
+            summary: input.summary,
+            category: input.category,
+            domain: input.domain,
+            tags: input.tags,
+            ttlSeconds: input.ttlSeconds,
+            expiresAt: input.expiresAt,
+            confidence: input.confidence,
+            supersedesUri: input.supersedesUri,
+          });
+          host.deps.journal.append({
+            type: "memory.v2Updated",
+            payload: {
+              action: "store",
+              node: res.node,
+              l0Count: svc.repository.countActiveL0(),
+            },
+          });
+          return res;
+        }
+        case "forget": {
+          const res = svc.forget(caller, {
+            uri: input.uri,
+            id: input.id,
+          });
+          if (res.forgotten && res.id) {
+            host.deps.journal.append({
+              type: "memory.v2Updated",
+              payload: {
+                action: "forget",
+                deletedId: res.id,
+                l0Count: svc.repository.countActiveL0(),
+              },
+            });
+          }
+          return res;
+        }
+        case "list":
+          return svc.list(caller, {
+            scope: input.scope,
+            layer: input.layer,
+            domain: input.domain,
+            limit: input.limit,
+            includeInactive: input.includeInactive,
+          });
+        case "consolidate": {
+          const res = svc.consolidate(caller, {
+            scope: input.scope,
+            dryRun: input.dryRun,
+            similarityThreshold: input.similarityThreshold,
+          });
+          if (!res.dryRun) {
+            host.deps.journal.append({
+              type: "memory.v2Updated",
+              payload: {
+                action: "consolidate",
+                l0Count: svc.repository.countActiveL0(),
+              },
+            });
+          }
+          return res;
+        }
+      }
+    },
+
     submitHandoff: async (input) => {
       host.deps.stallDetector.touchHeartbeat(input.subAgentId);
-      return host.lifecycleService.submitWorkerHandoff(input);
+      return host.lifecycleService.submitWorkerHandoff({
+        ...input,
+        enforceEvidenceGate: featureFlags.v2Orchestration,
+      });
+    },
+
+    forwardWorkerMessage: async (input) => {
+      if (!featureFlags.v2ForwardCard) {
+        throw new McpToolError(
+          "FORBIDDEN",
+          "Zero-copy message forwarding is disabled by feature flag (v2ForwardCard=false).",
+        );
+      }
+      const { subAgent, project } = host.resolveTargetWorker(input.subAgentId, input.projectId);
+      const sourceMsg = host.deps.repos.messages.findSubAgentMessageForForward(
+        subAgent.id,
+        input.seqId,
+      );
+      if (!sourceMsg || !sourceMsg.contentMd.trim()) {
+        throw new McpToolError(
+          "NOT_FOUND",
+          input.seqId
+            ? `Worker ${subAgent.code} 中未找到 seqId=${input.seqId} 的消息`
+            : `Worker ${subAgent.code} 暂无可转发的助手回复消息`,
+        );
+      }
+
+      const activeCard =
+        host.deps.repos.taskCards.findActiveBySubAgent(subAgent.id) ??
+        host.deps.repos.taskCards.findLatestBySubAgent(subAgent.id);
+      const modelLabel = [
+        subAgent.modelId?.trim() || subAgent.cliDriver,
+        subAgent.thinking && subAgent.thinking !== "off" ? `(${subAgent.thinking})` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const note = input.note?.trim() || null;
+
+      const forwardedFrom: ForwardedFromMetaDTO = {
+        subAgentId: subAgent.id,
+        projectId: project.id,
+        code: subAgent.code,
+        modelLabel,
+        cardCode: activeCard?.code ?? null,
+        projectName: project.name,
+        seqId: sourceMsg.seqId,
+        charCount: sourceMsg.contentMd.length,
+        ...(note ? { note } : {}),
+      };
+
+      const created = host.deps.sqlite.transaction(() => {
+        const placeholderSeq = host.deps.journal.getLatestSeqId() + 1;
+        const msg = host.deps.repos.messages.create({
+          seqId: placeholderSeq,
+          channel: "anna",
+          projectId: project.id,
+          subAgentId: subAgent.id,
+          senderKind: "anna",
+          senderName: "ANNA",
+          subtag: "forwarded_message",
+          contentMd: sourceMsg.contentMd,
+          ...(sourceMsg.attachments && sourceMsg.attachments.length > 0
+            ? { attachments: sourceMsg.attachments }
+            : {}),
+          meta: {
+            forwardedFrom,
+            ...(note ? { forwardNote: note } : {}),
+            projectId: project.id,
+            projectName: project.name,
+            projectColor: project.color,
+            v2Persona: "anna",
+          },
+        });
+        const ev = host.deps.journal.append({
+          type: "chat.message",
+          projectId: project.id,
+          subAgentId: subAgent.id,
+          payload: { message: msg },
+        });
+        host.deps.sqlite.db.query("UPDATE messages SET seq_id = ? WHERE id = ?").run(ev.seqId, msg.id);
+        return { messageId: msg.id, seqId: ev.seqId };
+      });
+
+      recordOrchV2Probe(
+        {
+          event: "forward_zero_copy",
+          forward_zero_copy_chars: sourceMsg.contentMd.length,
+          seq_id: sourceMsg.seqId,
+        },
+        { enabled: featureFlags.v2Probe },
+      );
+
+      // Return compact metadata only — never echo raw message content back into ANNA's LLM context!
+      return {
+        ok: true,
+        messageId: created.messageId,
+        seqId: created.seqId,
+        forwardedFrom,
+      };
     },
 
     updateSubAgentChecklist: async (input) => {
@@ -2611,10 +3463,14 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
 
       const staticDirRaw = input.staticDir?.trim();
       const targetUrlRaw = input.targetUrl?.trim();
-      if (Boolean(staticDirRaw) === Boolean(targetUrlRaw)) {
+      const nshDirRaw = input.nshDir?.trim();
+      const targetCount = [Boolean(staticDirRaw), Boolean(targetUrlRaw), Boolean(nshDirRaw)].filter(
+        Boolean,
+      ).length;
+      if (targetCount !== 1) {
         throw new McpToolError(
           "INVALID_PARAMS",
-          "Specify exactly one of `staticDir` or `targetUrl`.",
+          "Specify exactly one of `staticDir`, `targetUrl`, or `nshDir`.",
         );
       }
 
@@ -2674,10 +3530,9 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
       const resolvedSubAgentId =
         input.callerSubAgentId?.trim() || resolvedCard?.subAgentId || undefined;
 
-      let resolvedStaticDir: string | undefined;
-      if (staticDirRaw) {
-        if (staticDirRaw.includes("\0")) {
-          throw new McpToolError("INVALID_PARAMS", "Invalid staticDir: null byte is not allowed.");
+      const resolveProjectContainedDir = (rawDir: string, paramName: string): string => {
+        if (rawDir.includes("\0")) {
+          throw new McpToolError("INVALID_PARAMS", `Invalid ${paramName}: null byte is not allowed.`);
         }
 
         const allowedRealRoots: string[] = [];
@@ -2704,15 +3559,15 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         }
 
         let candidateDir: string;
-        if (isAbsolute(staticDirRaw)) {
-          candidateDir = resolve(staticDirRaw);
+        if (isAbsolute(rawDir)) {
+          candidateDir = resolve(rawDir);
         } else if (
           callerWorker?.worktreePath &&
-          existsSync(resolve(callerWorker.worktreePath, staticDirRaw))
+          existsSync(resolve(callerWorker.worktreePath, rawDir))
         ) {
-          candidateDir = resolve(callerWorker.worktreePath, staticDirRaw);
+          candidateDir = resolve(callerWorker.worktreePath, rawDir);
         } else {
-          candidateDir = resolve(project.rootPath, staticDirRaw);
+          candidateDir = resolve(project.rootPath, rawDir);
         }
 
         const dirInfo = validateVisualReviewTargetDir(candidateDir);
@@ -2722,16 +3577,26 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         if (!insideAllowedRoot) {
           throw new McpToolError(
             "FORBIDDEN",
-            `staticDir "${staticDirRaw}" escapes project "${project.name}" root (path traversal / symlink escape blocked).`,
+            `${paramName} "${rawDir}" escapes project "${project.name}" root (path traversal / symlink escape blocked).`,
           );
         }
-        resolvedStaticDir = dirInfo.realDir;
-      }
+        return dirInfo.realDir;
+      };
+
+      const resolvedStaticDir = staticDirRaw
+        ? resolveProjectContainedDir(staticDirRaw, "staticDir")
+        : undefined;
+      const resolvedNshDir = nshDirRaw
+        ? resolveProjectContainedDir(nshDirRaw, "nshDir")
+        : undefined;
 
       const shouldOpenWindow = input.openWindow === true;
-      const { session, reused } = visualReviewService.open({
+      const { session, reused } = await visualReviewService.open({
         ...(resolvedStaticDir ? { targetDir: resolvedStaticDir } : {}),
         ...(targetUrlRaw ? { targetUrl: targetUrlRaw } : {}),
+        ...(resolvedNshDir ? { targetNshDir: resolvedNshDir } : {}),
+        ...(input.nshEntry?.trim() ? { nshEntry: input.nshEntry.trim() } : {}),
+        ...(input.nshMode ? { nshMode: input.nshMode } : {}),
         conversationKey: "anna:global",
         projectId: project.id,
         projectName: project.name,
@@ -2757,6 +3622,9 @@ export function createMcpOrchestratorBridge(host: McpBridgeHost): McpOrchestrato
         taskCardTitle: session.taskCardTitle ?? null,
         title: session.title,
         targetKind: session.targetKind,
+        ...(session.nshMode !== undefined ? { nshMode: session.nshMode } : {}),
+        ...(session.nshPort !== undefined ? { nshPort: session.nshPort } : {}),
+        ...(session.nshRunning !== undefined ? { nshRunning: session.nshRunning } : {}),
         openWindow: shouldOpenWindow,
         browserAppLaunched: session.browserAppLaunched,
         reused,

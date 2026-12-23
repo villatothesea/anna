@@ -138,7 +138,7 @@ describe("t114: Daemon P0 #1-#3 & P1 #4 Performance Optimizations", () => {
     expect(repos.messages.stripLegacyMetaTraceBatch(100)).toBe(0);
   });
 
-  test("P0 #3: fresh on-disk DB defaults to auto_vacuum=INCREMENTAL, legacy DB migrates at >=15% freelist, and old .bak-v* reaped after 7d", () => {
+  test("P0 #3: fresh on-disk DB defaults to auto_vacuum=INCREMENTAL, legacy DB migrates at >30% freelist, and old .bak-v* reaped after 7d", () => {
     const dir = createTempDir("anna-p03-");
     tempDirs.push(dir);
 
@@ -149,18 +149,18 @@ describe("t114: Daemon P0 #1-#3 & P1 #4 Performance Optimizations", () => {
     const avRow = freshDb.db.query("PRAGMA auto_vacuum").get() as { auto_vacuum: number };
     expect(avRow.auto_vacuum).toBe(2);
 
-    // 2. Legacy ANNA DB with auto_vacuum = 0 and >= 15% freelist migrates to INCREMENTAL on open
+    // 2. Legacy ANNA DB with auto_vacuum = 0 and > 30% freelist migrates to INCREMENTAL on open
     const legacyPath = join(dir, "legacy.sqlite");
     const seeded = new AnnaSqlite(legacyPath);
-    // Revert auto_vacuum to legacy NONE (0) via VACUUM, then create bloat & delete >= 25% pages
+    // Revert auto_vacuum to legacy NONE (0) via VACUUM, then create bloat & delete > 30% pages
     seeded.db.exec("PRAGMA auto_vacuum = NONE; VACUUM;");
     seeded.db.exec("CREATE TABLE IF NOT EXISTS _legacy_bloat (id INTEGER PRIMARY KEY, payload TEXT);");
     const ins = seeded.db.query("INSERT INTO _legacy_bloat (payload) VALUES (?)");
     const pad = "x".repeat(4000);
     seeded.db.transaction(() => {
-      for (let i = 0; i < 120; i++) ins.run(pad);
+      for (let i = 0; i < 220; i++) ins.run(pad);
     })();
-    seeded.db.exec("DELETE FROM _legacy_bloat WHERE id <= 80;");
+    seeded.db.exec("DELETE FROM _legacy_bloat WHERE id <= 180;");
     const beforeAv = seeded.db.query("PRAGMA auto_vacuum").get() as { auto_vacuum: number };
     const beforeFree = seeded.db.query("PRAGMA freelist_count").get() as { freelist_count: number };
     expect(beforeAv.auto_vacuum).toBe(0);

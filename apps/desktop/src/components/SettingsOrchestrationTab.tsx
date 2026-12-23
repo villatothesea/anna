@@ -25,10 +25,12 @@ import {
   normalizeBotToolPolicy,
   resolveRoleGroupIds,
   resolveRoleToolPolicy,
+  sanitizeRoleAllowedPaths,
   type CliDriverId,
   type ContextWindow,
   type IsolationMode,
   type MergePolicy,
+  type ModelCooldownEntryDTO,
   type Project,
   type ReleaseMode,
   type RoleGroupDTO,
@@ -48,6 +50,7 @@ import { formatModelSelectionSummary } from "../../../../packages/shared/src/mod
 import { AnnaSpinner } from "./AnnaSpinner";
 import { resolveCardChrome } from "./BriefingBoard";
 import { computeHorizontalWheelScrollTarget } from "./BriefingV2Board";
+import { AnnaButton } from "./Button";
 import { openContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { SolarIcon } from "./Icons";
 import { CompactModelPickerTrigger, resolveModelContextOptions } from "./ModelPicker";
@@ -830,13 +833,14 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
   const draftIso = signal<IsolationMode>("worktree");
   const draftAllowWriteFiles = signal(true);
   const draftScopedMemory = signal(false);
-  const draftPrimaryCli = signal<CliDriverId>("claude");
-  const draftPrimaryModel = signal("claude-opus-5-5");
+  const draftAllowedPathsText = signal("");
+  const draftPrimaryCli = signal<CliDriverId>("antigravity");
+  const draftPrimaryModel = signal("gemini-4-neon");
   const draftPrimaryThinking = signal<ThinkingLevel>("high");
   const draftPrimaryContext = signal<ContextWindow>("1m");
   const draftHasFallback = signal(true);
   const draftFallbackCli = signal<CliDriverId>("antigravity");
-  const draftFallbackModel = signal("gemini-4-neon");
+  const draftFallbackModel = signal("gemini-helium");
   const draftFallbackThinking = signal<ThinkingLevel>("high");
   const draftFallbackContext = signal<ContextWindow>("1m");
   const draftPrompt = signal("");
@@ -1057,10 +1061,60 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
     return `${tr.current}:${tr.directionLabel}:${state}`;
   };
 
+  const resolveDefaultNewRoleModels = () => {
+    const agyProv = store.providerById("antigravity");
+    const codexProv = store.providerById("codex");
+    const opencodeProv = store.providerById("opencode");
+    const preferredPrimary =
+      agyProv.enabled !== false
+        ? {
+            cli: "antigravity" as CliDriverId,
+            modelId:
+              agyProv.models.some((m) => m.id === "gemini-4-neon")
+                ? "gemini-4-neon"
+                : agyProv.defaultModelId || "gemini-4-neon",
+            context: agyProv.defaultContext,
+          }
+        : codexProv.enabled !== false
+          ? {
+              cli: "codex" as CliDriverId,
+              modelId: codexProv.defaultModelId || "gpt-5.4",
+              context: codexProv.defaultContext,
+            }
+          : {
+              cli: "opencode" as CliDriverId,
+              modelId: opencodeProv.defaultModelId || "opencode-default",
+              context: opencodeProv.defaultContext,
+            };
+    const preferredFallback =
+      agyProv.enabled !== false
+        ? {
+            cli: "antigravity" as CliDriverId,
+            modelId:
+              agyProv.models.some((m) => m.id === "gemini-helium")
+                ? "gemini-helium"
+                : preferredPrimary.modelId === "gemini-4-neon"
+                  ? "gemini-helium"
+                  : "gemini-4-neon",
+            context: agyProv.defaultContext,
+          }
+        : codexProv.enabled !== false
+          ? {
+              cli: "codex" as CliDriverId,
+              modelId: codexProv.defaultModelId || "gpt-5.4",
+              context: codexProv.defaultContext,
+            }
+          : {
+              cli: "opencode" as CliDriverId,
+              modelId: opencodeProv.defaultModelId || "opencode-default",
+              context: opencodeProv.defaultContext,
+            };
+    return { primary: preferredPrimary, fallback: preferredFallback };
+  };
+
   const openCreateEditor = () => {
     exitBatchSelectMode();
-    const primaryProv = store.providerById("antigravity");
-    const fallbackProv = store.providerById("claude");
+    const defaults = resolveDefaultNewRoleModels();
     const curTab = effectiveRoleGroupTab();
     editingRoleId.set(null);
     draftCode.set("");
@@ -1070,15 +1124,16 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
     draftIso.set("worktree");
     draftAllowWriteFiles.set(true);
     draftScopedMemory.set(false);
-    draftPrimaryCli.set("antigravity");
-    draftPrimaryModel.set("gemini-4-neon");
+    draftAllowedPathsText.set("");
+    draftPrimaryCli.set(defaults.primary.cli);
+    draftPrimaryModel.set(defaults.primary.modelId);
     draftPrimaryThinking.set("high");
-    draftPrimaryContext.set(primaryProv.defaultContext);
+    draftPrimaryContext.set(defaults.primary.context);
     draftHasFallback.set(true);
-    draftFallbackCli.set("claude");
-    draftFallbackModel.set("claude-sonnet-5-5");
+    draftFallbackCli.set(defaults.fallback.cli);
+    draftFallbackModel.set(defaults.fallback.modelId);
     draftFallbackThinking.set("high");
-    draftFallbackContext.set(fallbackProv.defaultContext);
+    draftFallbackContext.set(defaults.fallback.context);
     draftPrompt.set("");
     draftSkills.set([]);
     closeSkillsPicker();
@@ -1097,6 +1152,7 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
     draftIso.set(role.isolationMode);
     draftAllowWriteFiles.set(rolePolicy.allowWriteFiles);
     draftScopedMemory.set(rolePolicy.scopedMemory);
+    draftAllowedPathsText.set((role.allowedPaths ?? []).join("\n"));
     draftPrimaryCli.set(role.primaryModel.cli);
     draftPrimaryModel.set(role.primaryModel.modelId);
     draftPrimaryThinking.set(role.primaryModel.thinking);
@@ -1223,6 +1279,12 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
           }
         : null;
     const skills = draftSkills().map((s) => s.trim()).filter(Boolean);
+    const parsedAllowedPaths = sanitizeRoleAllowedPaths(
+      draftAllowedPathsText()
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
 
     savingRole.set(true);
     editorError.set("");
@@ -1231,7 +1293,7 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
       const existing = editId ? store.roleProfiles().find((r) => r.id === editId) : undefined;
       const existingPolicy = existing ? resolveRoleToolPolicy(existing) : normalizeBotToolPolicy(null);
       const selectedGroups = [...draftGroupIds()];
-      const payload = {
+      const basePayload = {
         code,
         name,
         description: draftDesc().trim(),
@@ -1259,8 +1321,14 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
         },
       };
       const res = editId
-        ? await store.updateRoleProfile(editId, payload)
-        : await store.createRoleProfile(payload);
+        ? await store.updateRoleProfile(editId, {
+            ...basePayload,
+            allowedPaths: parsedAllowedPaths.length > 0 ? parsedAllowedPaths : null,
+          })
+        : await store.createRoleProfile({
+            ...basePayload,
+            ...(parsedAllowedPaths.length > 0 ? { allowedPaths: parsedAllowedPaths } : {}),
+          });
       if (!res.ok) {
         editorError.set(res.error || t(store.locale(), "orchestration.errSaveRoleFailed"));
         return;
@@ -1285,6 +1353,7 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
       fallbackModel: def.fallbackModel ? { ...def.fallbackModel } : null,
       rolePrompt: def.rolePrompt,
       skills: [...def.skills],
+      allowedPaths: def.allowedPaths && def.allowedPaths.length > 0 ? [...def.allowedPaths] : null,
       toolPolicy: normalizeBotToolPolicy(def.toolPolicy),
     });
     if (res.ok && editingRoleId() === roleId) {
@@ -1580,6 +1649,44 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
               { id: "off", label: t(store.locale(), "settings.providersToggleOff"), testID: "role-editor-scoped-memory-off" },
             ]}
           />
+        </View>
+
+        {/* Allowed Directory Paths (allowedPaths) */}
+        <View testID="role-editor-allowed-paths-section" style={{ gap: 3 }}>
+          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(11), color: props.palette().textMuted }}>
+            {t(store.locale(), "orchestration.fieldAllowedPaths")}
+          </Text>
+          <View
+            style={{
+              backgroundColor: props.palette().bgInput,
+              borderWidth: 1,
+              borderColor: props.palette().lineDefault,
+              borderRadius: props.palette().radius.sm,
+              paddingHorizontal: 8,
+              paddingVertical: 5,
+            }}
+          >
+            <Input
+              testID="role-editor-allowed-paths-input"
+              multiline
+              value={draftAllowedPathsText()}
+              placeholder={t(store.locale(), "orchestration.fieldAllowedPathsPlaceholder")}
+              onChange={(e) => draftAllowedPathsText.set(e.value)}
+              style={{
+                fontFamily: FONT_MONO,
+                fontSize: fs(10.5),
+                lineHeight: lh(15),
+                color: props.palette().textPrimary,
+                placeholderColor: props.palette().textFaint,
+                minHeight: 36,
+                maxHeight: 84,
+                borderWidth: 0,
+              }}
+            />
+          </View>
+          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(10.5), color: props.palette().textFaint }}>
+            {t(store.locale(), "orchestration.fieldAllowedPathsDesc")}
+          </Text>
         </View>
 
         {/* Primary Model — inline compact ModelPicker trigger */}
@@ -2376,6 +2483,91 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
               </Text>
             </View>
 
+            {/* Runtime 429 Cooldown Status Banner + 1-Click Recovery (shown only when models are cooling down) */}
+            <If when={store.modelCooldowns().length > 0}>
+              <View
+                testID="orchestration-cooldown-banner"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  borderRadius: props.palette().radius.sm,
+                  borderWidth: 1,
+                  borderColor: props.palette().amberText,
+                  backgroundColor: props.palette().amberTint,
+                }}
+              >
+                <View style={{ flex: 1, minWidth: 180, gap: 4 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <SolarIcon name="clock" size={13} color={props.palette().amberText} />
+                    <Text
+                      testID="orchestration-cooldown-title"
+                      style={{
+                        fontFamily: FONT_SANS,
+                        fontSize: fs(11.5),
+                        fontWeight: "600",
+                        color: props.palette().amberText,
+                      }}
+                    >
+                      {t(store.locale(), "orchestration.cooldownBannerTitle", {
+                        count: store.modelCooldowns().length,
+                      })}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                    <Each of={store.modelCooldowns()} key={(entry: ModelCooldownEntryDTO) => entry.key}>
+                      {(entry) => {
+                        const remainingLabel = () => {
+                          const remMs = Math.max(0, entry().expiresAt - Date.now());
+                          const mins = Math.ceil(remMs / 60_000);
+                          return mins >= 1 ? `${mins}m` : `${Math.max(1, Math.ceil(remMs / 1000))}s`;
+                        };
+                        return (
+                          <View
+                            testID={`orchestration-cooldown-item-${entry().key}`}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 4,
+                              paddingHorizontal: 6,
+                              paddingVertical: 2,
+                              borderRadius: props.palette().radius.sm,
+                              borderWidth: 1,
+                              borderColor: props.palette().lineSubtle,
+                              backgroundColor: props.palette().bgSurface,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10.5),
+                                color: props.palette().textPrimary,
+                              }}
+                            >
+                              {`${entry().cli}:${entry().modelId || "default"} · ${remainingLabel()}`}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </View>
+                <AnnaButton
+                  testID="orchestration-cooldown-clear-btn"
+                  variant="secondary"
+                  size="sm"
+                  icon={() => "refresh"}
+                  label={() => t(store.locale(), "orchestration.cooldownClearAllBtn")}
+                  onPress={() => void store.clearModelCooldowns()}
+                  palette={props.palette}
+                />
+              </View>
+            </If>
+
             {/* Release Mode A / B */}
             <View style={{ gap: 4 }}>
               <View
@@ -2469,36 +2661,43 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
             {renderSectionDivider()}
 
             {/* Merge Policy */}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                gap: 8,
-              }}
-            >
-              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.label), color: props.palette().textSecondary }}>
-                {t(store.locale(), "orchestration.mergePolicy")}
+            <View style={{ gap: 4 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 8,
+                }}
+              >
+                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.label), color: props.palette().textSecondary }}>
+                  {t(store.locale(), "orchestration.mergePolicy")}
+                </Text>
+                <SegmentedControl<MergePolicy>
+                  testID="orchestration-merge-policy"
+                  palette={props.palette}
+                  value={() => orchestration().mergePolicy}
+                  onChange={(policy) => void store.updateOrchestrationSettings({ mergePolicy: policy })}
+                  options={() => [
+                    {
+                      id: "on_demand",
+                      label: t(store.locale(), "orchestration.mergeOnDemand"),
+                      testID: "orchestration-merge-on-demand",
+                    },
+                    {
+                      id: "auto_small_fix",
+                      label: t(store.locale(), "orchestration.mergeAutoSmallFix"),
+                      testID: "orchestration-merge-auto-small",
+                    },
+                  ]}
+                />
+              </View>
+              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.meta), color: props.palette().textMuted }}>
+                {orchestration().mergePolicy === "auto_small_fix"
+                  ? t(store.locale(), "orchestration.mergeAutoSmallFixDesc")
+                  : t(store.locale(), "orchestration.mergeOnDemandDesc")}
               </Text>
-              <SegmentedControl<MergePolicy>
-                testID="orchestration-merge-policy"
-                palette={props.palette}
-                value={() => orchestration().mergePolicy}
-                onChange={(policy) => void store.updateOrchestrationSettings({ mergePolicy: policy })}
-                options={() => [
-                  {
-                    id: "on_demand",
-                    label: t(store.locale(), "orchestration.mergeOnDemand"),
-                    testID: "orchestration-merge-on-demand",
-                  },
-                  {
-                    id: "auto_small_fix",
-                    label: t(store.locale(), "orchestration.mergeAutoSmallFix"),
-                    testID: "orchestration-merge-auto-small",
-                  },
-                ]}
-              />
             </View>
 
             {renderSectionDivider()}
@@ -2591,6 +2790,71 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
                   : t(store.locale(), "orchestration.roleFallbackTimeoutDescMinutes", {
                       minutes: orchestration().roleFallbackTimeoutMinutes ?? 5,
                     })}
+              </Text>
+            </View>
+
+            {renderSectionDivider()}
+
+            {/* Global Concurrent Workers Cap (`maxGlobalConcurrentWorkers`) */}
+            <View testID="orchestration-global-concurrency-row" style={{ gap: 4 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 8,
+                }}
+              >
+                <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.label), color: props.palette().textSecondary }}>
+                  {t(store.locale(), "orchestration.globalConcurrencyLabel")}
+                </Text>
+                <SegmentedControl<string>
+                  testID="orchestration-global-concurrency"
+                  palette={props.palette}
+                  value={() =>
+                    orchestration().maxGlobalConcurrentWorkers != null
+                      ? String(orchestration().maxGlobalConcurrentWorkers)
+                      : "unlimited"
+                  }
+                  onChange={(raw) => {
+                    if (raw === "unlimited") {
+                      void store.updateOrchestrationSettings({ maxGlobalConcurrentWorkers: null });
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed) && parsed >= 1) {
+                      void store.updateOrchestrationSettings({ maxGlobalConcurrentWorkers: Math.floor(parsed) });
+                    }
+                  }}
+                  options={() => {
+                    const cur = orchestration().maxGlobalConcurrentWorkers ?? null;
+                    const basePresets = [2, 4, 6, 8];
+                    const nums =
+                      cur !== null && !basePresets.includes(cur)
+                        ? [...basePresets, cur].sort((a, b) => a - b)
+                        : basePresets;
+                    return [
+                      {
+                        id: "unlimited",
+                        label: t(store.locale(), "orchestration.globalConcurrencyUnlimited"),
+                        testID: "orchestration-global-concurrency-unlimited",
+                      },
+                      ...nums.map((n) => ({
+                        id: String(n),
+                        label: String(n),
+                        testID: `orchestration-global-concurrency-${n}`,
+                      })),
+                    ];
+                  }}
+                />
+              </View>
+              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.meta), color: props.palette().textMuted }}>
+                {orchestration().maxGlobalConcurrentWorkers != null
+                  ? t(store.locale(), "orchestration.globalConcurrencyDescCapped", {
+                      limit: orchestration().maxGlobalConcurrentWorkers!,
+                    })
+                  : t(store.locale(), "orchestration.globalConcurrencyDescUnlimited")}
               </Text>
             </View>
 
@@ -2987,40 +3251,42 @@ export function SettingsOrchestrationTab(props: SettingsOrchestrationTabProps) {
                 />
               </View>
 
-              {/* 2. strictMemoryInjectionGuard */}
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  paddingVertical: 11,
-                  borderBottomWidth: 1,
-                  borderBottomColor: props.palette().lineSubtle,
-                }}
-              >
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.label), fontWeight: "600", color: props.palette().textPrimary }}>
-                    {t(store.locale(), "orchestration.advancedSecurity.strictMemoryGuard")}
-                  </Text>
-                  <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.meta), color: props.palette().textMuted }}>
-                    {t(store.locale(), "orchestration.advancedSecurity.strictMemoryGuardDesc")}
-                  </Text>
-                </View>
-                <SegmentedControl<"on" | "off">
-                  testID="adv-sec-memory-guard-toggle"
-                  mono
-                  value={() => (store.settings().strictMemoryInjectionGuard !== false ? "on" : "off")}
-                  onChange={(v) => {
-                    store.updateAdvancedSecuritySettings({ strictMemoryInjectionGuard: v === "on" });
+              {/* 2. strictMemoryInjectionGuard (shown only when v2Memory is enabled) */}
+              <If when={store.featureFlags().v2Memory === true}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    paddingVertical: 11,
+                    borderBottomWidth: 1,
+                    borderBottomColor: props.palette().lineSubtle,
                   }}
-                  palette={props.palette}
-                  options={() => [
-                    { id: "on" as const, label: t(store.locale(), "settings.providersToggleOn"), testID: "adv-sec-memory-guard-on" },
-                    { id: "off" as const, label: t(store.locale(), "settings.providersToggleOff"), testID: "adv-sec-memory-guard-off" },
-                  ]}
-                />
-              </View>
+                >
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.label), fontWeight: "600", color: props.palette().textPrimary }}>
+                      {t(store.locale(), "orchestration.advancedSecurity.strictMemoryGuard")}
+                    </Text>
+                    <Text style={{ fontFamily: FONT_SANS, fontSize: fs(TYPE_SCALE.meta), color: props.palette().textMuted }}>
+                      {t(store.locale(), "orchestration.advancedSecurity.strictMemoryGuardDesc")}
+                    </Text>
+                  </View>
+                  <SegmentedControl<"on" | "off">
+                    testID="adv-sec-memory-guard-toggle"
+                    mono
+                    value={() => (store.settings().strictMemoryInjectionGuard !== false ? "on" : "off")}
+                    onChange={(v) => {
+                      store.updateAdvancedSecuritySettings({ strictMemoryInjectionGuard: v === "on" });
+                    }}
+                    palette={props.palette}
+                    options={() => [
+                      { id: "on" as const, label: t(store.locale(), "settings.providersToggleOn"), testID: "adv-sec-memory-guard-on" },
+                      { id: "off" as const, label: t(store.locale(), "settings.providersToggleOff"), testID: "adv-sec-memory-guard-off" },
+                    ]}
+                  />
+                </View>
+              </If>
 
               {/* 3. allowProxyEnvInAnnaYaml */}
               <View

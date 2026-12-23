@@ -678,7 +678,7 @@ test("UI E2E: Human Markdown bubble, unified project pulse, pin context menu & s
         id: "msg-human-md-e2e",
         channel: "anna",
         senderKind: "human",
-        senderName: "Alex",
+        senderName: "VILLA",
         contentMd: "**重要规范**\n- 使用 `nsh check` 验证\n- 查看 https://example.com",
         createdAt: Date.now(),
       },

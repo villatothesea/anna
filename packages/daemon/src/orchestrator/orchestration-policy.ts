@@ -1,15 +1,22 @@
+import { createHash } from "node:crypto";
 import {
+  DEFAULT_ORCHESTRATION_SETTINGS,
   findEffectiveProjectRole,
   lookupModelConcurrencyLimit,
   normalizeOrchestrationSettings,
   resolveEffectiveProjectRoles,
   sanitizeRoleAllowedPaths,
+  selectDefaultEnabledProjectRole,
+  selectNearestEnabledProjectRole,
   type AgentRole,
   type CliDriverId,
+  type DecisionApprovalBindingDTO,
   type DecisionCardDTO,
   type EffectiveProjectRoleDTO,
   type IsolationMode,
+  type MergePolicy,
   type ReleaseMode,
+  type ReleaseProfileKind,
   type RoleModelTargetDTO,
   type SubAgentDTO,
   type ThinkingLevel,
@@ -40,7 +47,13 @@ export type OrchestrationPolicyViolationCode =
   | "DUPLICATE_WORKER_SLOT"
   | "IDLE_SLOT_REUSE_REQUIRED"
   | "CONCURRENCY_LIMIT_EXCEEDED"
-  | "RELEASE_CONFIRMATION_REQUIRED";
+  | "MERGE_CONFIRMATION_REQUIRED"
+  | "RELEASE_CONFIRMATION_REQUIRED"
+  | "RELEASE_APPROVAL_TOKEN_REQUIRED"
+  | "APPROVAL_TOKEN_EXPIRED"
+  | "APPROVAL_TOKEN_ALREADY_CONSUMED"
+  | "APPROVAL_TOKEN_HASH_MISMATCH"
+  | "APPROVAL_TOKEN_BINDING_REQUIRED";
 
 export type PolicyRepos = Pick<
   Repositories,
@@ -98,10 +111,22 @@ export interface ReleaseConfirmationAudit {
   verifiedAt: number;
 }
 
+export interface MergePolicyEvaluation {
+  mergePolicy: MergePolicy;
+  source: "rpc_owner" | "auto_small_fix" | "decision_card" | "explicit_user_flag";
+  approvedDecisionId?: string;
+  confirmationNote?: string;
+  verifiedAt: number;
+}
+
 export interface SpawnRoleAndDomainEvaluation {
   overrideApproved: boolean;
   approvalSource: PolicyApprovalResult["source"];
   matchedRole: EffectiveProjectRoleDTO | null;
+  /** True when `roleFallbackTimeoutMinutes === 0` soft-fell back to the nearest enabled project role. */
+  softFallbackApplied?: boolean;
+  /** Effective role ID resolved after soft-fallback (or null when role-less). */
+  effectiveRoleId?: string | null;
   /**
    * Effective `allowedPaths` after applying role-level domain defaults:
    * - If caller omitted `allowedPaths` and the role configures explicit `allowedPaths`, auto-scopes to the role's domain.
@@ -535,7 +560,7 @@ function assertRoleDomainPathsAllowed(input: {
  * Pillar 1: Unified Role Whitelist, Model Override & Directory/Domain Boundary Guardrail for `spawn`.
  */
 export function evaluateSpawnRoleAndDomain(input: {
-  repos: Pick<Repositories, "roleProfiles" | "decisions">;
+  repos: Pick<Repositories, "roleProfiles" | "decisions"> & Partial<Pick<Repositories, "settings">>;
   project: ProjectRecord;
   roleId?: string | null;
   explicitCliDriver?: CliDriverId;
@@ -559,30 +584,43 @@ export function evaluateSpawnRoleAndDomain(input: {
     Array.isArray(input.project.enabledRoles) && input.project.enabledRoles.length > 0;
   const enabledRoles = resolveEffectiveProjectRoles(allRoles, input.project);
   const rawRoleId = input.roleId?.trim() ?? "";
+  const roleFallbackTimeoutMinutes = input.repos.settings
+    ? normalizeOrchestrationSettings(
+        input.repos.settings.getFullSettings().orchestrationSettings,
+      ).roleFallbackTimeoutMinutes
+    : DEFAULT_ORCHESTRATION_SETTINGS.roleFallbackTimeoutMinutes;
+  const immediateSoftFallback = roleFallbackTimeoutMinutes === 0;
 
   let matchedRole: EffectiveProjectRoleDTO | null = null;
+  let softFallbackApplied = false;
 
-  // Rule 1: Non-empty project `enabledRoles` hard fence
+  // Rule 1: Non-empty project `enabledRoles` fence (honors `roleFallbackTimeoutMinutes === 0` immediate soft fallback!)
   if (hasEnabledRolesFence) {
     const enabledSummary = enabledRoles.map((r) => ({ id: r.id, code: r.code, name: r.name }));
     const enabledCodesText = enabledRoles.map((r) => `${r.code}(${r.id})`).join(", ");
 
     if (!rawRoleId) {
       if (!overrideApproved) {
-        throw new McpToolError(
-          "FORBIDDEN",
-          `项目「${input.project.name}」已启用角色白名单（${enabledCodesText}），调用 anna_spawn_worker 必须传入允许列表内的 roleId；如需越界直派，请先调用 anna_ask_decision 获用户同意。`,
-          {
-            hint: `请传入项目已启用角色之一（${enabledCodesText}），或先调用 anna_ask_decision 获用户批准后再携带 approvedDecisionId 重试。`,
-            details: {
-              code: "ROLE_BOUNDARY_VIOLATION" satisfies OrchestrationPolicyViolationCode,
-              violation: "role_required",
-              projectId: input.project.id,
-              enabledRoles: enabledSummary,
-              requiredAction: "anna_ask_decision",
+        if (immediateSoftFallback && enabledRoles.length > 0) {
+          matchedRole = selectDefaultEnabledProjectRole(enabledRoles);
+          softFallbackApplied = matchedRole !== null;
+        } else {
+          throw new McpToolError(
+            "FORBIDDEN",
+            `项目「${input.project.name}」已启用角色白名单（${enabledCodesText}），调用 anna_spawn_worker 必须传入允许列表内的 roleId；如需越界直派，请先调用 anna_ask_decision 获用户同意。`,
+            {
+              hint: `请传入项目已启用角色之一（${enabledCodesText}），或先调用 anna_ask_decision 获用户批准后再携带 approvedDecisionId 重试。`,
+              details: {
+                code: "ROLE_BOUNDARY_VIOLATION" satisfies OrchestrationPolicyViolationCode,
+                violation: "role_required",
+                projectId: input.project.id,
+                enabledRoles: enabledSummary,
+                roleFallbackTimeoutMinutes,
+                requiredAction: "anna_ask_decision",
+              },
             },
-          },
-        );
+          );
+        }
       }
     } else {
       const matched = findEffectiveProjectRole(allRoles, input.project, rawRoleId);
@@ -601,22 +639,31 @@ export function evaluateSpawnRoleAndDomain(input: {
       }
       matchedRole = matched.role;
       if (!matched.enabled && !overrideApproved) {
-        throw new McpToolError(
-          "FORBIDDEN",
-          `角色 ${matched.role.code}（${matched.role.name}）不在项目「${input.project.name}」的已启用角色列表（${enabledCodesText}）中，后端已硬拦截。请先调用 anna_ask_decision 获用户同意后再派单。`,
-          {
-            hint: `请优先改选项目允许的角色（${enabledCodesText}），或先调用 anna_ask_decision(approveTeamMemberRoleId: "${matched.role.code}") 获用户同意后再携带 approvedDecisionId 重试。`,
-            details: {
-              code: "ROLE_BOUNDARY_VIOLATION" satisfies OrchestrationPolicyViolationCode,
-              violation: "role_not_enabled",
-              projectId: input.project.id,
-              requestedRoleId: rawRoleId,
-              requestedRoleCode: matched.role.code,
-              enabledRoles: enabledSummary,
-              requiredAction: "anna_ask_decision",
+        if (immediateSoftFallback && enabledRoles.length > 0) {
+          const nearest = selectNearestEnabledProjectRole(enabledRoles, matched.role);
+          if (nearest) {
+            matchedRole = nearest;
+            softFallbackApplied = true;
+          }
+        } else {
+          throw new McpToolError(
+            "FORBIDDEN",
+            `角色 ${matched.role.code}（${matched.role.name}）不在项目「${input.project.name}」的已启用角色列表（${enabledCodesText}）中，后端已硬拦截。请先调用 anna_ask_decision 获用户同意后再派单。`,
+            {
+              hint: `请优先改选项目允许的角色（${enabledCodesText}），或先调用 anna_ask_decision(approveTeamMemberRoleId: "${matched.role.code}") 获用户同意后再携带 approvedDecisionId 重试。`,
+              details: {
+                code: "ROLE_BOUNDARY_VIOLATION" satisfies OrchestrationPolicyViolationCode,
+                violation: "role_not_enabled",
+                projectId: input.project.id,
+                requestedRoleId: rawRoleId,
+                requestedRoleCode: matched.role.code,
+                enabledRoles: enabledSummary,
+                roleFallbackTimeoutMinutes,
+                requiredAction: "anna_ask_decision",
+              },
             },
-          },
-        );
+          );
+        }
       }
     }
   } else if (rawRoleId) {
@@ -710,6 +757,8 @@ export function evaluateSpawnRoleAndDomain(input: {
       overrideApproved,
       approvalSource: approval.source,
       matchedRole,
+      softFallbackApplied,
+      effectiveRoleId: matchedRole.id,
       effectiveAllowedPaths: domainRes.effectiveAllowedPaths,
       autoScopedFromRole: domainRes.autoScopedFromRole,
     };
@@ -719,6 +768,8 @@ export function evaluateSpawnRoleAndDomain(input: {
     overrideApproved,
     approvalSource: approval.source,
     matchedRole: null,
+    softFallbackApplied: false,
+    effectiveRoleId: null,
     effectiveAllowedPaths: input.allowedPaths,
     autoScopedFromRole: false,
   };
@@ -902,18 +953,13 @@ export function evaluateSlotReuse(input: {
     if (sameCode) {
       const sameRoleCompatible =
         !input.resolvedRoleId || !sameCode.roleId || sameCode.roleId === input.resolvedRoleId;
-      const modelCompatible =
-        !input.explicitModelOverride ||
-        (sameCode.cliDriver === input.cliDriver &&
-          normalizeModelToken(sameCode.modelId) === normalizeModelToken(input.modelId));
       if (
         !input.forceNewSlot &&
         !input.arenaId &&
         !(input.dependsOn && input.dependsOn.length > 0) &&
         !(input.handoffFromAgentIds && input.handoffFromAgentIds.length > 0) &&
         isCleanIdleCandidate(sameCode) &&
-        sameRoleCompatible &&
-        modelCompatible
+        sameRoleCompatible
       ) {
         return handleIdleMatch(sameCode, "level_1_exact_code");
       }
@@ -1153,12 +1199,151 @@ export function enforceConcurrencyGate(input: {
 }
 
 /**
+ * Computes a deterministic SHA-256 hash over canonical release confirmation parameters so
+ * Mode A formal public/release approval tokens cannot be replayed with mutated channels, commits, or versions.
+ */
+export function normalizeReleaseApprovalChannelId(raw?: string | null): string | null {
+  const clean = (raw ?? "").trim().toLowerCase();
+  return clean.length > 0 ? clean : null;
+}
+
+export function normalizeReleaseApprovalVersion(raw?: string | null): string | null {
+  const clean = (raw ?? "").trim();
+  return clean.length > 0 ? clean : null;
+}
+
+/**
+ * Canonicalizes the parameter tuple shared by `preview`, `ask_decision`, and `confirm` so
+ * channel aliases (e.g. `portable` -> `desktop`, case differences) and auto-computed versions
+ * (`nextVersion` / `currentVersion`) always produce an identical deterministic `argsHash`.
+ */
+export function resolveCanonicalReleaseApprovalParams(input: {
+  projectId: string;
+  requestedChannelId?: string | null;
+  resolvedProfileId?: string | null;
+  targetCommit?: string | null;
+  explicitVersion?: string | null;
+  previewNextVersion?: string | null;
+  previewCurrentVersion?: string | null;
+  channels?: readonly string[];
+}): {
+  projectId: string;
+  channelId: string | null;
+  targetCommit: string | null;
+  version: string | null;
+  channels: string[];
+} {
+  const channelId = normalizeReleaseApprovalChannelId(
+    input.resolvedProfileId ?? input.requestedChannelId ?? null,
+  );
+  const version = normalizeReleaseApprovalVersion(
+    input.explicitVersion ?? input.previewNextVersion ?? input.previewCurrentVersion ?? null,
+  );
+  const channels = Array.from(
+    new Set((input.channels ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean)),
+  ).sort();
+  return {
+    projectId: input.projectId.trim(),
+    channelId,
+    targetCommit: input.targetCommit?.trim() || null,
+    version,
+    channels,
+  };
+}
+
+export function computeReleaseApprovalArgsHash(input: {
+  action?: string;
+  projectId: string;
+  channelId?: string | null;
+  targetCommit?: string | null;
+  version?: string | null;
+  channels?: readonly string[];
+  profileId?: string | null;
+}): string {
+  const canonical = {
+    action: (input.action ?? "release.confirm").trim(),
+    projectId: input.projectId.trim(),
+    channelId: normalizeReleaseApprovalChannelId(input.channelId ?? input.profileId ?? null),
+    targetCommit: input.targetCommit?.trim() || null,
+    version: normalizeReleaseApprovalVersion(input.version ?? null),
+    channels: Array.from(
+      new Set((input.channels ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean)),
+    ).sort(),
+  };
+  return `sha256:${createHash("sha256").update(JSON.stringify(canonical)).digest("hex")}`;
+}
+
+export function isFormalOutboundReleaseChannel(kind?: ReleaseProfileKind | string | null): boolean {
+  return kind === "public" || kind === "release";
+}
+
+export function buildReleaseApprovalBinding(input: {
+  projectId: string;
+  channelId?: string | null;
+  targetCommit?: string | null;
+  version?: string | null;
+  channels?: readonly string[];
+  profileId?: string | null;
+  ttlMs?: number;
+  now?: number;
+}): DecisionApprovalBindingDTO {
+  const now = input.now ?? Date.now();
+  const ttlMs =
+    typeof input.ttlMs === "number" && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+      ? Math.round(input.ttlMs)
+      : 30 * 60_000;
+  const canonicalChannelId = normalizeReleaseApprovalChannelId(
+    input.channelId ?? input.profileId ?? null,
+  );
+  return {
+    action: "release.confirm",
+    projectId: input.projectId.trim(),
+    channelId: canonicalChannelId,
+    targetCommit: input.targetCommit?.trim() || null,
+    argsHash: computeReleaseApprovalArgsHash({
+      ...input,
+      channelId: canonicalChannelId,
+    }),
+    expiresAt: now + ttlMs,
+  };
+}
+
+/**
+ * Atomically marks a single-use approval decision card as consumed (`approval_consumed_at`),
+ * throwing `APPROVAL_TOKEN_ALREADY_CONSUMED` if a concurrent or replay caller already consumed it.
+ */
+export function consumeReleaseApprovalToken(
+  decisionsRepo: Pick<Repositories["decisions"], "consumeApprovalToken">,
+  approvedDecisionId: string,
+  verifiedAt = Date.now(),
+): void {
+  const cleanId = approvedDecisionId.trim();
+  const consumed = decisionsRepo.consumeApprovalToken(cleanId, verifiedAt);
+  if (!consumed) {
+    throw new McpToolError(
+      "FORBIDDEN",
+      `审批凭证 ${cleanId} 已被消费或状态已变更，禁止重放。`,
+      {
+        details: {
+          code: "APPROVAL_TOKEN_ALREADY_CONSUMED" satisfies OrchestrationPolicyViolationCode,
+          approvedDecisionId: cleanId,
+        },
+      },
+    );
+  }
+}
+
+/**
  * Pillar 4: Mode A (`batch_on_release`) Formal Release Confirmation Hard Lock.
  *
  * - Manual UI RPC (`caller: "rpc_owner"`) is inherently user-confirmed.
  * - Mode B (`releaseMode === "auto_on_merge"`) permits automatic release without extra confirmation.
- * - Mode A (`releaseMode === "batch_on_release"`) via MCP (`anna_manage_release(action: "confirm")`)
- *   MUST carry either a resolved & approved `approvedDecisionId` OR explicit `userConfirmed: true`.
+ * - Mode A (`releaseMode === "batch_on_release"`) via MCP (`anna_manage_release(action: "confirm")`):
+ *   - Formal outbound channels (`kind === "public" | "release"`): REJECTS `userConfirmed: true`
+ *     self-attestation; REQUIRES a resolved & approved `approvedDecisionId` carrying a valid,
+ *     non-expired, unconsumed hash-bound approval token `{ action, projectId, channelId, targetCommit, argsHash }`.
+ *   - Local / preview / untyped channels: preserves frictionless `approvedDecisionId` or `userConfirmed: true`
+ *     (and still enforces binding / expiry / single-use whenever a decision card is supplied).
  */
 export function evaluateReleaseConfirm(input: {
   repos: Pick<Repositories, "decisions" | "settings">;
@@ -1168,12 +1353,30 @@ export function evaluateReleaseConfirm(input: {
   approvedDecisionId?: string | null;
   confirmationNote?: string | null;
   profileId?: string | null;
+  channelId?: string | null;
+  channelKind?: ReleaseProfileKind | null;
+  targetCommit?: string | null;
+  argsHash?: string | null;
   channels?: readonly string[];
+  /** When false (V1 fallback via feature flag `v2Orchestration=false`), disables formal-channel hash token enforcement. */
+  enforceFormalHashLock?: boolean;
+  /**
+   * When false, validates binding/expiry/unconsumed state WITHOUT consuming the token yet so callers
+   * can complete downstream pre-flight checks first and invoke `consumeReleaseApprovalToken(...)`
+   * atomically right before committing the release (default: true).
+   */
+  consumeToken?: boolean;
+  now?: number;
 }): ReleaseConfirmationAudit {
   const fullSettings = input.repos.settings.getFullSettings();
   const orchestration = normalizeOrchestrationSettings(fullSettings.orchestrationSettings);
-  const verifiedAt = Date.now();
+  const verifiedAt = input.now ?? Date.now();
   const note = input.confirmationNote?.trim() || undefined;
+  const formalChannel =
+    input.enforceFormalHashLock !== false && isFormalOutboundReleaseChannel(input.channelKind);
+  const effectiveChannelId = normalizeReleaseApprovalChannelId(
+    input.channelId ?? input.profileId ?? null,
+  );
 
   if (input.caller === "rpc_owner") {
     return {
@@ -1184,7 +1387,7 @@ export function evaluateReleaseConfirm(input: {
     };
   }
 
-  if (orchestration.releaseMode === "auto_on_merge") {
+  if (orchestration.releaseMode === "auto_on_merge" && !formalChannel) {
     return {
       releaseMode: "auto_on_merge",
       source: "auto_on_merge",
@@ -1196,19 +1399,164 @@ export function evaluateReleaseConfirm(input: {
   // Mode A (`batch_on_release`) on MCP / non-owner paths requires explicit auditable confirmation
   const rawDecisionId = input.approvedDecisionId?.trim() ?? "";
   if (rawDecisionId) {
-    verifyApprovalDecision({
+    const approval = verifyApprovalDecision({
       decisionsRepo: input.repos.decisions,
       project: input.project,
       approvedDecisionId: rawDecisionId,
       actionLabel: "Mode A 正式发版确认",
     });
+    const decision = approval.decision!;
+
+    if (decision.approvalConsumedAt != null) {
+      throw new McpToolError(
+        "FORBIDDEN",
+        `审批凭证 ${rawDecisionId} 已被单次消费，禁止重放。请重新发起 anna_ask_decision 获取新审批卡。`,
+        {
+          hint: "正式发版审批凭证严格单次有效，请重新调 preview 并通过 anna_ask_decision 申请新审批。",
+          details: {
+            code: "APPROVAL_TOKEN_ALREADY_CONSUMED" satisfies OrchestrationPolicyViolationCode,
+            approvedDecisionId: rawDecisionId,
+            consumedAt: decision.approvalConsumedAt,
+          },
+        },
+      );
+    }
+
+    const binding = decision.approvalBinding ?? null;
+    if (formalChannel && !binding) {
+      throw new McpToolError(
+        "FORBIDDEN",
+        `正式通道（kind=${input.channelKind}）审批卡 ${rawDecisionId} 缺少参数哈希绑定凭证（approvalBinding），禁止放行。`,
+        {
+          hint: "请先调 anna_manage_release(action='preview') 获取 approvalBinding，并在 anna_ask_decision 中透传后由用户批准。",
+          details: {
+            code: "APPROVAL_TOKEN_BINDING_REQUIRED" satisfies OrchestrationPolicyViolationCode,
+            approvedDecisionId: rawDecisionId,
+            channelId: effectiveChannelId,
+            channelKind: input.channelKind,
+          },
+        },
+      );
+    }
+
+    if (binding) {
+      if (binding.expiresAt <= verifiedAt) {
+        throw new McpToolError(
+          "FORBIDDEN",
+          `审批凭证 ${rawDecisionId} 已过期（expiresAt=${binding.expiresAt}），请重新发起审批。`,
+          {
+            details: {
+              code: "APPROVAL_TOKEN_EXPIRED" satisfies OrchestrationPolicyViolationCode,
+              approvedDecisionId: rawDecisionId,
+              expiresAt: binding.expiresAt,
+            },
+          },
+        );
+      }
+      if (binding.action && binding.action !== "release.confirm") {
+        throw new McpToolError(
+          "FORBIDDEN",
+          `审批凭证 ${rawDecisionId} 绑定动作（${binding.action}）与 release.confirm 不匹配。`,
+          {
+            details: {
+              code: "APPROVAL_TOKEN_HASH_MISMATCH" satisfies OrchestrationPolicyViolationCode,
+              approvedDecisionId: rawDecisionId,
+              expectedAction: "release.confirm",
+              actualAction: binding.action,
+            },
+          },
+        );
+      }
+      if (binding.projectId !== input.project.id) {
+        throw new McpToolError(
+          "FORBIDDEN",
+          `审批凭证 ${rawDecisionId} 绑定项目与当前项目不匹配。`,
+          {
+            details: {
+              code: "APPROVAL_TOKEN_HASH_MISMATCH" satisfies OrchestrationPolicyViolationCode,
+              approvedDecisionId: rawDecisionId,
+            },
+          },
+        );
+      }
+      const boundChannelId = normalizeReleaseApprovalChannelId(binding.channelId);
+      if (boundChannelId && effectiveChannelId && boundChannelId !== effectiveChannelId) {
+        throw new McpToolError(
+          "FORBIDDEN",
+          `审批凭证 ${rawDecisionId} 绑定通道（${boundChannelId}）与本次目标通道（${effectiveChannelId}）不匹配。`,
+          {
+            details: {
+              code: "APPROVAL_TOKEN_HASH_MISMATCH" satisfies OrchestrationPolicyViolationCode,
+              approvedDecisionId: rawDecisionId,
+              boundChannelId,
+              requestedChannelId: effectiveChannelId,
+            },
+          },
+        );
+      }
+      if (binding.targetCommit && input.targetCommit && binding.targetCommit !== input.targetCommit) {
+        throw new McpToolError(
+          "FORBIDDEN",
+          `审批凭证 ${rawDecisionId} 绑定提交（${binding.targetCommit.slice(0, 8)}）与当前 HEAD（${input.targetCommit.slice(0, 8)}）不一致，请重新审批。`,
+          {
+            details: {
+              code: "APPROVAL_TOKEN_HASH_MISMATCH" satisfies OrchestrationPolicyViolationCode,
+              approvedDecisionId: rawDecisionId,
+              boundCommit: binding.targetCommit,
+              requestedCommit: input.targetCommit,
+            },
+          },
+        );
+      }
+      if (binding.argsHash && input.argsHash && binding.argsHash !== input.argsHash) {
+        throw new McpToolError(
+          "FORBIDDEN",
+          `审批凭证 ${rawDecisionId} 参数哈希校验失败（argsHash 不匹配），禁止篡改发版参数后复用审批卡。`,
+          {
+            details: {
+              code: "APPROVAL_TOKEN_HASH_MISMATCH" satisfies OrchestrationPolicyViolationCode,
+              approvedDecisionId: rawDecisionId,
+              boundArgsHash: binding.argsHash,
+              requestedArgsHash: input.argsHash,
+            },
+          },
+        );
+      }
+    }
+
+    // Atomic single-use consumption (deferred to commit point when `consumeToken === false`)
+    if (input.consumeToken !== false) {
+      consumeReleaseApprovalToken(input.repos.decisions, rawDecisionId, verifiedAt);
+    }
+
     return {
-      releaseMode: "batch_on_release",
+      releaseMode: orchestration.releaseMode,
       source: "decision_card",
       approvedDecisionId: rawDecisionId,
       ...(note ? { confirmationNote: note } : {}),
       verifiedAt,
     };
+  }
+
+  if (formalChannel) {
+    throw new McpToolError(
+      "FORBIDDEN",
+      `正式外发通道「${effectiveChannelId ?? input.channelKind}」（kind=${input.channelKind}）禁止使用 userConfirmed: true 口头自证放行。必须先经 anna_ask_decision 绑定参数哈希并由用户真人批准后传入 approvedDecisionId。`,
+      {
+        hint: '请先调 anna_manage_release(action: "preview", projectId, channelId) 获取 approvalBinding，再调 anna_ask_decision 获用户批准，最后携带 approvedDecisionId 调用 confirm。',
+        details: {
+          code: "RELEASE_APPROVAL_TOKEN_REQUIRED" satisfies OrchestrationPolicyViolationCode,
+          violation: "formal_channel_requires_decision_token",
+          releaseMode: orchestration.releaseMode,
+          projectId: input.project.id,
+          projectName: input.project.name,
+          channelId: effectiveChannelId,
+          channelKind: input.channelKind,
+          requiredAction: "anna_ask_decision",
+          requiredParams: ["approvedDecisionId"],
+        },
+      },
+    );
   }
 
   if (input.userConfirmed === true) {
@@ -1234,6 +1582,86 @@ export function evaluateReleaseConfirm(input: {
         ...(input.profileId ? { profileId: input.profileId } : {}),
         ...(input.channels?.length ? { channels: [...input.channels] } : {}),
         requiredAction: "anna_ask_decision",
+        requiredParams: ["approvedDecisionId", "userConfirmed"],
+      },
+    },
+  );
+}
+
+/**
+ * Pillar 5: Merge Policy Hard Gate (`mergePolicy = "on_demand"` vs `"auto_small_fix"`).
+ *
+ * - Manual UI RPC (`caller: "rpc_owner"`) is inherently user-confirmed.
+ * - `auto_small_fix` permits autonomous merge after Worker verification passes.
+ * - `on_demand` (default) HARD-BLOCKS silent MCP `anna_trigger_merge` until either a resolved
+ *   & approved `approvedDecisionId` or explicit `userConfirmed: true` authorization is supplied.
+ */
+export function evaluateMergePolicy(input: {
+  repos: Pick<Repositories, "decisions" | "settings">;
+  project: Pick<ProjectRecord, "id" | "name">;
+  subAgent: Pick<SubAgentDTO, "id" | "code">;
+  caller: "mcp" | "rpc_owner";
+  userConfirmed?: boolean;
+  approvedDecisionId?: string | null;
+  confirmationNote?: string | null;
+  now?: number;
+}): MergePolicyEvaluation {
+  const fullSettings = input.repos.settings.getFullSettings();
+  const orchestration = normalizeOrchestrationSettings(fullSettings.orchestrationSettings);
+  const verifiedAt = input.now ?? Date.now();
+  const note = input.confirmationNote?.trim() || undefined;
+
+  if (input.caller === "rpc_owner") {
+    return {
+      mergePolicy: orchestration.mergePolicy,
+      source: "rpc_owner",
+      ...(note ? { confirmationNote: note } : {}),
+      verifiedAt,
+    };
+  }
+
+  if (orchestration.mergePolicy === "auto_small_fix") {
+    return {
+      mergePolicy: "auto_small_fix",
+      source: "auto_small_fix",
+      ...(note ? { confirmationNote: note } : {}),
+      verifiedAt,
+    };
+  }
+
+  // `on_demand` (default): require explicit user authorization or approved decision card
+  const approval = verifyApprovalDecision({
+    decisionsRepo: input.repos.decisions,
+    project: input.project,
+    approvedDecisionId: input.approvedDecisionId,
+    userConfirmedOverride: input.userConfirmed,
+    actionLabel: "按需合入 (mergePolicy=on_demand)",
+  });
+
+  if (approval.overrideApproved) {
+    return {
+      mergePolicy: "on_demand",
+      source: approval.source === "decision_card" ? "decision_card" : "explicit_user_flag",
+      ...(approval.decision ? { approvedDecisionId: approval.decision.id } : {}),
+      ...(note ? { confirmationNote: note } : {}),
+      verifiedAt,
+    };
+  }
+
+  throw new McpToolError(
+    "FORBIDDEN",
+    `全局合入策略为按需合入（mergePolicy="on_demand"），禁止在未获用户确认前静默合入 Worker ${input.subAgent.code}。请先向用户汇报验收与改动摘要，待用户明确拍板或通过 anna_ask_decision 批准后再携带 userConfirmed: true 或 approvedDecisionId 调用 anna_trigger_merge。`,
+    {
+      hint: "请先调 anna_inspect_worker 核验并向用户汇报结果等待确认；获得用户明确同意后再传 userConfirmed: true（或 approvedDecisionId）调用 anna_trigger_merge，或将编排设置 mergePolicy 切换为 auto_small_fix。",
+      details: {
+        code: "MERGE_CONFIRMATION_REQUIRED" satisfies OrchestrationPolicyViolationCode,
+        violation: "merge_policy_on_demand_unconfirmed",
+        mergePolicy: "on_demand",
+        projectId: input.project.id,
+        projectName: input.project.name,
+        subAgentId: input.subAgent.id,
+        workerCode: input.subAgent.code,
+        requiredAction: "report_review_or_ask_decision",
         requiredParams: ["approvedDecisionId", "userConfirmed"],
       },
     },
@@ -1278,6 +1706,12 @@ export class OrchestrationPolicy {
     return enforceConcurrencyGate({ ...input, repos: this.repos });
   }
 
+  public evaluateMergePolicy(
+    input: Omit<Parameters<typeof evaluateMergePolicy>[0], "repos">,
+  ): MergePolicyEvaluation {
+    return evaluateMergePolicy({ ...input, repos: this.repos });
+  }
+
   public evaluateReleaseConfirm(
     input: Omit<Parameters<typeof evaluateReleaseConfirm>[0], "repos">,
   ): ReleaseConfirmationAudit {
@@ -1290,7 +1724,7 @@ export class OrchestrationPolicy {
  * (used by existing tests such as `t113`). Delegates directly to `evaluateSpawnRoleAndDomain`.
  */
 export function enforceSpawnWorkerBoundaryGuardrail(input: {
-  repos: Pick<Repositories, "roleProfiles" | "decisions">;
+  repos: Pick<Repositories, "roleProfiles" | "decisions"> & Partial<Pick<Repositories, "settings">>;
   project: ProjectRecord;
   roleId?: string | null;
   explicitCliDriver?: CliDriverId;

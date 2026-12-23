@@ -300,17 +300,12 @@ test("C-064: Menus have zero vertical top/bottom gap so first & last items sit f
   }
   await app.keyboard.press("escape");
 
-  // 2. LeftSidebar '+' add dropdown menu -> zero top/bottom gap
+  // 2. LeftSidebar '+' button directly opens the New Project modal (no add/group dropdown menu)
   await app.press("id:sidebar-new-project");
-  const addMenu = app.layout("id:sidebar-add-menu");
-  const addFirst = app.layout("id:sidebar-add-menu-new-project");
-  const addLast = app.layout("id:sidebar-add-menu-new-group");
-  expect(addMenu && addFirst && addLast).toBeTruthy();
-  if (addMenu && addFirst && addLast) {
-    expect(Math.abs(addFirst.y - (addMenu.y + 1))).toBeLessThanOrEqual(1);
-    expect(Math.abs((addLast.y + addLast.height) - (addMenu.y + addMenu.height - 1))).toBeLessThanOrEqual(1);
-  }
-  await app.keyboard.press("escape");
+  expect(app.layout("id:sidebar-add-menu")).toBeNull();
+  expect(app.layout("id:sidebar-add-menu-new-group")).toBeNull();
+  expect(app.layout("id:modal-new-project-card")).not.toBeNull();
+  await app.press("id:modal-new-proj-cancel");
 
   // 3. TopBar locale menu -> zero top/bottom gap
   await app.press("id:topbar-locale-toggle");

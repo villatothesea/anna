@@ -5,6 +5,7 @@ import {
   DEFAULT_SURFACE_THEME_ID,
   clampCornerRadius,
   cornerStyleFromRadius,
+  isCliDriverId,
   mergeIgnoredCliUpdateVersions,
   mergeOrchestrationSettings,
   normalizeChatRailPosition,
@@ -114,16 +115,14 @@ interface SettingsExtBlob {
 /** Max characters (Unicode code points) kept for the user's display name. */
 export const USER_NAME_MAX_LENGTH = 40;
 
-const VALID_CLI_DRIVERS = new Set<CliDriverId>(["claude", "antigravity", "codex", "opencode"]);
-
 /** Deduplicates and filters a CLI driver list to valid {@link CliDriverId} values. */
 export function normalizeBudgetCliDrivers(raw: unknown): CliDriverId[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<CliDriverId>();
   const out: CliDriverId[] = [];
   for (const item of raw) {
-    if (typeof item === "string" && VALID_CLI_DRIVERS.has(item as CliDriverId)) {
-      const cli = item as CliDriverId;
+    if (isCliDriverId(item)) {
+      const cli = item;
       if (!seen.has(cli)) {
         seen.add(cli);
         out.push(cli);
@@ -224,10 +223,18 @@ export const DEFAULT_ANNA_BOT_SETTINGS: AnnaBotSettingsDTO = {
 
 /** Zero hardcoded preset models on fresh install; populated dynamically from real CLI probing. */
 export const DEFAULT_MODEL_CATALOG: Record<CliDriverId, ModelPickerItemDTO[]> = {
-  claude: [],
   antigravity: [],
+  claude: [],
   codex: [],
+  devin: [],
+  gemini: [],
+  grok: [],
+  kimi: [],
+  minimax: [],
+  omp: [],
   opencode: [],
+  pi: [],
+  qwen: [],
 };
 
 export class SettingsRepo {

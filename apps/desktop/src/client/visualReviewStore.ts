@@ -5,8 +5,11 @@ import {
   normalizeVisualPins,
   type VisualPinCommentDTO,
   type VisualPinCommentInput,
+  type VisualReviewBrowserMode,
   type VisualReviewDiscoveredTargetDTO,
   type VisualReviewDiscoveredTargetKind,
+  type VisualReviewLaunchMode,
+  type VisualReviewNshMode,
   type VisualReviewSessionDTO,
   type VisualReviewSubmissionDTO,
   type VisualReviewTargetKind,
@@ -16,8 +19,11 @@ import type { ChatAttachment } from "./types";
 export type {
   VisualPinCommentDTO,
   VisualPinCommentInput,
+  VisualReviewBrowserMode,
   VisualReviewDiscoveredTargetDTO,
   VisualReviewDiscoveredTargetKind,
+  VisualReviewLaunchMode,
+  VisualReviewNshMode,
   VisualReviewSessionDTO,
   VisualReviewSubmissionDTO,
   VisualReviewTargetKind,
@@ -27,6 +33,10 @@ export { VISUAL_REVIEW_LIMITS, formatVisualReviewSummaryMd, normalizeVisualPins 
 export interface OpenVisualReviewInput {
   targetUrl?: string;
   targetDir?: string;
+  targetNshDir?: string;
+  nshEntry?: string;
+  nshMode?: VisualReviewNshMode;
+  browserMode?: VisualReviewBrowserMode;
   conversationKey?: string;
   projectId?: string | null;
   projectName?: string | null;
@@ -38,6 +48,20 @@ export interface OpenVisualReviewInput {
   openWindow?: boolean;
   openBrowserApp?: boolean;
   autoSendToConversation?: boolean;
+}
+
+export interface ComposerVisualReviewCapsuleItem {
+  id: string;
+  submissionId: string;
+  sessionId: string;
+  title: string;
+  pinCount: number;
+  summaryMd: string;
+  targetKind: VisualReviewTargetKind;
+  targetLabel: string;
+  projectName?: string | null;
+  taskCardCode?: string | null;
+  createdAt: number;
 }
 
 export interface ListVisualReviewFilter {
@@ -101,7 +125,7 @@ export function validateVisualReviewFormInput(
   if (!trimmed) {
     return { ok: false, reason: "empty" };
   }
-  if (kind === "dir") {
+  if (kind === "dir" || kind === "nsh") {
     const cleaned = trimmed.replace(/^"(.*)"$/, "$1").trim();
     if (!cleaned) return { ok: false, reason: "empty" };
     return { ok: true, normalized: cleaned };
@@ -195,7 +219,8 @@ export function parseVisualReviewSubmission(raw: unknown): VisualReviewSubmissio
   const submissionId = typeof r.submissionId === "string" ? r.submissionId.trim() : "";
   const sessionId = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
   const conversationKey = typeof r.conversationKey === "string" ? r.conversationKey.trim() : "";
-  const targetKind: VisualReviewTargetKind = r.targetKind === "dir" ? "dir" : "url";
+  const targetKind: VisualReviewTargetKind =
+    r.targetKind === "dir" ? "dir" : r.targetKind === "nsh" ? "nsh" : "url";
   const summaryMd = typeof r.summaryMd === "string" ? r.summaryMd.trim() : "";
   if (!submissionId || !sessionId || !conversationKey || !summaryMd) return null;
   const pins = Array.isArray(r.pins)
@@ -205,6 +230,7 @@ export function parseVisualReviewSubmission(raw: unknown): VisualReviewSubmissio
     submissionId,
     sessionId,
     conversationKey,
+    ...(typeof r.title === "string" && r.title.trim() ? { title: r.title.trim() } : {}),
     ...(typeof r.projectId === "string" ? { projectId: r.projectId } : r.projectId === null ? { projectId: null } : {}),
     ...(typeof r.projectName === "string" ? { projectName: r.projectName } : r.projectName === null ? { projectName: null } : {}),
     ...(typeof r.taskCardId === "string" ? { taskCardId: r.taskCardId } : r.taskCardId === null ? { taskCardId: null } : {}),
@@ -214,6 +240,7 @@ export function parseVisualReviewSubmission(raw: unknown): VisualReviewSubmissio
     targetLabel: typeof r.targetLabel === "string" ? r.targetLabel : "",
     targetUrl: typeof r.targetUrl === "string" ? r.targetUrl : null,
     targetDir: typeof r.targetDir === "string" ? r.targetDir : null,
+    ...(typeof r.targetNshDir === "string" ? { targetNshDir: r.targetNshDir } : {}),
     pageUrl: typeof r.pageUrl === "string" ? r.pageUrl : null,
     pins,
     summaryMd,
@@ -229,23 +256,48 @@ export function parseVisualReviewSubmission(raw: unknown): VisualReviewSubmissio
 export function parseVisualReviewDiscoveredTarget(raw: unknown): VisualReviewDiscoveredTargetDTO | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  const dirPath = typeof r.dirPath === "string" ? r.dirPath.trim() : "";
-  const relativePath = typeof r.relativePath === "string" ? r.relativePath.trim() : "";
-  if (!dirPath || !relativePath) return null;
   const rawKind = r.kind;
   const kind: VisualReviewDiscoveredTargetKind =
-    rawKind === "nsh_web" || rawKind === "dist" || rawKind === "static" ? rawKind : "static";
-  const label = typeof r.label === "string" && r.label.trim() ? r.label.trim() : relativePath;
+    rawKind === "live_url" ||
+    rawKind === "nsh_app" ||
+    rawKind === "nsh_web" ||
+    rawKind === "dist" ||
+    rawKind === "static"
+      ? rawKind
+      : "static";
+  const dirPath = typeof r.dirPath === "string" ? r.dirPath.trim() : "";
+  const targetUrl = typeof r.targetUrl === "string" && r.targetUrl.trim() ? r.targetUrl.trim() : null;
+  const relativePath = typeof r.relativePath === "string" ? r.relativePath.trim() : "";
+  if (kind === "live_url") {
+    if (!targetUrl) return null;
+  } else if (!dirPath || !relativePath) {
+    return null;
+  }
+  const label =
+    typeof r.label === "string" && r.label.trim()
+      ? r.label.trim()
+      : relativePath || targetUrl || dirPath;
   const suggestedTitle =
     typeof r.suggestedTitle === "string" && r.suggestedTitle.trim()
       ? r.suggestedTitle.trim()
       : label;
   const updatedAt = typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) ? r.updatedAt : 0;
+  const launchMode: VisualReviewLaunchMode =
+    r.launchMode === "nsh_hot" || (r.launchMode === undefined && kind === "nsh_app")
+      ? "nsh_hot"
+      : "browser_proxy";
   return {
     label,
-    relativePath,
+    relativePath: relativePath || label,
     dirPath,
     kind,
+    launchMode,
+    ...(targetUrl ? { targetUrl } : {}),
+    ...(typeof r.entryFile === "string" && r.entryFile.trim() ? { entryFile: r.entryFile.trim() } : {}),
+    ...(typeof r.nshAppName === "string" && r.nshAppName.trim() ? { nshAppName: r.nshAppName.trim() } : {}),
+    ...(typeof r.port === "number" && Number.isFinite(r.port) ? { port: r.port } : {}),
+    ...(typeof r.processName === "string" && r.processName.trim() ? { processName: r.processName.trim() } : {}),
+    ...(typeof r.subAgentCode === "string" && r.subAgentCode.trim() ? { subAgentCode: r.subAgentCode.trim() } : {}),
     suggestedTitle,
     updatedAt,
   };
@@ -262,6 +314,10 @@ export function parseVisualReviewSession(raw: unknown): VisualReviewSessionDTO |
     ? r.pins.map(parseVisualPinComment).filter((p): p is VisualPinCommentDTO => p !== null)
     : [];
   const lastSubmission = parseVisualReviewSubmission(r.lastSubmission);
+  const targetKind: VisualReviewTargetKind =
+    r.targetKind === "dir" ? "dir" : r.targetKind === "nsh" ? "nsh" : "url";
+  const nshMode: VisualReviewNshMode | null =
+    r.nshMode === "native" || r.nshMode === "web" ? r.nshMode : null;
   return {
     id,
     conversationKey,
@@ -272,9 +328,17 @@ export function parseVisualReviewSession(raw: unknown): VisualReviewSessionDTO |
     taskCardCode: typeof r.taskCardCode === "string" ? r.taskCardCode : null,
     taskCardTitle: typeof r.taskCardTitle === "string" ? r.taskCardTitle : null,
     title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : proxyUrl,
-    targetKind: r.targetKind === "dir" ? "dir" : "url",
+    targetKind,
     targetUrl: typeof r.targetUrl === "string" ? r.targetUrl : null,
     targetDir: typeof r.targetDir === "string" ? r.targetDir : null,
+    ...(typeof r.targetNshDir === "string" ? { targetNshDir: r.targetNshDir } : {}),
+    ...(nshMode ? { nshMode } : {}),
+    ...(typeof r.nshEntry === "string" ? { nshEntry: r.nshEntry } : {}),
+    ...(typeof r.nshPort === "number" && Number.isFinite(r.nshPort) ? { nshPort: r.nshPort } : {}),
+    ...(typeof r.nshPid === "number" && Number.isFinite(r.nshPid) ? { nshPid: r.nshPid } : {}),
+    ...(typeof r.nshRunning === "boolean" ? { nshRunning: r.nshRunning } : {}),
+    ...(typeof r.nshCommand === "string" ? { nshCommand: r.nshCommand } : {}),
+    ...(typeof r.nshLastError === "string" ? { nshLastError: r.nshLastError } : {}),
     proxyUrl,
     proxyPort: typeof r.proxyPort === "number" && Number.isFinite(r.proxyPort) ? r.proxyPort : 0,
     status: r.status === "closed" ? "closed" : "active",
@@ -323,24 +387,13 @@ function sortSessions(list: readonly VisualReviewSessionDTO[]): VisualReviewSess
 }
 
 /**
- * Merges a `visualReview.submitted` summary (and any pin screenshot data URLs) into the
- * Composer draft without ever overwriting existing unsent user text or attachments.
+ * Extracts pin screenshot data URLs from a `VisualReviewSubmissionDTO` into Composer attachments
+ * without clobbering existing attachments.
  */
-export function buildVisualReviewComposerPayload(
-  submission: Pick<VisualReviewSubmissionDTO, "submissionId" | "summaryMd" | "pins">,
-  existingDraft: string,
+export function extractVisualReviewAttachments(
+  submission: Pick<VisualReviewSubmissionDTO, "submissionId" | "pins">,
   existingAttachments: readonly ChatAttachment[],
-): { text: string; attachments: ChatAttachment[] } {
-  const incoming = (submission.summaryMd ?? "").trim();
-  let nextText: string;
-  if (!incoming) {
-    nextText = existingDraft;
-  } else if (existingDraft.trim().length === 0) {
-    nextText = incoming;
-  } else {
-    nextText = `${existingDraft.trimEnd()}\n\n${incoming}`;
-  }
-
+): ChatAttachment[] {
   const seenIds = new Set(existingAttachments.map((a) => a.id));
   const attachments: ChatAttachment[] = [...existingAttachments];
   let addedShots = 0;
@@ -369,7 +422,79 @@ export function buildVisualReviewComposerPayload(
     addedShots += 1;
   }
 
-  return { text: nextText, attachments };
+  return attachments;
+}
+
+/**
+ * Converts a `VisualReviewSubmissionDTO` into a compact Composer Visual Review Capsule item
+ * so staged annotations live cleanly above the textarea instead of flooding raw Markdown into input.
+ */
+export function submissionToComposerVisualReviewCapsule(
+  submission: VisualReviewSubmissionDTO,
+): ComposerVisualReviewCapsuleItem {
+  const headingMatch = /^###\s+视觉批注汇总（\d+\s*条）\s*·\s*(.+)$/m.exec(submission.summaryMd ?? "");
+  const title =
+    submission.title?.trim() ||
+    headingMatch?.[1]?.trim() ||
+    submission.taskCardTitle?.trim() ||
+    submission.projectName?.trim() ||
+    submission.targetLabel ||
+    "视觉批注";
+  return {
+    id: `vrcap-${submission.submissionId}`,
+    submissionId: submission.submissionId,
+    sessionId: submission.sessionId,
+    title,
+    pinCount: Math.max(1, submission.pins?.length ?? 0),
+    summaryMd: submission.summaryMd.trim(),
+    targetKind: submission.targetKind,
+    targetLabel: submission.targetLabel,
+    ...(submission.projectName ? { projectName: submission.projectName } : {}),
+    ...(submission.taskCardCode ? { taskCardCode: submission.taskCardCode } : {}),
+    createdAt: submission.submittedAt || Date.now(),
+  };
+}
+
+/**
+ * Composes staged Composer visual review capsules with the base user message text right at Send time.
+ */
+export function composeMessageWithVisualReviews(
+  capsules: readonly Pick<ComposerVisualReviewCapsuleItem, "summaryMd">[],
+  baseMessageText: string,
+): string {
+  const blocks = capsules
+    .map((c) => c.summaryMd.trim())
+    .filter((s) => s.length > 0);
+  if (blocks.length === 0) return baseMessageText;
+  const joinedBlocks = blocks.join("\n\n");
+  const trimmedBase = baseMessageText.trim();
+  if (!trimmedBase) return joinedBlocks;
+  return `${baseMessageText.trimEnd()}\n\n${joinedBlocks}`;
+}
+
+/**
+ * Merges a `visualReview.submitted` summary (and any pin screenshot data URLs) into the
+ * Composer draft without ever overwriting existing unsent user text or attachments.
+ */
+export function buildVisualReviewComposerPayload(
+  submission: Pick<VisualReviewSubmissionDTO, "submissionId" | "summaryMd" | "pins">,
+  existingDraft: string,
+  existingAttachments: readonly ChatAttachment[],
+): { text: string; attachments: ChatAttachment[] } {
+  const incoming = (submission.summaryMd ?? "").trim();
+  let nextText: string;
+  if (!incoming) {
+    nextText = existingDraft;
+  } else if (existingDraft.trim().length === 0) {
+    nextText = incoming;
+  } else {
+    nextText = `${existingDraft.trimEnd()}\n\n${incoming}`;
+  }
+
+  return {
+    text: nextText,
+    attachments: extractVisualReviewAttachments(submission, existingAttachments),
+  };
 }
 
 /**
@@ -518,10 +643,22 @@ export function createVisualReviewController(deps: VisualReviewControllerDeps) {
       const demoTargets: VisualReviewDiscoveredTargetDTO[] = cleanRoot
         ? [
             {
+              label: "apps/desktop",
+              relativePath: "apps/desktop",
+              dirPath: `${cleanRoot}${sep}apps${sep}desktop`,
+              kind: "nsh_app",
+              launchMode: "nsh_hot",
+              entryFile: "App.tsx",
+              nshAppName: projLabel,
+              suggestedTitle: `${projLabel} · apps/desktop`,
+              updatedAt: now + 500,
+            },
+            {
               label: "apps/website",
               relativePath: "apps/website",
               dirPath: `${cleanRoot}${sep}apps${sep}website`,
               kind: "static",
+              launchMode: "browser_proxy",
               suggestedTitle: `${projLabel} · apps/website`,
               updatedAt: now,
             },
@@ -530,6 +667,7 @@ export function createVisualReviewController(deps: VisualReviewControllerDeps) {
               relativePath: "dist/web",
               dirPath: `${cleanRoot}${sep}dist${sep}web`,
               kind: "nsh_web",
+              launchMode: "browser_proxy",
               suggestedTitle: `${projLabel} · dist/web`,
               updatedAt: now - 1000,
             },
@@ -597,6 +735,10 @@ export function createVisualReviewController(deps: VisualReviewControllerDeps) {
     const params: Record<string, unknown> = {
       ...(input.targetUrl?.trim() ? { targetUrl: input.targetUrl.trim() } : {}),
       ...(input.targetDir?.trim() ? { targetDir: input.targetDir.trim() } : {}),
+      ...(input.targetNshDir?.trim() ? { targetNshDir: input.targetNshDir.trim() } : {}),
+      ...(input.nshEntry?.trim() ? { nshEntry: input.nshEntry.trim() } : {}),
+      ...(input.nshMode ? { nshMode: input.nshMode } : {}),
+      ...(input.browserMode ? { browserMode: input.browserMode } : {}),
       conversationKey,
       ...(projectId ? { projectId } : {}),
       ...(projectName ? { projectName } : {}),
@@ -613,16 +755,27 @@ export function createVisualReviewController(deps: VisualReviewControllerDeps) {
     if (deps.isDemoMode()) {
       deps.onDemoRpc?.("visualReview.open", params);
       const now = Date.now();
-      const targetKind: VisualReviewTargetKind = input.targetDir?.trim() ? "dir" : "url";
+      const targetKind: VisualReviewTargetKind = input.targetNshDir?.trim()
+        ? "nsh"
+        : input.targetDir?.trim()
+          ? "dir"
+          : "url";
       const targetUrl = targetKind === "url" ? (input.targetUrl?.trim() ?? null) : null;
       const targetDir = targetKind === "dir" ? (input.targetDir?.trim() ?? null) : null;
+      const targetNshDir = targetKind === "nsh" ? (input.targetNshDir?.trim() ?? null) : null;
+      const nshMode: VisualReviewNshMode | null =
+        targetKind === "nsh" ? (input.nshMode === "web" ? "web" : "native") : null;
       const existing = untracked(sessions).find(
         (s) =>
           s.status === "active" &&
           (s.projectId ?? null) === (projectId ?? null) &&
           (s.taskCardId ?? null) === taskCardId &&
           s.targetKind === targetKind &&
-          (targetKind === "url" ? s.targetUrl === targetUrl : s.targetDir === targetDir),
+          (targetKind === "url"
+            ? s.targetUrl === targetUrl
+            : targetKind === "nsh"
+              ? s.targetNshDir === targetNshDir && (s.nshMode ?? "native") === nshMode
+              : s.targetDir === targetDir),
       );
       if (existing) {
         const refreshed: VisualReviewSessionDTO = {
@@ -631,7 +784,9 @@ export function createVisualReviewController(deps: VisualReviewControllerDeps) {
           projectName: projectName ?? existing.projectName ?? null,
           taskCardCode: taskCardCode ?? existing.taskCardCode ?? null,
           taskCardTitle: taskCardTitle ?? existing.taskCardTitle ?? null,
-          browserAppLaunched: shouldOpenWindow ? true : existing.browserAppLaunched,
+          browserAppLaunched:
+            shouldOpenWindow && targetKind !== "nsh" ? true : existing.browserAppLaunched,
+          ...(targetKind === "nsh" && shouldOpenWindow ? { nshRunning: true } : {}),
           updatedAt: now,
         };
         upsertSession(refreshed);
@@ -649,16 +804,34 @@ export function createVisualReviewController(deps: VisualReviewControllerDeps) {
         taskCardTitle,
         title:
           input.title?.trim() ||
-          (targetKind === "url" ? `预览 ${targetUrl ?? "localhost"}` : `预览 ${targetDir ?? "dist"}`),
+          (targetKind === "url"
+            ? `预览 ${targetUrl ?? "localhost"}`
+            : targetKind === "nsh"
+              ? `NSH 热预览 · ${targetNshDir ?? "app"}`
+              : `预览 ${targetDir ?? "dist"}`),
         targetKind,
         targetUrl,
         targetDir,
+        ...(targetNshDir ? { targetNshDir } : {}),
+        ...(nshMode ? { nshMode } : {}),
+        ...(input.nshEntry?.trim() ? { nshEntry: input.nshEntry.trim() } : {}),
+        ...(targetKind === "nsh"
+          ? {
+              nshPort: port,
+              nshPid: shouldOpenWindow ? 12000 + demoSeq : null,
+              nshRunning: shouldOpenWindow || nshMode === "web",
+              nshCommand: `nsh dev --target ${nshMode === "web" ? "web" : "windows"} --port ${port} --auto-reload`,
+            }
+          : {}),
         proxyUrl: `http://127.0.0.1:${port}/`,
         proxyPort: port,
         status: "active",
         autoSendToConversation: Boolean(input.autoSendToConversation),
-        browserAppLaunched: shouldOpenWindow,
-        browserCommand: shouldOpenWindow ? "msedge --app" : null,
+        browserAppLaunched: shouldOpenWindow && (targetKind !== "nsh" || nshMode === "web"),
+        browserCommand:
+          shouldOpenWindow && (targetKind !== "nsh" || nshMode === "web")
+            ? `start "" http://127.0.0.1:${port}/`
+            : null,
         pinCount: 0,
         pins: [],
         lastSubmission: null,

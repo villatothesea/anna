@@ -27,6 +27,146 @@ export const MAX_RETAINED_TRACES = 2_000;
 export const MAX_RETAINED_TURNS = 2_000;
 const TRIM_EVERY_WRITES = 100;
 
+/** Max UTF-8 byte length for any individual string field stored inside `agent_traces.item_json`. */
+export const MAX_TRACE_FIELD_BYTES = 8 * 1024;
+export const TRACE_TRUNCATION_SUFFIX = "\n...[truncated]";
+const MAX_TRACE_SANITIZE_DEPTH = 8;
+
+function sliceUtf8BufferClean(buf: Buffer, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (buf.byteLength <= maxBytes) return buf.toString("utf8");
+  let end = maxBytes;
+  // Back off any partial multi-byte UTF-8 sequence (continuation bytes 10xxxxxx)
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end).toString("utf8");
+}
+
+/**
+ * Truncates a string to at most `maxBytes` UTF-8 bytes without splitting multi-byte
+ * UTF-8 characters or UTF-16 surrogate pairs, appending `suffix` when truncated.
+ */
+export function truncateTraceFieldUtf8(
+  value: string,
+  maxBytes = MAX_TRACE_FIELD_BYTES,
+  suffix = TRACE_TRUNCATION_SUFFIX,
+): string {
+  if (maxBytes <= 0) return "";
+  // Fast O(1) path: every UTF-16 code unit encodes to at most 3 UTF-8 bytes
+  // (surrogate pairs are 2 code units → 4 bytes = 2 bytes/unit).
+  if (value.length * 3 <= maxBytes) return value;
+  const buf = Buffer.from(value, "utf8");
+  if (buf.byteLength <= maxBytes) return value;
+  const suffixBytes = Buffer.byteLength(suffix, "utf8");
+  if (suffixBytes >= maxBytes) {
+    return sliceUtf8BufferClean(Buffer.from(suffix, "utf8"), maxBytes);
+  }
+  const contentBudget = maxBytes - suffixBytes;
+  return `${sliceUtf8BufferClean(buf, contentBudget)}${suffix}`;
+}
+
+function sanitizeTraceValue(
+  value: unknown,
+  maxFieldBytes: number,
+  depth: number,
+  seen: WeakSet<object>,
+): unknown {
+  if (typeof value === "string") {
+    return truncateTraceFieldUtf8(value, maxFieldBytes);
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  if (depth >= MAX_TRACE_SANITIZE_DEPTH) {
+    try {
+      return truncateTraceFieldUtf8(JSON.stringify(value), maxFieldBytes);
+    } catch {
+      return "[Truncated]";
+    }
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      let changed = false;
+      const out = new Array<unknown>(value.length);
+      for (let i = 0; i < value.length; i++) {
+        const prev = value[i];
+        const next = sanitizeTraceValue(prev, maxFieldBytes, depth + 1, seen);
+        if (next !== prev) changed = true;
+        out[i] = next;
+      }
+      return changed ? out : value;
+    }
+    const obj = value as Record<string, unknown>;
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(obj)) {
+      const prev = obj[key];
+      const next = sanitizeTraceValue(prev, maxFieldBytes, depth + 1, seen);
+      if (next !== prev) changed = true;
+      out[key] = next;
+    }
+    return changed ? out : value;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
+ * Sanitizes an `AgentTraceItemDTO` (including any extra runtime fields such as `output`,
+ * `content`, `error`, `result`, `detail`, `args`) so every single string field is bounded
+ * to `maxFieldBytes` (default 8 KiB) while keeping the object structure valid.
+ */
+export function sanitizeTraceItemForStorage<T extends AgentTraceItemDTO>(
+  item: T,
+  maxFieldBytes = MAX_TRACE_FIELD_BYTES,
+): T {
+  return sanitizeTraceValue(item, maxFieldBytes, 0, new WeakSet()) as T;
+}
+
+/**
+ * Serializes a trace item for `agent_traces.item_json` with ≤8 KiB per-field UTF-8
+ * truncation protection, guaranteed to return valid JSON.
+ */
+export function serializeTraceItemJson(
+  item: AgentTraceItemDTO,
+  maxFieldBytes = MAX_TRACE_FIELD_BYTES,
+): string {
+  const sanitized = sanitizeTraceItemForStorage(item, maxFieldBytes);
+  try {
+    return JSON.stringify(sanitized);
+  } catch {
+    const fallback: AgentTraceItemDTO = {
+      id: truncateTraceFieldUtf8(String(item.id ?? ""), maxFieldBytes),
+      turnId: truncateTraceFieldUtf8(String(item.turnId ?? ""), maxFieldBytes),
+      ts: typeof item.ts === "number" && Number.isFinite(item.ts) ? item.ts : Date.now(),
+      kind: item.kind,
+      title: truncateTraceFieldUtf8(String(item.title ?? item.kind ?? ""), maxFieldBytes),
+      ...(typeof item.toolName === "string"
+        ? { toolName: truncateTraceFieldUtf8(item.toolName, maxFieldBytes) }
+        : {}),
+      ...(typeof item.args === "string"
+        ? { args: truncateTraceFieldUtf8(item.args, maxFieldBytes) }
+        : {}),
+      ...(typeof item.detail === "string"
+        ? { detail: truncateTraceFieldUtf8(item.detail, maxFieldBytes) }
+        : {}),
+      ...(typeof item.result === "string"
+        ? { result: truncateTraceFieldUtf8(item.result, maxFieldBytes) }
+        : {}),
+      ...(item.status ? { status: item.status } : {}),
+      ...(typeof item.durationMs === "number" && Number.isFinite(item.durationMs)
+        ? { durationMs: item.durationMs }
+        : {}),
+    };
+    return JSON.stringify(fallback);
+  }
+}
+
 interface AgentTraceRow {
   seq: number;
   turn_id: string;
@@ -261,7 +401,7 @@ export class AgentTraceRepo {
       scope.projectId,
       item.kind,
       item.ts,
-      JSON.stringify(item),
+      serializeTraceItemJson(item),
     );
     this.writes++;
     if (this.writes % TRIM_EVERY_WRITES === 0) this.trim();
@@ -284,7 +424,7 @@ export class AgentTraceRepo {
           scope.projectId,
           item.kind,
           item.ts,
-          JSON.stringify(item),
+          serializeTraceItemJson(item),
         );
       }
     });
@@ -416,6 +556,26 @@ export class AgentTraceRepo {
           .query("SELECT * FROM agent_traces WHERE item_id = ? ORDER BY seq DESC LIMIT 1")
           .get(id) as AgentTraceRow | null);
     return row ? mapEntry(row) : null;
+  }
+
+  /** Lists all persisted trace items for a specific turn (ascending execution order). */
+  public listItemsByTurn(turnId: string, limit = 200): AgentTraceItemDTO[] {
+    const rows = this.sqlite.db
+      .query("SELECT * FROM agent_traces WHERE turn_id = ? ORDER BY seq ASC LIMIT ?")
+      .all(turnId, Math.max(1, Math.min(500, Math.floor(limit)))) as AgentTraceRow[];
+    return rows.map((r) => mapEntry(r).item);
+  }
+
+  /** Returns the most recent turn ID recorded for a given scope (e.g. a Worker `subAgentId`). */
+  public getLatestTurnIdForScope(scopeId: string): string | null {
+    const row = this.sqlite.db
+      .query("SELECT turn_id FROM agent_turns WHERE scope_id = ? ORDER BY started_at DESC LIMIT 1")
+      .get(scopeId) as { turn_id: string } | null;
+    if (row?.turn_id) return row.turn_id;
+    const traceRow = this.sqlite.db
+      .query("SELECT turn_id FROM agent_traces WHERE scope_id = ? ORDER BY seq DESC LIMIT 1")
+      .get(scopeId) as { turn_id: string } | null;
+    return traceRow?.turn_id ?? null;
   }
 
   /** Newest first. `beforeTs` pages backwards (items with `ts < beforeTs`). Complete rows. */

@@ -177,6 +177,7 @@ export class CodexCliDriver implements AgentTurnDriver {
       req.processRegistry.attach(turnGuardKey, proc.pid);
 
       let aborted = false;
+      let stdoutReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       const onAbort = () => {
         aborted = true;
         try {
@@ -184,6 +185,8 @@ export class CodexCliDriver implements AgentTurnDriver {
         } catch {
           // ignore
         }
+        void req.processRegistry.kill(turnGuardKey).catch(() => {});
+        void stdoutReader?.cancel().catch(() => {});
       };
       req.signal?.addEventListener("abort", onAbort, { once: true });
       if (req.signal?.aborted) onAbort();
@@ -225,7 +228,6 @@ export class CodexCliDriver implements AgentTurnDriver {
       const decoder = new TextDecoder();
       let buf = "";
       const tracer = new CodexTraceExtractor();
-      let stdoutReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       const parseCallbacks = {
         onSession: (sid: string) => {
           sessionId = sid;
@@ -325,7 +327,9 @@ export class CodexCliDriver implements AgentTurnDriver {
         },
       });
       req.processRegistry.untrack(req.processGuardKey, proc.pid);
-      if (!resultDrainTimedOut) {
+      if (aborted) {
+        await req.processRegistry.kill(turnGuardKey).catch(() => {});
+      } else if (!resultDrainTimedOut) {
         req.processRegistry.untrack(turnGuardKey, proc.pid);
       }
       req.signal?.removeEventListener("abort", onAbort);

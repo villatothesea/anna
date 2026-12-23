@@ -324,7 +324,7 @@ describe("T93: annad Bun P0+P1 memory optimizations & orphan parent watchdog", (
         channel: "project",
         projectId,
         senderKind: "human",
-        senderName: "Alex",
+        senderName: "VILLA",
         contentMd: "hello proj",
       });
       const recent1 = env.daemon.repos.messages.listRecentByProject([projectId], 5, ["human"]);

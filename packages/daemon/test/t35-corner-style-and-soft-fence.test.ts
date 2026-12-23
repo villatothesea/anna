@@ -71,7 +71,7 @@ describe("T35: cornerStyle persistence & soft-fence sub-agent system prompt", ()
       globalMemory: [],
       projectMemory: [],
       upstreamHandoffs: [],
-      userName: "Alex",
+      userName: "VILLA",
     });
 
     expect(prompt).toContain("软围栏建议");

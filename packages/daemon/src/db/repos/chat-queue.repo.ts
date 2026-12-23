@@ -149,6 +149,7 @@ export class ChatQueueRepo {
       ...(mentions.length > 0 ? { mentions } : {}),
       ...(sidechatContext ? { sidechatContext } : {}),
       mode: row.mode,
+      ...(row.mode === "queue" && row.ord < 0 ? { prioritized: true } : {}),
       routedFrom: row.routed_from ?? null,
       createdAt: row.created_at,
     };

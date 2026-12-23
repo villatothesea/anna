@@ -8,9 +8,22 @@ import type {
   PortableUpgradeRequestMode,
   SystemUpdateStatusDTO,
 } from "@anna/shared";
-import { AnnaRpcError, JSON_RPC_ERRORS, resolvePortableUpgradeApplyMode } from "@anna/shared";
+import {
+  ANNA_APP_VERSION,
+  AnnaRpcError,
+  JSON_RPC_ERRORS,
+  resolvePortableUpgradeApplyMode,
+} from "@anna/shared";
+import { isVersionNewer } from "../cli-supply/cli-update-service.ts";
 import type { EventJournal } from "../db/event-journal.ts";
 import { execGit } from "../worktree/git.ts";
+
+export const GITHUB_RELEASES_LATEST_API_URL =
+  "https://api.github.com/repos/villatothesea/anna/releases/latest";
+export const GITHUB_RELEASES_PAGE_URL =
+  "https://github.com/villatothesea/anna/releases/latest";
+export const GITHUB_UPDATE_TIMEOUT_MS = 6_000;
+export const GITHUB_UPDATE_CACHE_TTL_MS = 15 * 60_000;
 
 export const REQUIRED_PORTABLE_FILES = [
   "ANNA.exe",
@@ -39,6 +52,11 @@ export type UpgradeSpawnExecutor = (input: {
   prebuiltDir: string;
 }) => void;
 
+export type UpdateFetchFn = (
+  input: string | URL | Request,
+  init?: RequestInit,
+) => Promise<Response>;
+
 export interface UpdateServiceOptions {
   journal: EventJournal;
   /** Optional explicit path to build-meta.json (tests override this instead of env / execPath). */
@@ -51,6 +69,20 @@ export interface UpdateServiceOptions {
   getActiveTurnCount?: () => number;
   /** Optional hook toggled while a `when_idle` upgrade is waiting for active turns to drain. */
   onDrainBarrierChanged?: (active: boolean) => void;
+  /** Current running application version for GitHub Releases comparison (defaults to ANNA_APP_VERSION). */
+  currentVersion?: string;
+  /** Optional fetch implementation override for GitHub Releases checks (used by unit tests). */
+  fetchFn?: UpdateFetchFn;
+  /** Optional GitHub Releases latest API URL override. */
+  githubReleasesUrl?: string;
+  /** Timeout in ms for GitHub Releases API checks (default 6000ms). */
+  githubTimeoutMs?: number;
+  /** Cache TTL in ms for non-forced GitHub Releases API checks (default 15 minutes). */
+  githubCacheTtlMs?: number;
+  /** Optional platform override for release asset matching (defaults to `process.platform`). */
+  platform?: NodeJS.Platform;
+  /** Optional architecture override for release asset matching (defaults to `process.arch`). */
+  arch?: string;
 }
 
 export interface TriggerUpdateResult {
@@ -86,6 +118,104 @@ const UNSUPPORTED_STATUS: SystemUpdateStatusDTO = {
   prebuiltAt: null,
   repoHeadCommit: null,
 };
+
+/** Accepts only HTTPS links pointing to `github.com` release pages/assets. */
+export function isSafeGithubReleaseUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && parsed.hostname === "github.com";
+  } catch {
+    return false;
+  }
+}
+
+interface GithubReleaseAssetLike {
+  name?: unknown;
+  browser_download_url?: unknown;
+}
+
+/**
+ * Picks the best matching downloadable release asset URL for the given OS/arch.
+ * Returns `null` when no suitable asset is present.
+ */
+export function pickGithubReleaseAssetUrl(
+  assets: unknown,
+  targetPlatform: string = process.platform,
+  targetArch: string = process.arch,
+): string | null {
+  if (!Array.isArray(assets) || assets.length === 0) return null;
+
+  const isWin = targetPlatform === "win32";
+  const isMac = targetPlatform === "darwin";
+  const isLinux = targetPlatform === "linux";
+  const isArm64 = targetArch === "arm64" || targetArch === "aarch64";
+  const isX64 = targetArch === "x64" || targetArch === "x86_64" || targetArch === "amd64";
+
+  let bestUrl: string | null = null;
+  let bestScore = -1;
+
+  for (const item of assets as GithubReleaseAssetLike[]) {
+    if (!item || typeof item.name !== "string") continue;
+    const url = item.browser_download_url;
+    if (!isSafeGithubReleaseUrl(url)) continue;
+
+    const name = item.name.trim().toLowerCase();
+    // Skip non-installer metadata files
+    if (/\.(sha256|sha512|sig|asc|txt|md|json|yml|yaml|blockmap)$/i.test(name)) continue;
+
+    const mentionsWin = /(?:^|[-_.])(win|win32|win64|windows)(?:[-_.]|$)/.test(name) || /\.(exe|msi)$/.test(name);
+    const mentionsMac = /(?:^|[-_.])(mac|macos|darwin|osx)(?:[-_.]|$)/.test(name) || /\.dmg$/.test(name);
+    const mentionsLinux = /(?:^|[-_.])linux(?:[-_.]|$)/.test(name) || /\.(appimage|deb|rpm)$/.test(name);
+
+    // Reject assets explicitly targeting a different OS
+    if (isWin && (mentionsMac || mentionsLinux)) continue;
+    if (isMac && (mentionsWin || mentionsLinux)) continue;
+    if (isLinux && (mentionsWin || mentionsMac)) continue;
+
+    const mentionsArm64 = /(?:^|[-_.])(arm64|aarch64)(?:[-_.]|$)/.test(name);
+    const mentionsX64 = /(?:^|[-_.])(x64|x86_64|amd64)(?:[-_.]|$)/.test(name);
+
+    // Reject assets explicitly targeting a different CPU architecture
+    if (isArm64 && mentionsX64 && !mentionsArm64) continue;
+    if (isX64 && mentionsArm64 && !mentionsX64) continue;
+
+    let score = 0;
+    if (isWin) {
+      if (mentionsWin) score += 20;
+      if (name.endsWith(".exe")) score += 10;
+      else if (name.endsWith(".msi")) score += 9;
+      else if (name.endsWith(".zip")) score += 7;
+      else continue;
+    } else if (isMac) {
+      if (mentionsMac) score += 20;
+      if (name.endsWith(".dmg")) score += 10;
+      else if (name.endsWith(".zip")) score += 7;
+      else continue;
+    } else if (isLinux) {
+      if (mentionsLinux) score += 20;
+      if (name.endsWith(".appimage")) score += 10;
+      else if (name.endsWith(".deb")) score += 9;
+      else if (name.endsWith(".tar.gz") || name.endsWith(".tgz")) score += 7;
+      else if (name.endsWith(".zip")) score += 5;
+      else continue;
+    } else {
+      continue;
+    }
+
+    if (isArm64 && mentionsArm64) score += 5;
+    if (isX64 && mentionsX64) score += 5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = url.trim();
+    }
+  }
+
+  return bestUrl;
+}
 
 /**
  * Deterministic SHA-256 over a sorted list of relative POSIX file paths inside `baseDir`:
@@ -380,8 +510,16 @@ export class UpdateService {
   private readonly spawnUpgrade: UpgradeSpawnExecutor;
   private readonly getActiveTurnCount: () => number;
   private readonly onDrainBarrierChanged?: (active: boolean) => void;
+  private readonly currentVersion: string;
+  private readonly fetchFn: UpdateFetchFn;
+  private readonly githubReleasesUrl: string;
+  private readonly githubTimeoutMs: number;
+  private readonly githubCacheTtlMs: number;
+  private readonly platform: NodeJS.Platform;
+  private readonly arch: string;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private lastBroadcastCommit: string | null = null;
+  private lastBroadcastKey: string | null = null;
+  private githubCache: { status: SystemUpdateStatusDTO; fetchedAt: number } | null = null;
   private updating = false;
   private updatingStartedAt = 0;
   private statusEpoch = 0;
@@ -396,6 +534,13 @@ export class UpdateService {
     this.spawnUpgrade = options.spawnUpgrade ?? defaultDetachedUpgradeSpawner;
     this.getActiveTurnCount = options.getActiveTurnCount ?? (() => 0);
     this.onDrainBarrierChanged = options.onDrainBarrierChanged;
+    this.currentVersion = (options.currentVersion ?? ANNA_APP_VERSION).trim() || ANNA_APP_VERSION;
+    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.githubReleasesUrl = options.githubReleasesUrl ?? GITHUB_RELEASES_LATEST_API_URL;
+    this.githubTimeoutMs = options.githubTimeoutMs ?? GITHUB_UPDATE_TIMEOUT_MS;
+    this.githubCacheTtlMs = options.githubCacheTtlMs ?? GITHUB_UPDATE_CACHE_TTL_MS;
+    this.platform = options.platform ?? process.platform;
+    this.arch = options.arch ?? process.arch;
   }
 
   /**
@@ -460,6 +605,9 @@ export class UpdateService {
           ...(typeof raw.uiHash === "string" && raw.uiHash.trim().length > 0
             ? { uiHash: raw.uiHash.trim() }
             : {}),
+          ...(raw.releaseChannel === "public" || raw.releaseChannel === "local"
+            ? { releaseChannel: raw.releaseChannel }
+            : {}),
         };
       }
     } catch {
@@ -485,12 +633,17 @@ export class UpdateService {
     return resolve(meta.sourceRepoPath, "dist", "portable-ready");
   }
 
-  /** Starts periodic 60s update checks (plus an immediate non-blocking startup check). */
+  /** Starts periodic 60s local checks (or a single non-blocking GitHub Releases check when no local source exists). */
   public start(intervalMs = 60_000): void {
     this.stop();
     this.stopped = false;
-    if (!this.readBuildMeta()) return;
+    if (process.env.ANNA_DEV_MODE === "1") return;
+    const meta = this.readBuildMeta();
+    const hasLocalSource = Boolean(
+      meta && (existsSync(this.resolvePrebuiltDir(meta)) || existsSync(meta.sourceRepoPath)),
+    );
     void this.checkStatus(false).catch(() => {});
+    if (!hasLocalSource) return;
     this.timer = setInterval(() => {
       void this.checkStatus(false).catch(() => {});
     }, intervalMs);
@@ -535,11 +688,18 @@ export class UpdateService {
   private async computeStatus(forceBroadcast: boolean): Promise<SystemUpdateStatusDTO> {
     const epoch = this.statusEpoch;
     if (process.env.ANNA_DEV_MODE === "1") {
-      return { ...UNSUPPORTED_STATUS };
+      return { ...UNSUPPORTED_STATUS, currentVersion: this.currentVersion };
     }
     const meta = this.readBuildMeta();
     if (!meta) {
-      return { ...UNSUPPORTED_STATUS };
+      return this.checkGithubRelease(forceBroadcast, epoch, null);
+    }
+
+    const prebuiltDir = this.resolvePrebuiltDir(meta);
+    const hasLocalPrebuiltDir = existsSync(prebuiltDir);
+    const hasLocalSourceRepo = existsSync(meta.sourceRepoPath);
+    if (!hasLocalPrebuiltDir && !hasLocalSourceRepo) {
+      return this.checkGithubRelease(forceBroadcast, epoch, meta);
     }
 
     // Recover from a crashed/aborted external upgrade script so `updating` never wedges forever
@@ -548,9 +708,8 @@ export class UpdateService {
       this.updatingStartedAt = 0;
     }
 
-    const prebuiltDir = this.resolvePrebuiltDir(meta);
     const prebuilt = inspectPrebuiltPortable(prebuiltDir);
-    const hasRepo = existsSync(meta.sourceRepoPath);
+    const hasRepo = hasLocalSourceRepo;
 
     let repoHeadCommit: string | null = null;
     if (hasRepo) {
@@ -584,6 +743,7 @@ export class UpdateService {
     const status: SystemUpdateStatusDTO = {
       supported: true,
       available,
+      source: "local",
       updating: this.updating,
       queuedUntilIdle: this.queuedUpgrade !== null,
       activeTurnCount,
@@ -593,6 +753,7 @@ export class UpdateService {
       latestSubject,
       sourceRepoPath: meta.sourceRepoPath,
       installDir: meta.installDir,
+      currentVersion: this.currentVersion,
       prebuiltReady: prebuilt.ready,
       prebuiltDir,
       prebuiltCommit: prebuilt.prebuiltCommit,
@@ -605,15 +766,16 @@ export class UpdateService {
       return status;
     }
 
-    if (available && latestCommit && (forceBroadcast || this.lastBroadcastCommit !== latestCommit)) {
-      this.lastBroadcastCommit = latestCommit;
+    const broadcastKey = latestCommit ? `local:${latestCommit}` : null;
+    if (available && broadcastKey && (forceBroadcast || this.lastBroadcastKey !== broadcastKey)) {
+      this.lastBroadcastKey = broadcastKey;
       this.journal.emitTransient({
         type: "system.updateAvailable",
         payload: status,
       });
     } else if (!available) {
-      const hadUpdate = this.lastBroadcastCommit !== null;
-      this.lastBroadcastCommit = null;
+      const hadUpdate = this.lastBroadcastKey !== null;
+      this.lastBroadcastKey = null;
       if (forceBroadcast || hadUpdate) {
         this.journal.emitTransient({
           type: "system.updateAvailable",
@@ -623,6 +785,129 @@ export class UpdateService {
     }
 
     return status;
+  }
+
+  /**
+   * Track 2 fallback for open-source users without a local `dist/portable-ready` source tree:
+   * queries GitHub Releases `/releases/latest` with timeout and degrades silently on errors.
+   */
+  private async checkGithubRelease(
+    forceBroadcast: boolean,
+    epoch: number,
+    meta: BuildMetaDTO | null,
+  ): Promise<SystemUpdateStatusDTO> {
+    if (
+      !forceBroadcast &&
+      this.githubCache &&
+      Date.now() - this.githubCache.fetchedAt < this.githubCacheTtlMs
+    ) {
+      return this.githubCache.status;
+    }
+
+    const fallbackStatus: SystemUpdateStatusDTO = {
+      ...UNSUPPORTED_STATUS,
+      source: "github",
+      currentCommit: meta?.buildCommit ?? null,
+      installDir: meta?.installDir ?? null,
+      currentVersion: this.currentVersion,
+    };
+
+    if (typeof this.fetchFn !== "function") {
+      return fallbackStatus;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, this.githubTimeoutMs);
+
+    try {
+      const res = await this.fetchFn(this.githubReleasesUrl, {
+        method: "GET",
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "ANNA-Desktop",
+        },
+        signal: controller.signal,
+      });
+
+      if (!res || !res.ok) {
+        return fallbackStatus;
+      }
+
+      const data = (await res.json()) as {
+        tag_name?: unknown;
+        name?: unknown;
+        html_url?: unknown;
+        assets?: unknown;
+      };
+
+      const rawTag = typeof data?.tag_name === "string" ? data.tag_name.trim() : "";
+      if (!rawTag) {
+        return fallbackStatus;
+      }
+
+      const rawName = typeof data?.name === "string" ? data.name.trim() : "";
+      const latestSubject = rawName && rawName !== rawTag ? rawName : null;
+      const releaseUrl = isSafeGithubReleaseUrl(data?.html_url)
+        ? data.html_url.trim()
+        : GITHUB_RELEASES_PAGE_URL;
+      const downloadUrl = pickGithubReleaseAssetUrl(data?.assets, this.platform, this.arch);
+      const available = isVersionNewer(this.currentVersion, rawTag);
+
+      const status: SystemUpdateStatusDTO = {
+        supported: true,
+        available,
+        source: "github",
+        updating: false,
+        queuedUntilIdle: false,
+        activeTurnCount: 0,
+        currentCommit: meta?.buildCommit ?? null,
+        latestCommit: null,
+        latestSubject,
+        sourceRepoPath: null,
+        installDir: meta?.installDir ?? null,
+        currentVersion: this.currentVersion,
+        latestVersion: rawTag,
+        releaseUrl,
+        downloadUrl,
+        prebuiltReady: false,
+        prebuiltDir: null,
+        prebuiltCommit: null,
+        prebuiltAt: null,
+        repoHeadCommit: null,
+      };
+
+      if (epoch !== this.statusEpoch || this.stopped) {
+        return status;
+      }
+
+      this.githubCache = { status, fetchedAt: Date.now() };
+      const broadcastKey = `github:${rawTag}`;
+      if (available && (forceBroadcast || this.lastBroadcastKey !== broadcastKey)) {
+        this.lastBroadcastKey = broadcastKey;
+        this.journal.emitTransient({
+          type: "system.updateAvailable",
+          payload: status,
+        });
+      } else if (!available) {
+        const hadUpdate = this.lastBroadcastKey !== null;
+        this.lastBroadcastKey = null;
+        if (forceBroadcast || hadUpdate) {
+          this.journal.emitTransient({
+            type: "system.updateAvailable",
+            payload: status,
+          });
+        }
+      }
+
+      return status;
+    } catch {
+      // Network offline, DNS failure, timeout, or invalid JSON → silently degrade
+      return fallbackStatus;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -639,7 +924,8 @@ export class UpdateService {
       this.queuedUpgrade = null;
       this.onDrainBarrierChanged?.(false);
     }
-    this.lastBroadcastCommit = null;
+    this.lastBroadcastKey = null;
+    this.githubCache = null;
     this.inFlight = null;
     return this.checkStatus(true);
   }

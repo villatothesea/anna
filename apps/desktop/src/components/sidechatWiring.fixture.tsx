@@ -37,7 +37,7 @@ export default function SidechatWiringFixture() {
       protocol: 1,
       icon: { kind: "builtin", name: "widget" },
       description: "Interactive geometry canvas with SideChat anchor",
-      capabilities: ["canvas", "storage", "bus", "sidechat"],
+      capabilities: ["canvas", "storage", "bus", "sidechat", "window"],
       entry: { kind: "builtin" },
     },
     mount(pluginHost) {
@@ -89,7 +89,7 @@ export default function SidechatWiringFixture() {
       protocol: 1,
       icon: { kind: "builtin", name: "widget" },
       description: "Freeform vector sketch plugin with SideChat anchor",
-      capabilities: ["canvas", "storage", "bus", "sidechat"],
+      capabilities: ["canvas", "storage", "bus", "sidechat", "window"],
       entry: { kind: "builtin" },
     },
     mount() {
@@ -239,7 +239,7 @@ export default function SidechatWiringFixture() {
   };
 
   const mockWindowBackend: PluginWindowBackend = {
-    available: () => false,
+    available: () => true,
     open() {},
     focus() {},
     close() {},

@@ -35,6 +35,7 @@ import annaLogoLight from "../assets/anna-logo-light.svg";
 import annaWordmarkDark from "../assets/anna-wordmark-dark.svg";
 import annaWordmarkLight from "../assets/anna-wordmark-light.svg";
 import type { AnnaStore } from "../client/annaClient";
+import type { ImageLightboxItem } from "../client/types";
 import {
   formatFileVersionToken,
   getCachedWorkspaceBasenames,
@@ -80,6 +81,7 @@ import { t, type Locale } from "../i18n";
 import { HOVER_TRANSITION } from "../theme/motion";
 import { FONT_MONO, FONT_SANS, hexToRgba, type NordPalette, type ThemeMode, TYPE_SCALE, fs, lh } from "../theme/nord";
 import { openContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import { addImageToComposer } from "../client/composerBridge";
 import { FileTypeIcon, resolveFileTypeKind } from "./FileTypeIcon";
 import { SolarIcon } from "./Icons";
 import { InlineCanvasCard, resolveInlineCanvasLanguage } from "./canvas/InlineCanvasCard";
@@ -1172,6 +1174,7 @@ const enrichedMarkdownLruCache = new Map<
     extractedAudios: ExtractedInlineAudio[];
     extractedBareWebUrls: string[];
     frontmatter: ParsedMarkdownFrontmatter | null;
+    trailingUnclosedCode: TrailingUnclosedCodeFence | null;
   }
 >();
 let enrichedMdCacheHits = 0;
@@ -1477,6 +1480,60 @@ export function applySoftRevealToLastBlock(
   return block;
 }
 
+export interface TrailingUnclosedCodeFence {
+  language: string;
+  code: string;
+}
+
+export const STREAMING_UNCLOSED_CODE_BLOCK_ID = "__anna_streaming_unclosed__";
+
+/**
+ * Scans CommonMark fenced code blocks (``` or ~~~, >= 3 chars, up to 3 leading spaces) and
+ * returns the trailing unclosed fence's normalized language & body if the Markdown ends inside
+ * an open code block. Returns `null` as soon as the closing fence arrives.
+ */
+export function detectTrailingUnclosedCodeFence(markdown: string): TrailingUnclosedCodeFence | null {
+  if (!markdown) return null;
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let openFence: { char: "`" | "~"; len: number; language: string; bodyLines: string[] } | null =
+    null;
+
+  for (const line of lines) {
+    if (!openFence) {
+      const openMatch = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+      if (openMatch) {
+        const fence = openMatch[1]!;
+        const info = openMatch[2] ?? "";
+        if (fence[0] === "`" && info.includes("`")) continue;
+        const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+        openFence = {
+          char: fence[0] as "`" | "~",
+          len: fence.length,
+          language: lang,
+          bodyLines: [],
+        };
+      }
+      continue;
+    }
+
+    const closeRe =
+      openFence.char === "`"
+        ? new RegExp(`^ {0,3}\`{${openFence.len},}[ \\t]*$`)
+        : new RegExp(`^ {0,3}~{${openFence.len},}[ \\t]*$`);
+    if (closeRe.test(line)) {
+      openFence = null;
+    } else {
+      openFence.bodyLines.push(line);
+    }
+  }
+
+  if (!openFence) return null;
+  return {
+    language: openFence.language,
+    code: openFence.bodyLines.join("\n"),
+  };
+}
+
 /**
  * Parses Markdown via native `nsh/base` `TextView.parse` and enriches the AST so:
  * 1. Local file links `[name.html](file:///...)` / `[name.html](E:/...)` become interactive `fileLink` chips.
@@ -1513,6 +1570,7 @@ export function buildEnrichedMarkdownDocument(
   extractedAudios: ExtractedInlineAudio[];
   extractedBareWebUrls: string[];
   frontmatter: ParsedMarkdownFrontmatter | null;
+  trailingUnclosedCode: TrailingUnclosedCodeFence | null;
 } {
   const canUseLru =
     !options.streaming &&
@@ -1622,6 +1680,7 @@ export function buildEnrichedMarkdownDocument(
     raw: string,
     explicitLabel?: string,
     monospace?: boolean,
+    inTable?: boolean,
   ): TextViewInline => {
     const parsedRef = parseLocalFileReference(raw, options.basePath);
     const resolved = parsedRef.path;
@@ -1648,6 +1707,7 @@ export function buildEnrichedMarkdownDocument(
         ...(parsedRef.endLine !== undefined ? { endLine: String(parsedRef.endLine) } : {}),
         ...(parsedRef.fragment ? { fragment: parsedRef.fragment } : {}),
         ...(monospace ? { monospace: "true" } : {}),
+        ...(inTable ? { inTable: "true" } : {}),
       },
     };
   };
@@ -1694,6 +1754,7 @@ export function buildEnrichedMarkdownDocument(
     inlines: TextViewInline[],
     deferIncompleteTailToken = false,
     insideExternalLink = false,
+    inTable = false,
   ): TextViewInline[] => {
     const out: TextViewInline[] = [];
     for (let idx = 0; idx < inlines.length; idx += 1) {
@@ -1713,7 +1774,7 @@ export function buildEnrichedMarkdownDocument(
       if (node.type === "link") {
         if (isLocalFileReference(node.url)) {
           const label = inlinePlainText(node.content) || baseNameOf(stripFileUri(node.url));
-          out.push(makeFileLinkNode(node.url, label));
+          out.push(makeFileLinkNode(node.url, label, false, inTable));
         } else if (isWebUrl(node.url)) {
           const label = inlinePlainText(node.content);
           if (isBareWebLinkLabel(node.url, label) && isResolvablePublicWebUrl(node.url)) {
@@ -1733,9 +1794,9 @@ export function buildEnrichedMarkdownDocument(
             }
           }
           // Keep web link labels intact (never hijack `[index.html](https://...)` with a local fileLink chip)
-          out.push({ ...node, content: transformInlines(node.content, false, true) });
+          out.push({ ...node, content: transformInlines(node.content, false, true, inTable) });
         } else {
-          out.push({ ...node, content: transformInlines(node.content, false, true) });
+          out.push({ ...node, content: transformInlines(node.content, false, true, inTable) });
         }
         continue;
       }
@@ -1747,11 +1808,11 @@ export function buildEnrichedMarkdownDocument(
         }
         const trimmed = node.code.trim();
         if (isLocalFileReference(trimmed)) {
-          out.push(makeFileLinkNode(trimmed, trimmed, true));
+          out.push(makeFileLinkNode(trimmed, trimmed, true, inTable));
         } else if (options.resolveBareFile && isBareCodeFilename(trimmed)) {
           const matchedPath = options.resolveBareFile(trimmed);
           if (matchedPath) {
-            out.push(makeFileLinkNode(matchedPath, trimmed, true));
+            out.push(makeFileLinkNode(matchedPath, trimmed, true, inTable));
           } else {
             out.push(node);
           }
@@ -1786,7 +1847,7 @@ export function buildEnrichedMarkdownDocument(
           if (span.start > cursor) {
             pushTextWithHexColors(out, node.text.slice(cursor, span.start), false);
           }
-          out.push(makeFileLinkNode(span.resolvedPath ?? span.raw, span.raw));
+          out.push(makeFileLinkNode(span.resolvedPath ?? span.raw, span.raw, false, inTable));
           cursor = span.end;
         }
         if (cursor < node.text.length) {
@@ -1808,7 +1869,7 @@ export function buildEnrichedMarkdownDocument(
       ) {
         out.push({
           ...node,
-          content: transformInlines(node.content, isTrailingNode, insideExternalLink),
+          content: transformInlines(node.content, isTrailingNode, insideExternalLink, inTable),
         });
         continue;
       }
@@ -1848,9 +1909,9 @@ export function buildEnrichedMarkdownDocument(
     if (block.type === "table") {
       return {
         ...block,
-        head: block.head.map((c) => ({ ...c, content: transformInlines(c.content, false) })),
+        head: block.head.map((c) => ({ ...c, content: transformInlines(c.content, false, false, true) })),
         rows: block.rows?.map((r) =>
-          r.map((c) => ({ ...c, content: transformInlines(c.content, false) })),
+          r.map((c) => ({ ...c, content: transformInlines(c.content, false, false, true) })),
         ),
       };
     }
@@ -2083,6 +2144,18 @@ export function buildEnrichedMarkdownDocument(
     );
   }
 
+  const trailingUnclosedCode = options.streaming
+    ? detectTrailingUnclosedCodeFence(markdownBody)
+    : null;
+  if (trailingUnclosedCode && finalBlocks.length > 0) {
+    const lastIdx = finalBlocks.length - 1;
+    const tail = finalBlocks[lastIdx];
+    if (tail && tail.type === "codeBlock" && !tail.id) {
+      finalBlocks = [...finalBlocks];
+      finalBlocks[lastIdx] = { ...tail, id: STREAMING_UNCLOSED_CODE_BLOCK_ID };
+    }
+  }
+
   const doc: TextViewDocument = {
     blocks: finalBlocks,
     ...(parsed.footnotes
@@ -2095,7 +2168,15 @@ export function buildEnrichedMarkdownDocument(
       : {}),
   };
 
-  const result = { doc, extractedImages, extractedVideos, extractedAudios, extractedBareWebUrls, frontmatter };
+  const result = {
+    doc,
+    extractedImages,
+    extractedVideos,
+    extractedAudios,
+    extractedBareWebUrls,
+    frontmatter,
+    trailingUnclosedCode,
+  };
   if (lruKey !== null) {
     if (enrichedMarkdownLruCache.size >= ENRICHED_MD_CACHE_MAX) {
       const oldestKey = enrichedMarkdownLruCache.keys().next().value;
@@ -2788,7 +2869,7 @@ function FrontmatterEntryRows(props: {
 }
 
 /**
- * Restrained YAML Frontmatter properties card (light tinted card):
+ * Restrained YAML Frontmatter properties card (Obsidian / GitHub style):
  * light tinted surface + subtle 1px border, aligned mono keys & clean wrapped values.
  * Keeps rounded corners clip-free (C-050 zero-PushLayer rule).
  */
@@ -2929,13 +3010,22 @@ function CodeBlockCard(props: {
   );
 }
 
-export function buildFileLinkStyles(palette: NordPalette, compact = false) {
+export function buildFileLinkStyles(
+  palette: NordPalette,
+  compact = false,
+  options?: { inTable?: boolean },
+) {
+  const inTable = Boolean(options?.inTable);
   return {
     container: {
       ...HOVER_TRANSITION,
       flexDirection: "row" as const,
       alignItems: "center" as const,
       gap: compact ? 3 : 4,
+      minWidth: 0,
+      maxWidth: "100%" as const,
+      flexShrink: 1,
+      ...(inTable ? { overflow: "hidden" as const } : {}),
       backgroundColor: "transparent",
       cursor: "pointer" as const,
     },
@@ -2945,6 +3035,9 @@ export function buildFileLinkStyles(palette: NordPalette, compact = false) {
       lineHeight: lh(compact ? 16 : 20),
       color: palette.textBody,
       textDecorationLine: "underline" as const,
+      minWidth: 0,
+      flexShrink: 1,
+      ...(inTable ? { numberOfLines: 1 } : {}),
       cursor: "pointer" as const,
     },
   };
@@ -3001,6 +3094,7 @@ function FileLinkChip(props: {
   isImage: boolean;
   isVideo?: boolean;
   compact?: boolean;
+  inTable?: boolean;
   line?: number;
   endLine?: number;
   fragment?: string;
@@ -3008,6 +3102,7 @@ function FileLinkChip(props: {
   sourceAgentId?: string;
   shouldSuppressPress?: () => boolean;
   onFallbackContextMenu?: (e: ContextMenuEvent) => void;
+  conversationImages?: () => readonly ImageLightboxItem[];
   store: AnnaStore;
   palette: () => NordPalette;
   locale: () => Locale;
@@ -3054,7 +3149,13 @@ function FileLinkChip(props: {
       isPluginAssociated: (p) => props.store.hasPluginFileAssociation(p),
     });
     dispatchMarkdownLinkAction(action, {
-      openImage: (path, label) => props.store.openLocalImageLightbox(path, label),
+      openImage: (path, label) =>
+        props.store.openLocalImageLightbox(
+          path,
+          label,
+          undefined,
+          props.conversationImages ? { gallery: props.conversationImages() } : undefined,
+        ),
       openVideo: (path) => props.store.openLocalFilePath(path, "open"),
       openHtmlInBrowser: (path) => props.store.openLocalFilePath(path, "browser"),
       openPluginFile: (path) => props.store.tryOpenFileWithPlugin(path),
@@ -3078,7 +3179,21 @@ function FileLinkChip(props: {
                 testID: "ctx-img-preview",
                 label: t(loc, "md.ctxPreviewImage"),
                 icon: "image" as const,
-                onSelect: () => void props.store.openLocalImageLightbox(props.path, props.label),
+                onSelect: () =>
+                  void props.store.openLocalImageLightbox(
+                    props.path,
+                    props.label,
+                    undefined,
+                    props.conversationImages ? { gallery: props.conversationImages() } : undefined,
+                  ),
+              },
+              {
+                testID: "ctx-img-send-to-chat",
+                label: t(loc, "md.ctxSendImageToChat"),
+                icon: "send" as const,
+                onSelect: () => {
+                  addImageToComposer({ path: props.path, name: props.label });
+                },
               },
             ]
           : isVideoLink()
@@ -3148,17 +3263,19 @@ function FileLinkChip(props: {
       onPress={handlePress}
       onContextMenu={openFileMenu}
       hoverStyle={{ opacity: 0.78 }}
-      style={buildFileLinkStyles(props.palette(), Boolean(props.compact)).container}
+      style={buildFileLinkStyles(props.palette(), Boolean(props.compact), { inTable: props.inTable }).container}
     >
-      <FileTypeIcon
-        path={props.path || props.label}
-        size={props.compact ? 12 : 16}
-        color={props.palette().textSecondary}
-        testID={`md-file-link-icon-${fileKind()}-${safeId()}`}
-      />
+      <View style={{ flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
+        <FileTypeIcon
+          path={props.path || props.label}
+          size={props.compact ? 12 : 16}
+          color={props.palette().textSecondary}
+          testID={`md-file-link-icon-${fileKind()}-${safeId()}`}
+        />
+      </View>
       <Text
         testID={`md-file-link-text-${safeId()}`}
-        style={buildFileLinkStyles(props.palette(), Boolean(props.compact)).text}
+        style={buildFileLinkStyles(props.palette(), Boolean(props.compact), { inTable: props.inTable }).text}
       >
         {props.label}
       </Text>
@@ -3322,6 +3439,7 @@ function InlineImageCard(props: {
   src: string;
   alt?: string;
   explicit?: boolean;
+  conversationImages?: () => readonly ImageLightboxItem[];
   store: AnnaStore;
   palette: () => NordPalette;
   themeMode: () => ThemeMode;
@@ -3467,20 +3585,36 @@ function InlineImageCard(props: {
     const cur = resolvedSrc();
     void props.store.openLocalImageLightbox(props.src, fileName(), cur ?? undefined, {
       signature: resolvedSignature,
+      ...(props.conversationImages ? { gallery: props.conversationImages() } : {}),
     });
   };
 
   const handleContextMenu = (e: ContextMenuEvent) => {
-    if (isDataImageUrl(props.src) || isWebUrl(props.src)) return;
+    const isLocal = !isDataImageUrl(props.src) && !isWebUrl(props.src);
     const loc = props.locale();
-    openContextMenu(
-      [
-        {
-          testID: "ctx-img-preview",
-          label: t(loc, "md.ctxPreviewImage"),
-          icon: "image",
-          onSelect: handleOpenLightbox,
+    const entries: ContextMenuEntry[] = [
+      {
+        testID: "ctx-img-preview",
+        label: t(loc, "md.ctxPreviewImage"),
+        icon: "image",
+        onSelect: handleOpenLightbox,
+      },
+      {
+        testID: "ctx-img-send-to-chat",
+        label: t(loc, "md.ctxSendImageToChat"),
+        icon: "send",
+        onSelect: () => {
+          const cur = resolvedSrc();
+          addImageToComposer({
+            ...(isLocal ? { path: props.src } : {}),
+            src: typeof cur === "string" ? cur : props.src,
+            name: fileName(),
+          });
         },
+      },
+    ];
+    if (isLocal) {
+      entries.push(
         {
           testID: "ctx-file-reveal",
           label: t(loc, "md.ctxRevealInFolder"),
@@ -3500,9 +3634,9 @@ function InlineImageCard(props: {
           icon: "file-text",
           onSelect: () => void Clipboard.writeText(props.src),
         },
-      ],
-      { x: e.pagePosition.x, y: e.pagePosition.y },
-    );
+      );
+    }
+    openContextMenu(entries, { x: e.pagePosition.x, y: e.pagePosition.y });
   };
 
   const visible = () =>
@@ -4391,9 +4525,11 @@ export function buildMarkdownTextViewStyles(
     table: {
       marginVertical: isCompact ? 3 : 5,
       width: "100%",
+      minWidth: 0,
     },
     tableScroll: {
       width: "100%",
+      minWidth: 0,
     },
     // Keep Markdown tables strictly square (`borderRadius: 0`) regardless of the
     // global corner-radius setting: header fills & inner cell gridlines are sharp
@@ -4414,6 +4550,9 @@ export function buildMarkdownTextViewStyles(
       borderColor: p.lineDefault,
       paddingHorizontal: isCompact ? 6 : 8,
       paddingVertical: isCompact ? 3 : 5,
+      minWidth: 0,
+      flexShrink: 1,
+      overflow: "hidden",
     },
     tableRow: {
       backgroundColor: "transparent",
@@ -4425,6 +4564,9 @@ export function buildMarkdownTextViewStyles(
       borderColor: p.lineDefault,
       paddingHorizontal: isCompact ? 6 : 8,
       paddingVertical: isCompact ? 3 : 5,
+      minWidth: 0,
+      flexShrink: 1,
+      overflow: "hidden",
     },
     rule: {
       borderTopWidth: 1,
@@ -4468,6 +4610,8 @@ export interface MarkdownMessageProps {
   checkAudioFileExists?: (path: string) => Promise<boolean>;
   /** Optional override to resolve bare web URL titles (defaults to `store.resolveWebLinkTitle`). */
   resolveWebLinkTitle?: (url: string) => Promise<string | null>;
+  /** Optional same-conversation gallery accessor for multi-image Lightbox navigation. */
+  conversationImages?: () => readonly ImageLightboxItem[];
   testID?: string;
 }
 
@@ -5285,7 +5429,12 @@ export function MarkdownMessage(props: MarkdownMessageProps) {
     });
     dispatchMarkdownLinkAction(action, {
       openImage: (path, label, preferredSrc) =>
-        props.store.openLocalImageLightbox(path, label, preferredSrc),
+        props.store.openLocalImageLightbox(
+          path,
+          label,
+          preferredSrc,
+          props.conversationImages ? { gallery: props.conversationImages() } : undefined,
+        ),
       openVideo: (path) => props.store.openLocalFilePath(path, "open"),
       openHtmlInBrowser: (path) => props.store.openLocalFilePath(path, "browser"),
       openPluginFile: (path) => props.store.tryOpenFileWithPlugin(path),
@@ -5339,6 +5488,7 @@ export function MarkdownMessage(props: MarkdownMessageProps) {
           isImage={node.attributes.kind === "image"}
           isVideo={node.attributes.kind === "video"}
           compact={props.surface === "compact"}
+          inTable={node.attributes.inTable === "true"}
           line={parsedLine && Number.isFinite(parsedLine) ? parsedLine : undefined}
           endLine={parsedEndLine && Number.isFinite(parsedEndLine) ? parsedEndLine : undefined}
           fragment={node.attributes.fragment}
@@ -5346,6 +5496,7 @@ export function MarkdownMessage(props: MarkdownMessageProps) {
           sourceAgentId={props.sourceAgentId?.()}
           shouldSuppressPress={shouldSuppressLinkPress}
           onFallbackContextMenu={handleTextViewContextMenu}
+          conversationImages={props.conversationImages}
           store={props.store}
           palette={props.palette}
           locale={props.locale}
@@ -5378,12 +5529,20 @@ export function MarkdownMessage(props: MarkdownMessageProps) {
   const renderCodeBlock = (block: TextViewCodeBlock) => {
     const canvasKind = resolveInlineCanvasLanguage(block.language);
     if (canvasKind) {
+      const trailingUnclosed = props.streaming ? enriched().trailingUnclosedCode : null;
+      const isUnclosed =
+        Boolean(props.streaming) &&
+        (block.id === STREAMING_UNCLOSED_CODE_BLOCK_ID ||
+          (trailingUnclosed !== null &&
+            (block.language ?? "").trim().toLowerCase() === trailingUnclosed.language &&
+            block.code.replace(/\n$/, "") === trailingUnclosed.code.replace(/\n$/, "")));
       return (
         <InlineCanvasCard
           kind={canvasKind}
           code={block.code}
           language={block.language ?? canvasKind}
           streaming={Boolean(props.streaming)}
+          unclosed={isUnclosed}
           palette={props.palette}
           locale={props.locale}
         />
@@ -5397,6 +5556,7 @@ export function MarkdownMessage(props: MarkdownMessageProps) {
       src={img.src}
       alt={img.alt}
       explicit
+      conversationImages={props.conversationImages}
       store={props.store}
       palette={props.palette}
       themeMode={props.themeMode}
@@ -5410,7 +5570,7 @@ export function MarkdownMessage(props: MarkdownMessageProps) {
   const hasBodyBlocks = () => enriched().doc.blocks.length > 0;
 
   return (
-    <View testID={props.testID ?? "md-message-root"} style={{ width: "100%", flexDirection: "column", gap: 4 }}>
+    <View testID={props.testID ?? "md-message-root"} style={{ width: "100%", minWidth: 0, flexDirection: "column", gap: 4 }}>
       <If when={enriched().frontmatter}>
         {(fmAcc) => (
           <FrontmatterCard
@@ -5465,6 +5625,7 @@ export function MarkdownMessage(props: MarkdownMessageProps) {
                   src={img().path}
                   alt={img().label}
                   explicit={false}
+                  conversationImages={props.conversationImages}
                   store={props.store}
                   palette={props.palette}
                   themeMode={props.themeMode}

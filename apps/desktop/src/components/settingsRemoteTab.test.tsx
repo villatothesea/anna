@@ -33,9 +33,9 @@ test("Settings -> Remote tab hides LAN IP noise and configures pure-relay host s
   expect(app.texts()).toContain("已连接");
 
   // Edit & save host name (app.type appends to existing value)
-  await app.type("id:remote-host-name-input", "-DEMO");
+  await app.type("id:remote-host-name-input", "-VILLA");
   await app.press("id:remote-host-name-save-btn");
-  expect(app.value("id:remote-host-name-input")).toBe("ANNA-WORKSTATION-DEMO");
+  expect(app.value("id:remote-host-name-input")).toBe("ANNA-WORKSTATION-VILLA");
   expect(app.texts()).toContain("已保存");
 
   // Update Relay URL & optional secret -> stays connected in demo mode

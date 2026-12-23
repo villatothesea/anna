@@ -52,8 +52,8 @@ interface RoleGroupRow {
 }
 
 const FALLBACK_DEFAULT_MODEL: RoleModelTargetDTO = {
-  cli: "claude",
-  modelId: "claude-sonnet-5-5",
+  cli: "antigravity",
+  modelId: "gemini-4-neon",
   thinking: "high",
 };
 

@@ -170,6 +170,8 @@ interface GlobalMemoryRow {
   content: string;
   source: string;
   is_active: number;
+  scope_uri?: string | null;
+  domain?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -204,6 +206,8 @@ export class MemoryRepo {
       content: row.content,
       source: row.source,
       isActive: row.is_active === 1,
+      ...(row.scope_uri ? { scopeUri: row.scope_uri } : {}),
+      ...(row.domain ? { domain: row.domain as GlobalMemoryItemDTO["domain"] } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };

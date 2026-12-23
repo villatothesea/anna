@@ -122,7 +122,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
 
   // 1c. Centered Composer & Reading Stream (maxWidth <= 800)
   // + Square 28x28 Up-Arrow Send button + @ Mentions Popover + / Skills Popover + Paste image attachment flow
-  const composerBox = app.layout("id:anna-composer-panel");
+  const composerBox = app.layout("id:orca-composer-panel");
   const streamBox = app.layout("id:chat-stream-column");
   const sendBtnBox = app.layout("id:chat-send-btn");
   expect(composerBox).not.toBeNull();
@@ -201,7 +201,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   const triggerBox = app.layout("id:composer-model-picker-btn");
   expect(triggerBox).not.toBeNull();
   await app.press("id:composer-model-picker-btn");
-  const pickerBox = app.layout("id:anna-model-picker");
+  const pickerBox = app.layout("id:paseo-model-picker");
   const railBox = app.layout("id:picker-logo-rail");
   expect(pickerBox).not.toBeNull();
   expect(railBox).not.toBeNull();
@@ -221,7 +221,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   expect(favText).toContain("Claude Sonnet 4.6");
   expect(favText).toContain("Gemini 4 Neon");
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:anna-model-picker")).toBeNull();
+  expect(app.layout("id:paseo-model-picker")).toBeNull();
 
   // 3. Clicking a review sub-agent card + View Diff opens Diff Inspector in RightPane with `← 返回简报`
   await app.press("id:subagent-d-1");
@@ -261,7 +261,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   const provTexts = app.texts().join("\n");
   expect(provTexts).toContain("官方 agy /usage 配额");
   expect(provTexts).toContain("配额查询：开启");
-  expect(provTexts).toContain("demo@example.com");
+  expect(provTexts).toContain("demo-owner@example.com");
   // Toggle Antigravity quota query OFF -> verify fail-closed notice -> toggle back ON
   await app.press("id:provider-antigravity-quota-toggle");
   expect(app.texts().join("\n")).toContain("配额查询：已关闭");
@@ -273,13 +273,13 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   const claudeAcctTexts = app.texts().join("\n");
   expect(claudeAcctTexts).toContain("单活互斥：切换将先退出当前账号");
   await app.press("id:provider-switch-claude-claude-work");
-  expect(app.texts().join("\n")).toContain("team@example.com");
+  expect(app.texts().join("\n")).toContain("studio@example.com");
 
   // Logout & One-Click Re-Login
   await app.press("id:provider-logout-btn-claude");
   expect(app.texts().join("\n")).toContain("未登录");
   await app.press("id:provider-login-btn-claude");
-  expect(app.texts().join("\n")).toContain("demo@example.com");
+  expect(app.texts().join("\n")).toContain("demo-owner@example.com");
 
   // Antigravity compliance notice inside account drawer
   await app.press("id:provider-accounts-toggle-antigravity");
@@ -303,7 +303,7 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   expect(app.layout("id:picker-model-claude-opus-4.6")).not.toBeNull();
   expect(app.layout("id:picker-model-claude-haiku-4.5")).toBeNull();
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:anna-model-picker")).toBeNull();
+  expect(app.layout("id:paseo-model-picker")).toBeNull();
 
   // 6. Right-click project header 「项目设置」 → opens standalone ProjectSettingsModal cleanly (Bots settings tab retired)
   expect(app.layout("id:settings-bots-panel")).toBeNull();
@@ -352,10 +352,8 @@ test("verifies TopBar icon order, floating ModelPicker, LeftSidebar quota bar, R
   await app.press("id:agent-menu-archive-w-1");
   expect(app.layout("id:subagent-w-1")).toBeNull();
 
-  // 8. Centered New Project Modal (via ANNA '+' dropdown menu) + Decision + Memory (Zero DAG) + PTY Terminal
+  // 8. Centered New Project Modal (directly via ANNA '+' button) + Decision + Memory (Zero DAG) + PTY Terminal
   await app.press("id:sidebar-new-project");
-  expect(app.layout("id:sidebar-add-menu")).not.toBeNull();
-  await app.press("id:sidebar-add-menu-new-project");
   const newBotBox = app.layout("id:modal-new-project-card");
   expect(newBotBox).not.toBeNull();
   if (newBotBox) {
@@ -680,9 +678,8 @@ test("Automations UI: Debrief 3-tier priority, Schedules precheck/once/routing/s
   expect(schedTexts).toContain("PRECHECK");
   expect(schedTexts).toContain("→ 简报");
 
-  // 3. Simplified V2 New Project Modal (via ANNA '+' dropdown menu; legacy Bot templates removed)
+  // 3. Simplified V2 New Project Modal (directly via ANNA '+' button; legacy Bot templates removed)
   await app.press("id:sidebar-new-project");
-  await app.press("id:sidebar-add-menu-new-project");
   expect(app.layout("id:modal-new-project-card")).not.toBeNull();
   expect(app.layout("id:new-bot-template-blank")).toBeNull();
   expect(app.layout("id:new-proj-mode-dev")).not.toBeNull();
@@ -787,11 +784,10 @@ test("Zero-flash switches: Settings tabs, center tabs, right-pane views, provide
   expect(app.layout("id:picker-model-claude-opus-4.6")).not.toBeNull();
   expectOpaque("id:picker-models-scroll");
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:anna-model-picker")).toBeNull();
+  expect(app.layout("id:paseo-model-picker")).toBeNull();
 
   // 5. Modal card: no extra card fade on top of the Dialog's own native entrance
   await app.press("id:sidebar-new-project");
-  await app.press("id:sidebar-add-menu-new-project");
   expectOpaque("id:modal-new-project-card");
 });
 
@@ -1108,7 +1104,7 @@ test("Real App.tsx LIVE connection: reads ~/.anna/daemon.json, handshakes WS -> 
   if (!app.texts().includes("运行中不可切")) {
     await app.press("id:composer-model-picker-btn");
     await app.wait(120);
-    expect(app.layout("id:anna-model-picker")).not.toBeNull();
+    expect(app.layout("id:paseo-model-picker")).not.toBeNull();
 
     // Check Claude real probed models (claude-opus-4-6, NOT old hardcoded dot-notation)
     expect(app.layout("id:picker-provider-claude")).not.toBeNull();
@@ -1146,7 +1142,7 @@ test("Real App.tsx LIVE connection: reads ~/.anna/daemon.json, handshakes WS -> 
     }
 
     await app.press("id:composer-model-picker-btn");
-    expect(app.layout("id:anna-model-picker")).toBeNull();
+    expect(app.layout("id:paseo-model-picker")).toBeNull();
   }
 
   // Open LeftSidebar Quota Detail Popover (zero-scale / single-frame crisp Overlay; headerless, click trigger/outside closes)
@@ -1189,8 +1185,8 @@ test("quota capsule expands upward in-place with same-line tier tag, hidden pers
   const texts = app.texts();
   expect(texts).toContain("Max 20x");
   expect(texts).toContain("Google AI Ultra");
+  expect(texts).not.toContain("demo-owner@example.com");
   expect(texts).not.toContain("demo@example.com");
-  expect(texts).not.toContain("dev@example.com");
   // Removed verbose footer note
   expect(texts.join("\n")).not.toContain("JSONL");
 
@@ -1240,11 +1236,10 @@ test("Left sidebar V2 streamlined ANNA card + integrated Briefing + quick New Pr
     expect(briefingPanel.y).toBeGreaterThanOrEqual(pendingPill.y + pendingPill.height);
   }
 
-  // ANNA '+' menu -> New Project / New Group; New Project opens centered modal
+  // ANNA '+' button directly opens centered New Project modal (no add/group dropdown menu)
   await app.press("id:sidebar-new-project");
-  expect(app.layout("id:sidebar-add-menu-new-project")).not.toBeNull();
-  expect(app.layout("id:sidebar-add-menu-new-group")).not.toBeNull();
-  await app.press("id:sidebar-add-menu-new-project");
+  expect(app.layout("id:sidebar-add-menu")).toBeNull();
+  expect(app.layout("id:sidebar-add-menu-new-group")).toBeNull();
   expect(app.layout("id:modal-new-project-card")).not.toBeNull();
   await app.press("id:modal-new-proj-cancel");
   expect(app.layout("id:modal-new-project-card")).toBeNull();
@@ -1326,7 +1321,7 @@ test("FileTree path bar, context menu (Add to chat / Copy full path / Preview) a
 
   // Drag a row onto the composer: accent outline while over it, a chip on drop
   const row = app.layout("id:ft-entry-packages");
-  const composer = app.layout("id:anna-composer-panel");
+  const composer = app.layout("id:orca-composer-panel");
   expect(row && composer).toBeTruthy();
   if (row && composer) {
     const by = {
@@ -1346,8 +1341,8 @@ test("FileTree path bar, context menu (Add to chat / Copy full path / Preview) a
   }
 
   // Files dragged in from the OS file manager are accepted by the composer too
-  await app.dropFiles("id:anna-composer-panel", ["file:///C:/Workspace/sample.txt"]);
-  await app.waitUntil(() => app.count("id:composer-attachments-bar >> text:sample.txt") === 1);
+  await app.dropFiles("id:orca-composer-panel", ["file:///E:/backup/pith-HEAD.txt"]);
+  await app.waitUntil(() => app.count("id:composer-attachments-bar >> text:pith-HEAD.txt") === 1);
 });
 
 test("Real App.tsx with zero bots: Settings → Bots shows only the pinned ANNA card; Characters ship the 4 defaults only", async () => {
@@ -1435,7 +1430,7 @@ test("Default layout: RightPane Briefing starts open at 6:4 ratio and toggles cl
   expect(app.layout("id:decision-card-DC-01")).not.toBeNull();
   // The composer never clips anything below the last card: the stream ends above it
   const anchor = app.layout("id:chat-scroll-bottom-anchor");
-  const composer = app.layout("id:anna-composer-panel");
+  const composer = app.layout("id:orca-composer-panel");
   expect(anchor && composer).toBeTruthy();
   if (anchor && composer) expect(anchor.y + anchor.height).toBeLessThanOrEqual(composer.y);
 
@@ -1555,7 +1550,7 @@ test("Chat tick rail: one tick per message on CenterStage right rail below the 5
   }
   // Without a rail: the Composer below is centered by the same 20px padding / 800px cap and has no
   // rail beside it; the stream column lines up with it exactly
-  const composerBox = app.layout("id:anna-composer-panel");
+  const composerBox = app.layout("id:orca-composer-panel");
   expect(composerBox && column).toBeTruthy();
   if (composerBox && column) {
     expect(column.x).toBe(composerBox.x);
@@ -1624,7 +1619,7 @@ test("Back-to-bottom button: hidden at the bottom, 28×28 centered above the Com
   // Past it: the button shows, 28×28, centered over the Composer, just above it
   await app.scroll("id:chat-message-scroll", -400);
   const btn = app.layout("id:chat-scroll-bottom-btn");
-  const composer = app.layout("id:anna-composer-panel");
+  const composer = app.layout("id:orca-composer-panel");
   expect(btn && composer).toBeTruthy();
   if (btn && composer) {
     expect(btn.width).toBe(28);
@@ -2056,7 +2051,7 @@ test("Queue & steer: Composer stays editable mid-turn, Enter queues (never stops
 
   // The strip sits directly above the Composer, aligned with it, below the chat area
   const strip = app.layout("id:chat-queue-strip");
-  const composer = app.layout("id:anna-composer-panel");
+  const composer = app.layout("id:orca-composer-panel");
   const area = app.layout("id:chat-scroll-area");
   expect(strip && composer && area).toBeTruthy();
   if (strip && composer && area) {
@@ -2143,7 +2138,7 @@ test("ANNA console direct mail: > / 》 open a Bot picker, fuzzy filter, capsule
   expect(app.layout("id:composer-mention-popover")).toBeNull();
   // Directly above the Composer, 0px popover like the @-mention one
   const picker = app.layout("id:composer-direct-picker");
-  const composer = app.layout("id:anna-composer-panel");
+  const composer = app.layout("id:orca-composer-panel");
   if (picker && composer) expect(picker.y + picker.height).toBeLessThanOrEqual(composer.y);
 
   // Fuzzy (subsequence) filtering on name / handle
@@ -2158,7 +2153,7 @@ test("ANNA console direct mail: > / 》 open a Bot picker, fuzzy filter, capsule
   expect(joined()).toContain("→ 关联项目 App-Core（发给 ANNA）");
   expect(joined()).not.toContain(">acor");
   const capsule = app.layout("id:composer-route-capsule");
-  const panel = app.layout("id:anna-composer-panel");
+  const panel = app.layout("id:orca-composer-panel");
   if (capsule && panel) {
     expect(capsule.x - panel.x).toBeLessThanOrEqual(14);
     expect(capsule.y - panel.y).toBeLessThanOrEqual(12);

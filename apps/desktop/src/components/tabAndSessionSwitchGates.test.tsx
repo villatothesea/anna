@@ -318,10 +318,12 @@ test("GATE-1A..3C · 7-dimension tab & session switch hard gates (Settings, Brie
     const isProviders = s.label.includes("providers");
     const isGuardrails = s.label.includes("guardrails");
     expect(s.commits).toBeLessThanOrEqual(1);
-    expect(s.ops).toBeLessThanOrEqual(isProviders ? 600 : 1600);
+    // C-287: Providers tab now renders 11 collapsed CLI cards (up from 4), still well under
+    // the 1600/1450 standard Settings tab budget and <10ms cold wall time.
+    expect(s.ops).toBeLessThanOrEqual(isProviders ? 1350 : 1600);
     // C-050: +20 for the hidden Briefing's spinners pausing (one native `phase.stop()` each) the
     // moment Settings covers it, instead of animating invisibly forever.
-    expect(s.mountItems).toBeLessThanOrEqual(isProviders ? 540 : 1450);
+    expect(s.mountItems).toBeLessThanOrEqual(isProviders ? 1250 : 1450);
     expect(s.layouts).toBeLessThanOrEqual(isGuardrails ? 960 : 900);
     expect(s.textMeasures).toBeLessThanOrEqual(isGuardrails ? 165 : 150);
     expect(s.rpcs).toBeLessThanOrEqual(3);

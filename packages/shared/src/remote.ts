@@ -122,6 +122,7 @@ export interface PairingExchangeResultDTO {
   device: PairedDeviceDTO;
   deviceToken: string;
   lanUrl: string | null;
+  lanUrls?: string[];
   relayUrl: string | null;
   relayUrls?: string[];
 }
@@ -346,6 +347,7 @@ export interface RemotePeerPendingReleaseDTO {
 }
 
 export interface RemotePeerBriefingCountsDTO {
+  todo?: number;
   running: number;
   review: number;
   failed: number;

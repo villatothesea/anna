@@ -29,6 +29,7 @@ import type {
   GlobalMemoryItemDTO,
   HookRuleDTO,
   MeetingDTO,
+  MemoryNodeDTO,
   MessageDTO,
   PendingCliHandoffDTO,
   PlanStepDTO,
@@ -48,7 +49,7 @@ import type {
   VisualReviewSessionDTO,
   VisualReviewSubmissionDTO,
 } from "./visual-review.ts";
-import type { RoleGroupDTO, RoleProfileDTO } from "./orchestration.ts";
+import type { ModelCooldownEntryDTO, RoleGroupDTO, RoleProfileDTO } from "./orchestration.ts";
 import type { SkillCatalogSnapshotDTO } from "./skills.ts";
 import type { ThemeCatalogSnapshotDTO } from "./theme-tokens.ts";
 
@@ -94,6 +95,12 @@ export type AnnaEventPayloadMap = {
     version: number;
     item?: ProjectMemoryItemDTO;
     deletedId?: string;
+  };
+  "memory.v2Updated": {
+    action: "store" | "update" | "forget" | "consolidate";
+    node?: MemoryNodeDTO;
+    deletedId?: string;
+    l0Count?: number;
   };
   "plan.updated": {
     plan: ExecutionPlanDTO;
@@ -176,6 +183,9 @@ export type AnnaEventPayloadMap = {
     profiles: RoleProfileDTO[];
     groups?: RoleGroupDTO[];
   };
+  "orchestration.cooldownUpdated": {
+    cooldowns: ModelCooldownEntryDTO[];
+  };
   "project.deleted": {
     projectId: string;
   };
@@ -247,6 +257,7 @@ export type AnnaEventPayloadMap = {
     toCli: CliDriverId;
     toModelId: string | null;
     toThinking: ThinkingLevel | null;
+    toWorkMode?: string | null;
     cliChanged: boolean;
     pendingHandoff: PendingCliHandoffDTO | null;
     switchedAt: number;

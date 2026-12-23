@@ -217,6 +217,7 @@ describe("T48: Two-Tier Architecture Phase 2 — ANNA Direct-Control MCP, Anti-B
       const mergeRes = await callMcpTool(env.httpUrl, annaToken, "anna_trigger_merge", {
         subAgentId,
         skipVerify: true,
+        userConfirmed: true,
       });
       expect(mergeRes.isError).toBe(false);
       expect(mergeRes.json?.ok).toBe(true);
@@ -374,8 +375,8 @@ describe("T48: Two-Tier Architecture Phase 2 — ANNA Direct-Control MCP, Anti-B
       });
 
       // 1. Static byte-identical ANNA system prompt without anna_dispatch_to_project or project internals
-      const sys1 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "Alex" });
-      const sys2 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "Alex" });
+      const sys1 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "VILLA" });
+      const sys2 = buildAnnaGlobalSystemPrompt({ globalMemory: [], userName: "VILLA" });
       expect(sys1).toBe(sys2);
       expect(sys1).not.toContain("anna_dispatch_to_project");
       expect(sys1).not.toContain(repoDir);

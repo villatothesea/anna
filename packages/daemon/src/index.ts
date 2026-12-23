@@ -268,6 +268,7 @@ async function main(): Promise<void> {
 
   try {
     daemon = new AnnaDaemon({
+      annaHome: paths.annaHome,
       onListening: (listeningInfo) => {
         lock.update({ state: "running", port: listeningInfo.port });
       },

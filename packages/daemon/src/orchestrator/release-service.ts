@@ -76,6 +76,7 @@ import {
 import { resolveProjectReleaseChannels } from "./task-card-service.ts";
 import { inspectPrebuiltPortable, isSameCommit } from "./update-service.ts";
 import { resolveRunningMobileApkDir, syncMobileOtaToDir } from "../server/mobile-apk.ts";
+import { recordOrchV2Probe } from "../diagnostics/orch-v2-probe.ts";
 
 export {
   buildDefaultPortablePackageCommand,
@@ -501,10 +502,13 @@ export class ReleaseService {
   private readonly annaHome?: string;
   private readonly onReleaseCompleted?: (release: ReleaseDTO) => void;
   private readonly onProjectUpdated?: (project: ProjectRecord) => ProjectSummaryDTO | null;
+  private readonly probeEnabled?: boolean;
   private getMobileApkTargetDir?: () => string | null;
   private releaseAgentLauncher?: ReleaseAgentLauncher;
   private readonly inFlightProjectIds = new Set<string>();
   private readonly inFlightAgentReleaseByProject = new Map<string, string>();
+  private readonly inFlightScriptReleaseByProject = new Map<string, string>();
+  private readonly backgroundScriptJobs = new Map<string, Promise<ReleaseDTO | null>>();
   private readonly localArtifactScanCache = new Map<string, string>();
   private readonly reconcilingArtifactsProjectIds = new Set<string>();
   private readonly activeBatchByProject = new Map<
@@ -542,6 +546,7 @@ export class ReleaseService {
     onReleaseCompleted?: (release: ReleaseDTO) => void;
     onProjectUpdated?: (project: ProjectRecord) => ProjectSummaryDTO | null;
     releaseAgentLauncher?: ReleaseAgentLauncher;
+    probeEnabled?: boolean;
   }) {
     this.sqlite = deps.sqlite;
     this.repos = deps.repos;
@@ -552,6 +557,7 @@ export class ReleaseService {
     this.onReleaseCompleted = deps.onReleaseCompleted;
     this.onProjectUpdated = deps.onProjectUpdated;
     this.releaseAgentLauncher = deps.releaseAgentLauncher;
+    this.probeEnabled = deps.probeEnabled;
   }
 
   public setReleaseAgentLauncher(launcher: ReleaseAgentLauncher): void {
@@ -604,6 +610,25 @@ export class ReleaseService {
 
   public getInFlightAgentReleaseId(projectId: string): string | null {
     return this.inFlightAgentReleaseByProject.get(projectId) ?? null;
+  }
+
+  public getInFlightScriptReleaseId(projectId: string): string | null {
+    return this.inFlightScriptReleaseByProject.get(projectId) ?? null;
+  }
+
+  public async waitForBackgroundScriptRelease(releaseId: string): Promise<ReleaseDTO | null> {
+    const job = this.backgroundScriptJobs.get(releaseId);
+    if (job) {
+      return await job;
+    }
+    return this.repos.releases.getById(releaseId);
+  }
+
+  public async waitForAllBackgroundScriptReleases(): Promise<void> {
+    const jobs = Array.from(this.backgroundScriptJobs.values());
+    if (jobs.length > 0) {
+      await Promise.allSettled(jobs);
+    }
   }
 
   private broadcastProjectUpdated(project: ProjectRecord): ProjectSummaryDTO | null {
@@ -1607,6 +1632,7 @@ export class ReleaseService {
     for (const rel of stale) {
       if (this.inFlightProjectIds.has(rel.projectId)) continue;
       if (this.inFlightAgentReleaseByProject.get(rel.projectId) === rel.id) continue;
+      if (this.inFlightScriptReleaseByProject.get(rel.projectId) === rel.id) continue;
       const updated = this.repos.releases.update(rel.id, {
         status: "failed",
         liveSummary: null,
@@ -3224,11 +3250,25 @@ export class ReleaseService {
     packageCmd?: string;
     artifactPaths?: string[];
     skipPrebuiltCheck?: boolean;
-  }): Promise<{ release: ReleaseDTO; archivedCardIds: string[]; releases?: ReleaseDTO[] }> {
+    /** Orchestration V2: Script release dispatch mode (`true` = always background async, `"auto"` = async whenever a package command runs [MCP default], `false`/omitted = synchronous). */
+    asyncScript?: boolean | "auto";
+    /**
+     * Optional atomic hook invoked ONLY after all pre-flight checks succeed and immediately before
+     * allocating the `R-xxx` release row (used to consume single-use formal approval tokens safely).
+     */
+    onBeforeCommit?: () => void;
+  }): Promise<{
+    release: ReleaseDTO;
+    archivedCardIds: string[];
+    releases?: ReleaseDTO[];
+    asyncDispatched?: boolean;
+  }> {
+    const confirmStartMs = performance.now();
     const project = this.getProjectOrThrow(input.projectId);
     if (
       this.inFlightProjectIds.has(project.id) ||
       this.inFlightAgentReleaseByProject.has(project.id) ||
+      this.inFlightScriptReleaseByProject.has(project.id) ||
       this.activeBatchByProject.has(project.id)
     ) {
       throw new AnnaRpcError(
@@ -3293,6 +3333,8 @@ export class ReleaseService {
           resolvedMode: ReleaseProfileMode;
           customPackageCmd: string;
         }> = [];
+
+        input.onBeforeCommit?.();
 
         for (let i = 0; i < resolvedProfiles.length; i += 1) {
           const prof = resolvedProfiles[i]!;
@@ -3469,6 +3511,13 @@ export class ReleaseService {
       });
       const resolvedVersion = versionPrep.resolvedVersion;
 
+      try {
+        input.onBeforeCommit?.();
+      } catch (err) {
+        this.rollbackVersionWrite(versionPrep.versionWrite);
+        throw err;
+      }
+
       const { seq, code } = this.repos.projects.allocateReleaseSeq(project.id);
       const packagingRelease = this.repos.releases.create({
         projectId: project.id,
@@ -3568,6 +3617,129 @@ export class ReleaseService {
       }
 
       // Mode 3: Headless Script Packaging & Objective Artifact Verification (`mode === "script"`)
+      const wantsDesktop =
+        effectiveChannels.length === 0 ||
+        effectiveChannels.includes("desktop") ||
+        effectiveChannels.includes("portable");
+      const needsPortableCheck = wantsDesktop && (hasPortablePackager || hasPrebuiltDir);
+      let willRunPackageCommand = false;
+      if (hasCustomArtifacts || input.skipPrebuiltCheck || !needsPortableCheck) {
+        willRunPackageCommand = Boolean(customPackageCmd);
+      } else {
+        const preCheck = inspectPrebuiltPortable(prebuiltDir);
+        const alreadyFresh = preCheck.ready && isSameCommit(preCheck.prebuiltCommit, preview.headCommit);
+        const autoCmd = customPackageCmd || (hasPortablePackager ? buildDefaultPortablePackageCommand() : "");
+        willRunPackageCommand = !alreadyFresh && Boolean(autoCmd);
+      }
+
+      const dispatchAsyncScript =
+        input.asyncScript === true || (input.asyncScript === "auto" && willRunPackageCommand);
+
+      if (dispatchAsyncScript) {
+        const cardIdsSnapshot = preview.cards.map((c) => c.id);
+        const configuredChannelsSnapshot = [...preview.configuredChannels];
+        const effectiveProfilesSnapshot = [...effectiveProfiles];
+        const headCommitSnapshot = preview.headCommit;
+        const artifactPathsSnapshot = input.artifactPaths ? [...input.artifactPaths] : undefined;
+        const skipPrebuiltSnapshot = input.skipPrebuiltCheck;
+
+        const runningHandle = this.repos.releases.update(packagingRelease.id, {
+          liveSummary: `${selectedProfile?.name ?? "脚本打包"} · 后台非阻塞执行中…`,
+        })!;
+        this.journal.append({
+          type: "release.updated",
+          projectId: project.id,
+          payload: { release: runningHandle },
+        });
+        this.inFlightScriptReleaseByProject.set(project.id, runningHandle.id);
+
+        const bgJob = (async (): Promise<ReleaseDTO | null> => {
+          try {
+            const scriptRes = await this.runScriptReleaseStep({
+              project,
+              packagingRelease: runningHandle,
+              selectedProfile,
+              headCommit: headCommitSnapshot,
+              effectiveChannels,
+              customPackageCmd,
+              artifactPaths: artifactPathsSnapshot,
+              skipPrebuiltCheck: skipPrebuiltSnapshot,
+            });
+            if (!scriptRes.ok) {
+              this.rollbackVersionWrite(versionPrep.versionWrite);
+              return scriptRes.release;
+            }
+            const freshProject = this.repos.projects.getById(project.id) ?? project;
+            const settled = this.settleReleaseAtomically({
+              project: freshProject,
+              release: runningHandle,
+              cardIds: cardIdsSnapshot,
+              effectiveChannels,
+              configuredChannels: configuredChannelsSnapshot,
+              configuredProfiles: effectiveProfilesSnapshot,
+              artifacts: scriptRes.artifacts,
+              version: resolvedVersion,
+              channelProfile: selectedProfile,
+            });
+            // Broadcast structured completion notice with verified artifact paths & SHA-256 digests
+            const artifactLines = settled.release.artifacts.map(
+              (a) => `- \`${a.path}\`${a.sha256 ? ` (SHA-256: \`${a.sha256}\`)` : ""}`,
+            );
+            const seq = this.journal.getLatestSeqId() + 1;
+            const msg = this.repos.messages.create({
+              seqId: seq,
+              channel: "anna",
+              projectId: project.id,
+              senderKind: "system",
+              senderName: `RELEASE · ${project.name}`,
+              subtag: "release_settled",
+              tone: "green",
+              contentMd: [
+                `**${settled.release.code}**（${selectedProfile?.name ?? effectiveChannels.join(", ")}）后台脚本打包已完成并核销。`,
+                ...(artifactLines.length > 0 ? ["产物清单：", ...artifactLines] : []),
+              ].join("\n"),
+              meta: {
+                releaseId: settled.release.id,
+                releaseCode: settled.release.code,
+                artifacts: settled.release.artifacts,
+              },
+            });
+            const ev = this.journal.append({
+              type: "chat.message",
+              projectId: project.id,
+              payload: { message: msg },
+            });
+            this.sqlite.db.query("UPDATE messages SET seq_id = ? WHERE id = ?").run(ev.seqId, msg.id);
+            return settled.release;
+          } catch (err) {
+            this.rollbackVersionWrite(versionPrep.versionWrite);
+            const msg = err instanceof Error ? err.message : String(err);
+            try {
+              return failRelease(`后台脚本打包异常：${msg}`);
+            } catch {
+              return null;
+            }
+          } finally {
+            if (this.inFlightScriptReleaseByProject.get(project.id) === runningHandle.id) {
+              this.inFlightScriptReleaseByProject.delete(project.id);
+            }
+            this.backgroundScriptJobs.delete(runningHandle.id);
+          }
+        })();
+        this.backgroundScriptJobs.set(runningHandle.id, bgJob);
+
+        recordOrchV2Probe(
+          {
+            event: "script_release_dispatched",
+            script_release_mcp_ms: Math.max(0.01, performance.now() - confirmStartMs),
+            async_mode: 1,
+          },
+          { enabled: this.probeEnabled },
+        );
+
+        return { release: runningHandle, archivedCardIds: [], asyncDispatched: true };
+      }
+
       const scriptRes = await this.runScriptReleaseStep({
         project,
         packagingRelease,
@@ -3583,7 +3755,7 @@ export class ReleaseService {
         return { release: scriptRes.release, archivedCardIds: [] };
       }
 
-      return this.settleReleaseAtomically({
+      const settledSync = this.settleReleaseAtomically({
         project,
         release: packagingRelease,
         cardIds: preview.cards.map((c) => c.id),
@@ -3594,6 +3766,15 @@ export class ReleaseService {
         version: resolvedVersion,
         channelProfile: selectedProfile,
       });
+      recordOrchV2Probe(
+        {
+          event: "script_release_dispatched",
+          script_release_mcp_ms: Math.max(0.01, performance.now() - confirmStartMs),
+          async_mode: 0,
+        },
+        { enabled: this.probeEnabled },
+      );
+      return settledSync;
     } finally {
       this.inFlightProjectIds.delete(project.id);
     }

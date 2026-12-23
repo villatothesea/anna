@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import type { BotGroup, Project } from "../client/types";
+import { en, zh } from "../i18n";
 import {
   buildProjectReorderPatch,
   buildRunningStartedAtByAgentId,
@@ -325,33 +326,38 @@ test("UI E2E: LeftSidebar Agent context menu Copy Agent ID & bypassOrchestrator 
   const menuBox = app.layout("id:anna-context-menu");
   expect(menuBox).not.toBeNull();
   // Menu is wide enough that the longest label is not clipped.
-  const longestLabel = app.layout("text:直接与它对话（不经过总控）");
+  const longestLabel = app.layout("text:切换为直连（直接对话）");
   expect(longestLabel).not.toBeNull();
   expect(longestLabel!.x + longestLabel!.width).toBeLessThanOrEqual(menuBox!.x + menuBox!.width);
   expect(app.layout("id:agent-menu-copy-id-d-1")).not.toBeNull();
   expect(app.texts()).toContain("复制 Agent ID");
-  expect(app.texts()).toContain("直接与它对话（不经过总控）");
+  expect(app.texts()).toContain("切换为直连（直接对话）");
   await app.press("id:agent-menu-copy-id-d-1");
   expect(app.layout("id:sidebar-agent-copied-d-1")).not.toBeNull();
   expect(app.texts()).toContain("已复制 ID");
 
-  // 2. Right-click sub-agent card -> toggle bypassOrchestrator ON -> without daemon `agentRole`
-  //    it is inferred as a companion: light '搭档' mark replaces the technical '直连' badge.
+  // 2. Right-click sub-agent card -> toggle bypassOrchestrator ON -> unified card visual with '直连' badge (no '搭档')
   await app.rightClick("id:subagent-d-1");
   await app.press("id:agent-menu-bypass-orchestrator-d-1");
-  expect(app.layout("id:sidebar-agent-companion-badge-d-1")).not.toBeNull();
-  expect(app.layout("id:sidebar-agent-direct-badge-d-1")).toBeNull();
-  expect(app.texts()).toContain("搭档");
-
-  // 3. Right-click sub-agent card again -> shows '交回总控统筹' -> clicking turns direct mode OFF
-  await app.rightClick("id:subagent-d-1");
-  expect(app.texts()).toContain("交回总控统筹");
-  await app.press("id:agent-menu-bypass-orchestrator-d-1");
+  expect(app.layout("id:sidebar-agent-direct-badge-d-1")).not.toBeNull();
   expect(app.layout("id:sidebar-agent-companion-badge-d-1")).toBeNull();
+  expect(app.layout("id:sidebar-agent-companion-mark-d-1")).toBeNull();
+  expect(app.texts()).toContain("直连");
+  expect(app.texts()).not.toContain("搭档");
+
+  // 3. Right-click sub-agent card again -> shows '切换为通过主控（由 ANNA 编排）' -> clicking turns direct mode OFF
+  await app.rightClick("id:subagent-d-1");
+  const orchestratorLabel = app.layout("text:切换为通过主控（由 ANNA 编排）");
+  expect(orchestratorLabel).not.toBeNull();
+  expect(orchestratorLabel!.x + orchestratorLabel!.width).toBeLessThanOrEqual(
+    app.layout("id:anna-context-menu")!.x + app.layout("id:anna-context-menu")!.width,
+  );
+  await app.press("id:agent-menu-bypass-orchestrator-d-1");
   expect(app.layout("id:sidebar-agent-direct-badge-d-1")).toBeNull();
+  expect(app.layout("id:sidebar-agent-companion-badge-d-1")).toBeNull();
 });
 
-test("UI E2E: LeftSidebar tiers companions on top, then active workers, folding standby workers", async () => {
+test("UI E2E: LeftSidebar unifies all Agent visuals (no companion badge/icon/font split) while preserving priority tiers and standby fold", async () => {
   const app = await open("../../App.demo.tsx", {
     width: 1440,
     height: 1200,
@@ -365,29 +371,62 @@ test("UI E2E: LeftSidebar tiers companions on top, then active workers, folding 
       payload: { subAgent: { projectId: "proj-app-core", branch: "main", ...subAgent } },
     });
 
-  // Companion via daemon agentRole, companion via legacy bypassOrchestrator, explicit worker w/ bypass,
-  // plus two extra standby workers (demo already has idle WORKER-1 → 3 standby in total).
+  // Legacy agentRole='companion' (without bypassOrchestrator), running direct agent, waiting direct agent,
+  // plus two extra standby agents (demo already has idle WORKER-1 → 3 standby in total).
   await spawn(9911, { id: "sa-writer", code: "WRITER", taskTitle: "写作助手", status: "waiting", agentRole: "companion" });
   await spawn(9912, { id: "sa-music", code: "MUSIC-AGENT", taskTitle: "音乐", status: "waiting", bypassOrchestrator: true });
+  await spawn(9915, { id: "sa-direct-run", code: "DIRECT-RUN", taskTitle: "直连运行", status: "running", bypassOrchestrator: true, agentRole: "companion" });
   await spawn(9913, { id: "sa-idle-a", code: "IDLE-A", taskTitle: "idle a", status: "waiting" });
   await spawn(9914, { id: "sa-idle-b", code: "IDLE-B", taskTitle: "idle b", status: "waiting" });
 
   const y = (id: string) => app.layout(`id:subagent-${id}`)!.y;
 
-  // Companions: chat mark + '搭档' label, no model row, no idle status pill.
-  expect(app.layout("id:sidebar-agent-companion-badge-sa-writer")).not.toBeNull();
-  expect(app.layout("id:sidebar-agent-companion-badge-sa-music")).not.toBeNull();
-  expect(app.layout("id:sidebar-agent-companion-mark-sa-writer")).not.toBeNull();
-  expect(app.layout("id:sidebar-agent-model-row-sa-writer")).toBeNull();
-  expect(app.layout("id:sidebar-agent-status-sa-writer")).toBeNull();
+  // C-302: Zero '搭档' / 'Companion' badges or chat marks anywhere; every Agent renders the unified card visual.
+  expect(app.texts()).not.toContain("搭档");
+  expect(app.texts()).not.toContain("Companion");
+  expect(app.layout("id:sidebar-agent-companion-badge-sa-writer")).toBeNull();
+  expect(app.layout("id:sidebar-agent-companion-badge-sa-music")).toBeNull();
+  expect(app.layout("id:sidebar-agent-companion-mark-sa-writer")).toBeNull();
+  expect(app.layout("id:sidebar-agent-companion-mark-sa-music")).toBeNull();
 
-  // Companions sit directly above active workers with NO "任务 Worker" divider row.
+  // Direct badge follows `bypassOrchestrator` only (not legacy `agentRole`).
+  expect(app.layout("id:sidebar-agent-direct-badge-sa-writer")).toBeNull();
+  expect(app.layout("id:sidebar-agent-direct-badge-sa-music")).not.toBeNull();
+  expect(app.layout("id:sidebar-agent-direct-badge-sa-direct-run")).not.toBeNull();
+
+  // Toggling a legacy agentRole='companion' + bypassOrchestrator=true agent back to Orchestrator removes its '直连' badge
+  await app.rightClick("id:subagent-sa-direct-run");
+  expect(app.texts()).toContain("切换为通过主控（由 ANNA 编排）");
+  await app.press("id:agent-menu-bypass-orchestrator-sa-direct-run");
+  expect(app.layout("id:sidebar-agent-direct-badge-sa-direct-run")).toBeNull();
+  expect(app.layout("id:sidebar-agent-companion-badge-sa-direct-run")).toBeNull();
+  // Toggle it back ON so subsequent assertions keep sa-direct-run in direct mode
+  await app.rightClick("id:subagent-sa-direct-run");
+  expect(app.texts()).toContain("切换为直连（直接对话）");
+  await app.press("id:agent-menu-bypass-orchestrator-sa-direct-run");
+  expect(app.layout("id:sidebar-agent-direct-badge-sa-direct-run")).not.toBeNull();
+
+  // Unified status pills & active model rows: waiting agents show status pill + compact single row;
+  // running direct agents show the exact same model row and typography as orchestrated running agents.
+  expect(app.layout("id:sidebar-agent-status-sa-writer")).not.toBeNull();
+  expect(app.layout("id:sidebar-agent-status-sa-music")).not.toBeNull();
+  expect(app.layout("id:sidebar-agent-model-row-sa-writer")).toBeNull();
+  expect(app.layout("id:sidebar-agent-model-row-sa-direct-run")).not.toBeNull();
+  expect(app.layout("id:sidebar-agent-model-row-r-1")).not.toBeNull();
+
+  const directRunNameStyle = app.viewStyle("id:sidebar-agent-name-sa-direct-run") as Record<string, unknown> | null;
+  const orchRunNameStyle = app.viewStyle("id:sidebar-agent-name-r-1") as Record<string, unknown> | null;
+  expect(directRunNameStyle?.fontFamily).toBe(orchRunNameStyle?.fontFamily);
+  expect(directRunNameStyle?.fontSize).toBe(orchRunNameStyle?.fontSize);
+  expect(directRunNameStyle?.fontWeight).toBe(orchRunNameStyle?.fontWeight);
+
+  // Direct agents sit directly above active agents with NO "任务 Worker" divider row.
   expect(app.layout("id:sidebar-project-workers-divider-proj-app-core")).toBeNull();
   expect(app.texts()).not.toContain("任务 Worker");
   expect(y("sa-writer")).toBeLessThan(y("r-1"));
   expect(y("sa-music")).toBeLessThan(y("r-1"));
 
-  // Standby workers are folded behind a one-click toggle by default.
+  // Standby agents are folded behind a one-click toggle by default.
   expect(app.layout("id:sidebar-project-standby-toggle-proj-app-core")).not.toBeNull();
   expect(app.texts()).toContain("3 个空闲待命");
   expect(app.layout("id:subagent-sa-idle-a")).toBeNull();
@@ -396,8 +435,12 @@ test("UI E2E: LeftSidebar tiers companions on top, then active workers, folding 
   await app.press("id:sidebar-project-standby-toggle-proj-app-core");
   expect(app.layout("id:subagent-sa-idle-a")).not.toBeNull();
   expect(app.layout("id:subagent-sa-idle-b")).not.toBeNull();
-  // Compact standby rows: single line, no model row.
+  // Compact standby rows: single line, no model row, same typography as waiting legacy-companion row.
   expect(app.layout("id:sidebar-agent-model-row-sa-idle-a")).toBeNull();
+  const waitingWriterStyle = app.viewStyle("id:sidebar-agent-name-sa-writer") as Record<string, unknown> | null;
+  const waitingIdleStyle = app.viewStyle("id:sidebar-agent-name-sa-idle-a") as Record<string, unknown> | null;
+  expect(waitingWriterStyle?.fontFamily).toBe(waitingIdleStyle?.fontFamily);
+  expect(waitingWriterStyle?.fontSize).toBe(waitingIdleStyle?.fontSize);
   expect(y("sa-idle-a")).toBeGreaterThan(y("r-1"));
 
   await app.press("id:sidebar-project-standby-toggle-proj-app-core");
@@ -485,7 +528,7 @@ test("UI E2E: LeftSidebar flat project list preserves ANNA-to-first-project vert
   expect(gap23).toBe(8);
 });
 
-test("UI E2E: LeftSidebar per-project '+' button opens NewAgentModal locked to project and creates direct-chat Agent", async () => {
+test("UI E2E: LeftSidebar per-project '+' button opens NewAgentModal with Via Orchestrator / Direct two-option selector", async () => {
   const app = await open("../../App.demo.tsx", {
     width: 1440,
     height: 900,
@@ -505,16 +548,28 @@ test("UI E2E: LeftSidebar per-project '+' button opens NewAgentModal locked to p
   expect(app.layout("id:sidebar-project-body-proj-app-core")).not.toBeNull();
   expect(app.layout("id:new-agent-locked-project")).not.toBeNull();
 
-  // Fill custom code, switch isolation to direct, leave instruction empty (standby direct-chat Agent)
+  // Unified two-option collaboration routing selector replaces the old toggle & has zero '搭档' copy
+  expect(app.layout("id:new-agent-route-orchestrator")).not.toBeNull();
+  expect(app.layout("id:new-agent-route-direct")).not.toBeNull();
+  expect(app.layout("id:new-agent-direct-chat-toggle")).toBeNull();
+  expect(app.texts()).toContain("通过主控");
+  expect(app.texts()).toContain("由 ANNA 编排");
+  expect(app.texts()).toContain("直连");
+  expect(app.texts()).toContain("直接对话");
+  expect(app.texts()).not.toContain("搭档");
+
+  // 1) Create a Direct Agent (default selected route)
   await app.type("id:new-agent-code-input", "QA-BOT");
+  await app.press("id:new-agent-route-direct");
   await app.press("id:new-agent-isolation-direct");
   await app.press("id:new-agent-confirm-btn");
 
-  // Modal closes, new direct-chat Agent appears pinned on top as a companion ('搭档'), auto-selected
+  // Modal closes, new Direct Agent appears with unified card + '直连' badge (zero '搭档')
   expect(app.layout("id:modal-new-agent-card")).toBeNull();
   expect(app.texts()).toContain("QA-BOT");
-  expect(app.texts()).toContain("搭档");
-  // No "任务 Worker" divider row; the single standby worker (w-1) folds directly into "1 个空闲待命"
+  expect(app.texts()).toContain("直连");
+  expect(app.texts()).not.toContain("搭档");
+  // No "任务 Worker" divider row; the single standby agent (w-1) folds directly into "1 个空闲待命"
   expect(app.layout("id:sidebar-project-workers-divider-proj-app-core")).toBeNull();
   expect(app.texts()).not.toContain("任务 Worker");
   expect(app.layout("id:sidebar-project-standby-toggle-proj-app-core")).not.toBeNull();
@@ -523,8 +578,30 @@ test("UI E2E: LeftSidebar per-project '+' button opens NewAgentModal locked to p
   // Standby direct Agent must be immediately ready ('待命'), never stuck in 'waiting for first output'
   expect(app.layout("id:subagent-brief-waiting")).toBeNull();
 
-  // Indented Worker sub-items: aligned to tree indent on the left, flush to project/sidebar right edge on the right
-  await app.press("id:sidebar-project-standby-toggle-proj-app-core");
+  // 2) Create an Orchestrated Agent via the two-option selector ('通过主控')
+  await app.press("id:sidebar-project-add-agent-proj-app-core");
+  expect(app.layout("id:modal-new-agent-card")).not.toBeNull();
+  expect(app.texts()).toContain(zh["modal.newAgentRouteDirectHint"]);
+  await app.type("id:new-agent-code-input", "ORCH-BOT");
+  await app.press("id:new-agent-route-orchestrator");
+  expect(app.texts()).toContain(zh["modal.newAgentRouteOrchestratorHint"]);
+  await app.press("id:new-agent-confirm-btn");
+  expect(app.layout("id:modal-new-agent-card")).toBeNull();
+  expect(app.texts()).toContain("ORCH-BOT");
+  expect(app.texts()).not.toContain("搭档");
+
+  // Verify both created Agents reflect their chosen mode via right-click menu & direct badge:
+  // ORCH-BOT (bypassOrchestrator=false) auto-switched to worktree (`wt/orch-bot`) and offers switching to Direct;
+  // QA-BOT (bypassOrchestrator=true) offers switching to Orchestrator.
+  expect(app.texts()).toContain("wt/orch-bot");
+  await app.rightClick("id:sidebar-project-agents-proj-app-core >> text:ORCH-BOT");
+  expect(app.texts()).toContain("切换为直连（直接对话）");
+  await app.keyboard.press("escape");
+  await app.rightClick("id:sidebar-project-agents-proj-app-core >> text:QA-BOT");
+  expect(app.texts()).toContain("切换为通过主控（由 ANNA 编排）");
+  await app.keyboard.press("escape");
+
+  // Indented Agent sub-items: aligned to tree indent on the left, flush to project/sidebar right edge on the right
   const projCardBox = app.layout("id:sidebar-project-group-proj-app-core")!;
   const workerRowBox = app.layout("id:subagent-w-1")!;
   const treeLineBox = app.layout("id:sidebar-project-tree-line-proj-app-core")!;
@@ -535,6 +612,42 @@ test("UI E2E: LeftSidebar per-project '+' button opens NewAgentModal locked to p
   expect(Math.abs(workerRowBox.x + workerRowBox.width - (projCardBox.x + projCardBox.width))).toBeLessThanOrEqual(1);
 });
 
+test("C-302 i18n parity: companion badge & old direct-chat toggle keys removed, new routing mode keys aligned in zh/en", () => {
+  const zhRec = zh as Record<string, string>;
+  const enRec = en as Record<string, string>;
+  // Removed dead keys
+  expect(zhRec["sidebar.agentCompanionBadge"]).toBeUndefined();
+  expect(enRec["sidebar.agentCompanionBadge"]).toBeUndefined();
+  expect(zhRec["modal.newAgentDirectChat"]).toBeUndefined();
+  expect(enRec["modal.newAgentDirectChat"]).toBeUndefined();
+  expect(zhRec["modal.newAgentDirectChatHint"]).toBeUndefined();
+  expect(enRec["modal.newAgentDirectChatHint"]).toBeUndefined();
+
+  // No '搭档' left anywhere in zh dictionary
+  for (const val of Object.values(zhRec)) {
+    expect(val.includes("搭档")).toBe(false);
+  }
+
+  // New unified routing keys exist in both zh & en, with zero CJK leaks in English
+  const requiredKeys = [
+    "sidebar.actionBypassOrchestratorOn",
+    "sidebar.actionBypassOrchestratorOff",
+    "sidebar.agentDirectBadge",
+    "modal.newAgentRoutingMode",
+    "modal.newAgentRouteOrchestrator",
+    "modal.newAgentRouteOrchestratorSub",
+    "modal.newAgentRouteDirect",
+    "modal.newAgentRouteDirectSub",
+    "modal.newAgentRouteOrchestratorHint",
+    "modal.newAgentRouteDirectHint",
+  ] as const;
+  for (const key of requiredKeys) {
+    expect(zhRec[key]?.trim().length).toBeGreaterThan(0);
+    expect(enRec[key]?.trim().length).toBeGreaterThan(0);
+    expect(/[\u4e00-\u9fff]/.test(enRec[key]!)).toBe(false);
+  }
+});
+
 test("UI E2E: ModelPicker left CLI icon rail omits green/accent left border bar (soft bg highlight only)", async () => {
   const app = await open("../../App.demo.tsx", {
     width: 1440,
@@ -543,7 +656,7 @@ test("UI E2E: ModelPicker left CLI icon rail omits green/accent left border bar 
   });
 
   await app.press("id:composer-model-picker-btn");
-  expect(app.layout("id:anna-model-picker")).not.toBeNull();
+  expect(app.layout("id:paseo-model-picker")).not.toBeNull();
 
   const claudeStyle = app.viewStyle("id:picker-provider-claude") as Record<string, unknown> | null;
   const agyStyle = app.viewStyle("id:picker-provider-antigravity") as Record<string, unknown> | null;

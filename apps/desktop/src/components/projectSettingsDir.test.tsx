@@ -29,7 +29,6 @@ test("P1-3: sanitizePastedProjectPath, extractProjectFolderName & cross-platform
     platform: "windows",
   });
   await app.press("id:sidebar-new-project");
-  await app.press("id:sidebar-add-menu-new-project");
   expect(app.layout("id:modal-new-project-card")).not.toBeNull();
 
   await app.type("id:new-proj-path-input", ' "D:\\Workspace\\AlphaApp\\" ');

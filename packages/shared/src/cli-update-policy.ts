@@ -4,7 +4,7 @@
  *
  * Pure module (zero Node/Bun/DOM dependencies).
  */
-import type { CliDriverId, CliUpdateStatus } from "./domain.ts";
+import { isCliDriverId, type CliDriverId, type CliUpdateStatus } from "./domain";
 
 export type IgnoredCliUpdateVersionsMap = Partial<Record<CliDriverId, string>>;
 
@@ -14,8 +14,6 @@ export interface CliUpdateLike {
   updateAvailable?: boolean;
   status?: CliUpdateStatus | string;
 }
-
-const VALID_CLI_IDS = new Set<CliDriverId>(["claude", "antigravity", "codex", "opencode"]);
 
 /**
  * Normalizes a CLI version token for reliable equality comparison & persistence:
@@ -34,7 +32,7 @@ export function normalizeIgnoredCliUpdateVersions(raw: unknown): IgnoredCliUpdat
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out: IgnoredCliUpdateVersionsMap = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!VALID_CLI_IDS.has(k as CliDriverId)) continue;
+    if (!isCliDriverId(k)) continue;
     const norm = normalizeCliVersionToken(v);
     if (norm) {
       out[k as CliDriverId] = norm;
@@ -56,7 +54,7 @@ export function mergeIgnoredCliUpdateVersions(
     return next;
   }
   for (const [k, v] of Object.entries(patch)) {
-    if (!VALID_CLI_IDS.has(k as CliDriverId)) continue;
+    if (!isCliDriverId(k)) continue;
     const cli = k as CliDriverId;
     if (v === null) {
       delete next[cli];

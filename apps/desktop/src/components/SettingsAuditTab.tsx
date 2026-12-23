@@ -15,6 +15,7 @@ import {
   totalInputTokens,
   totalTokens,
 } from "../client/auditUsage";
+import { CLI_DRIVER_IDS } from "../../../../packages/shared/src/domain";
 import { CLI_DISPLAY_NAME } from "../client/defaults";
 import type {
   AgentTokenUsage,
@@ -82,7 +83,7 @@ const RANGE_FILTERS: readonly { id: AuditTimeRange; labelKey: NoParamTranslation
   { id: "30d", labelKey: "audit.range30d" },
 ];
 
-const CLI_FILTERS: readonly CliDriverId[] = ["antigravity", "claude", "codex", "opencode"];
+const CLI_FILTERS: readonly CliDriverId[] = CLI_DRIVER_IDS;
 
 function sanitizeTestIdToken(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "default";
@@ -538,6 +539,7 @@ export function SettingsAuditTab(props: { store: AnnaStore; palette: () => NordP
                         ...HOVER_TRANSITION,
                         alignItems: "center",
                         paddingVertical: 6,
+                        borderRadius: props.palette().radius.sm,
                         backgroundColor: props.palette().bgHeader,
                         cursor: "pointer",
                       }}

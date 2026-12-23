@@ -14,6 +14,7 @@ import {
   type NordPalette,
   type ThemeMode,
 } from "../theme/nord";
+import { HOVER_TRANSITION } from "../theme/motion";
 import type { SidechatController } from "../plugins/host/sidechatBridge";
 import { AutomationsView } from "./AutomationsView";
 import {
@@ -34,6 +35,7 @@ import {
   type SlidingTabsController,
 } from "./SlidingTabs";
 import { TerminalView } from "./TerminalView";
+import { VisualReviewModal } from "./VisualReviewModal";
 
 export interface CenterStageTabDef {
   id: CenterTab;
@@ -53,15 +55,17 @@ export const CENTER_STAGE_TABS: readonly CenterStageTabDef[] = [
 /**
  * Slender right vertical rail metrics (strict 4px grid):
  * - Rail width = 40px (4px left + 32px icon/tick column + 4px right; combined with SlideSidePane's 8px left inset = 12px gap to floating RightPane).
- * - 5 vertical 32px icon buttons + 4 × 4px gaps = 176px.
+ * - 7 vertical 32px icon buttons (5 stage tabs + SideChat below Chat + Annotation Preview above Terminal) + 6 × 4px gaps = 248px.
  * - Gestalt section gap between Terminal icon and first message tick = 20px (+ 4px tick inset = 24px optical gap).
- * - Canonical full cluster height (176px buttons + 20px gap + 288px max ticks) = 484px, used to vertically center
- *   the rail without shifting the 5 buttons when new messages arrive or when switching tabs.
+ * - Canonical full cluster height (248px buttons + 20px gap + 288px max ticks) = 556px, used to vertically center
+ *   the rail without shifting the 7 buttons when new messages arrive or when switching tabs.
  */
 const RIGHT_RAIL_WIDTH = SHELL_METRICS.iconButtonSize + SPACE[1] * 2;
+const RIGHT_RAIL_ACTION_COUNT = 2;
+const RIGHT_RAIL_TOTAL_BUTTONS = CENTER_STAGE_TABS.length + RIGHT_RAIL_ACTION_COUNT;
 const RIGHT_RAIL_TABS_HEIGHT =
-  CENTER_STAGE_TABS.length * SHELL_METRICS.iconButtonSize +
-  (CENTER_STAGE_TABS.length - 1) * LAYOUT_SPACE.topbarActionGap;
+  RIGHT_RAIL_TOTAL_BUTTONS * SHELL_METRICS.iconButtonSize +
+  (RIGHT_RAIL_TOTAL_BUTTONS - 1) * LAYOUT_SPACE.topbarActionGap;
 const RIGHT_RAIL_TICKS_GAP = SPACE[5];
 const RIGHT_RAIL_CANONICAL_CLUSTER_HEIGHT = RIGHT_RAIL_TABS_HEIGHT + RIGHT_RAIL_TICKS_GAP + 288;
 
@@ -324,6 +328,122 @@ export function CenterStage(props: CenterStageProps) {
           })}
           tabAccessibilityLabel={(tab) => t(store.locale(), tab().labelKey)}
           tabTooltip={(tab) => railTooltip(() => t(store.locale(), tab().labelKey))}
+          extraItems={[
+            {
+              id: "sidechat",
+              afterTabId: "chat",
+              render: () => {
+                const isOpen = () => store.sideChatOpen();
+                const hasThreads = () => store.allSideThreads().length > 0;
+                return (
+                  <View
+                    role="button"
+                    testID="rail-sidechat-btn"
+                    accessibilityLabel={t(store.locale(), "sideThread.entryA11y")}
+                    accessibilityState={{ selected: isOpen() }}
+                    tooltip={railTooltip(() => t(store.locale(), "sideThread.entryTooltip"))}
+                    onPress={() => void store.toggleSideChatPane()}
+                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                    style={{
+                      ...HOVER_TRANSITION,
+                      position: "relative",
+                      width: SHELL_METRICS.iconButtonSize,
+                      height: SHELL_METRICS.iconButtonSize,
+                      borderRadius: props.palette().radius.sm,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: isOpen() ? props.palette().bgActive : "transparent",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <SolarIcon
+                      name="side-chat"
+                      size={16}
+                      color={
+                        isOpen() || hasThreads()
+                          ? props.palette().textPrimary
+                          : props.palette().textMuted
+                      }
+                    />
+                    <If when={hasThreads()}>
+                      <View
+                        testID="rail-sidechat-badge"
+                        style={{
+                          position: "absolute",
+                          top: 5,
+                          right: 5,
+                          width: 5,
+                          height: 5,
+                          borderRadius: props.palette().radius.pill,
+                          backgroundColor: isOpen()
+                            ? props.palette().accentBar
+                            : props.palette().textFaint,
+                          pointerEvents: "none",
+                        }}
+                      />
+                    </If>
+                  </View>
+                );
+              },
+            },
+            {
+              id: "visual-review",
+              beforeTabId: "terminal",
+              render: () => {
+                const isOpen = () => store.visualReviewModalOpen();
+                const hasSessions = () => store.activeVisualReviewSessions().length > 0;
+                return (
+                  <View
+                    role="button"
+                    testID="rail-visual-review-btn"
+                    accessibilityLabel={t(store.locale(), "visualReview.entryA11y")}
+                    accessibilityState={{ selected: isOpen() }}
+                    tooltip={railTooltip(() => t(store.locale(), "visualReview.entryTooltip"))}
+                    onPress={() => store.toggleVisualReviewModal()}
+                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                    style={{
+                      ...HOVER_TRANSITION,
+                      position: "relative",
+                      width: SHELL_METRICS.iconButtonSize,
+                      height: SHELL_METRICS.iconButtonSize,
+                      borderRadius: props.palette().radius.sm,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: isOpen() ? props.palette().bgActive : "transparent",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <SolarIcon
+                      name="annotation-preview"
+                      size={16}
+                      color={
+                        isOpen() || hasSessions()
+                          ? props.palette().textPrimary
+                          : props.palette().textMuted
+                      }
+                    />
+                    <If when={hasSessions()}>
+                      <View
+                        testID="rail-visual-review-badge"
+                        style={{
+                          position: "absolute",
+                          top: 5,
+                          right: 5,
+                          width: 5,
+                          height: 5,
+                          borderRadius: props.palette().radius.pill,
+                          backgroundColor: isOpen()
+                            ? props.palette().accentBar
+                            : props.palette().textFaint,
+                          pointerEvents: "none",
+                        }}
+                      />
+                    </If>
+                  </View>
+                );
+              },
+            },
+          ]}
           renderTab={(tab, isActive) => {
             const badgeCount = () => tabBadgeCount(tab().id);
             return (
@@ -384,6 +504,16 @@ export function CenterStage(props: CenterStageProps) {
           </View>
         </If>
       </View>
+
+      {/* Lazy-mounted Visual Review Annotator launcher modal (0 hidden nodes when closed) */}
+      <If when={store.visualReviewModalOpen()}>
+        <VisualReviewModal
+          store={store}
+          palette={props.palette}
+          locale={store.locale}
+          onClose={() => store.setVisualReviewModalOpen(false)}
+        />
+      </If>
     </View>
   );
 }

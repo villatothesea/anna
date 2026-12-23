@@ -53,6 +53,7 @@ import {
   type RemoteSendPromptInput,
   type RemoteSendToPeerInput,
   type RemoteUpdateConfigInput,
+  type SubAgent,
   type TaskCardRecord,
 } from "./types";
 
@@ -139,6 +140,31 @@ export interface DemoStoreSimulator {
   importMcpJson(input: ExternalMcpImportJsonInput): ExternalMcpImportJsonResult;
   archiveExemptTaskCard(cardId: string): TaskCardRecord | null;
   confirmTaskCardDelivery(cardId: string): TaskCardRecord | null;
+  createTodoTaskCard(input: {
+    projectId: string;
+    title: string;
+    goalSummary?: string | null;
+    specMd?: string | null;
+    checklist?: Array<string | { title: string; summary?: string }>;
+    roleId?: string | null;
+    workerCode?: string | null;
+    isolationMode?: "worktree" | "direct" | null;
+  }): TaskCardRecord;
+  updateTodoTaskCard(input: {
+    cardId: string;
+    title?: string;
+    goalSummary?: string | null;
+    specMd?: string | null;
+    checklist?: Array<string | { id?: string; title: string; summary?: string }>;
+    isolationMode?: "worktree" | "direct" | null;
+  }): TaskCardRecord | null;
+  discardTodoTaskCard(cardId: string): TaskCardRecord | null;
+  startTodoTaskCard(cardId: string): { card: TaskCardRecord; subAgent: SubAgent | null; reusedExistingSlot: boolean } | null;
+  startTodoTaskCards(input?: { cardIds?: string[]; projectId?: string }): {
+    started: Array<{ card: TaskCardRecord; subAgent: SubAgent | null; reusedExistingSlot: boolean }>;
+    failed: Array<{ cardId: string; code: string; error: string }>;
+    totalRequested: number;
+  };
   previewProjectRelease(projectId: string): ReleasePreviewRecord;
   confirmProjectRelease(input: {
     projectId: string;
@@ -1193,6 +1219,225 @@ export function createDemoStoreSimulator(ctx: DemoStoreSimulatorContext): DemoSt
         );
       }
       return updated;
+    },
+
+    createTodoTaskCard(input) {
+      const now = Date.now();
+      const existing = ctx.taskCards().filter((c) => c.projectId === input.projectId);
+      const nextSeq = existing.reduce((max, c) => Math.max(max, c.seq ?? 0), 0) + 1;
+      const code = `C-${String(nextSeq).padStart(3, "0")}`;
+      const items = (input.checklist ?? [])
+        .map((raw, idx) => {
+          const title = (typeof raw === "string" ? raw : raw.title).trim();
+          if (!title) return null;
+          const summary = typeof raw === "object" && raw.summary ? raw.summary.trim() : undefined;
+          return {
+            id: `chk_${idx + 1}`,
+            title,
+            ...(summary ? { summary } : {}),
+            checked: false,
+            updatedAt: now,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      const proj = ctx.projects().find((p) => p.id === input.projectId);
+      const card: TaskCardRecord = {
+        id: `tc_demo_todo_${now}_${nextSeq}`,
+        projectId: input.projectId,
+        seq: nextSeq,
+        code,
+        subAgentId: null,
+        workerCode: "",
+        fromCardId: null,
+        releaseId: null,
+        kind:
+          proj?.botKind && proj.botKind !== "dev"
+            ? proj.botKind === "ops"
+              ? "ops"
+              : "non_code"
+            : input.isolationMode === "direct"
+              ? "research"
+              : "code",
+        title: input.title.trim(),
+        goalSummary: input.goalSummary?.trim() || null,
+        specMd: input.specMd?.trim() || null,
+        items,
+        feedbackMd: null,
+        status: "todo",
+        livePhase: null,
+        liveSummary: null,
+        plannedRoleId: input.roleId ?? null,
+        plannedWorkerCode: input.workerCode ?? null,
+        plannedIsolationMode: input.isolationMode ?? null,
+        isolationMode: input.isolationMode ?? undefined,
+        baseCommit: null,
+        headCommit: null,
+        commits: [],
+        mergedCommit: null,
+        diffAdd: 0,
+        diffDel: 0,
+        changedFiles: [],
+        verifyPassed: null,
+        affectedChannels: [],
+        releasedChannels: [],
+        createdAt: now,
+        updatedAt: now,
+        mergedAt: null,
+        releasedAt: null,
+        archivedAt: null,
+      };
+      ctx.taskCards.update((prev) => [card, ...prev]);
+      return card;
+    },
+
+    updateTodoTaskCard(input) {
+      const now = Date.now();
+      let updated: TaskCardRecord | null = null;
+      ctx.taskCards.update((prev) =>
+        prev.map((c) => {
+          if (c.id !== input.cardId || c.status !== "todo") return c;
+          const nextItems =
+            input.checklist !== undefined
+              ? input.checklist
+                  .map((raw, idx) => {
+                    const title = (typeof raw === "string" ? raw : raw.title).trim();
+                    if (!title) return null;
+                    const id =
+                      typeof raw === "object" && raw.id ? raw.id : `chk_${idx + 1}`;
+                    const summary =
+                      typeof raw === "object" && raw.summary ? raw.summary.trim() : undefined;
+                    return { id, title, ...(summary ? { summary } : {}), checked: false, updatedAt: now };
+                  })
+                  .filter((x): x is NonNullable<typeof x> => x !== null)
+              : c.items;
+          updated = {
+            ...c,
+            ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+            ...(input.goalSummary !== undefined ? { goalSummary: input.goalSummary } : {}),
+            ...(input.specMd !== undefined ? { specMd: input.specMd } : {}),
+            ...(input.isolationMode !== undefined
+              ? {
+                  plannedIsolationMode: input.isolationMode,
+                  isolationMode: input.isolationMode ?? undefined,
+                }
+              : {}),
+            items: nextItems,
+            updatedAt: now,
+          };
+          return updated;
+        }),
+      );
+      return updated;
+    },
+
+    discardTodoTaskCard(cardId) {
+      const now = Date.now();
+      let updated: TaskCardRecord | null = null;
+      ctx.taskCards.update((prev) =>
+        prev.map((c) => {
+          if (c.id !== cardId || c.status !== "todo") return c;
+          updated = { ...c, status: "discarded", archivedAt: now, updatedAt: now };
+          return updated;
+        }),
+      );
+      return updated;
+    },
+
+    startTodoTaskCard(cardId) {
+      const target = ctx.taskCards().find((c) => c.id === cardId && c.status === "todo");
+      if (!target) return null;
+      const now = Date.now();
+      const proj = ctx.projects().find((p) => p.id === target.projectId);
+      const existingCount = proj?.agents.length ?? 0;
+      const workerCode = target.plannedWorkerCode || `WORKER-${existingCount + 1}`;
+      const subAgentId = `sa_demo_${now}_${existingCount + 1}`;
+      const cliId = target.cliDriver ?? "antigravity";
+      const modelId = target.modelId ?? "gemini-4-neon";
+      const thinking = target.thinking ?? "high";
+      const isolationMode = target.plannedIsolationMode ?? "worktree";
+      const branch =
+        isolationMode === "direct" ? "(direct)" : `wt/${workerCode.toLowerCase()}`;
+      const newAgent: SubAgent = {
+        id: subAgentId,
+        handle: workerCode.toLowerCase(),
+        code: workerCode,
+        taskTitle: target.title,
+        taskSummary: target.goalSummary,
+        taskSpecMd: target.specMd ?? target.title,
+        status: "running",
+        cliId,
+        cli: cliId,
+        modelId,
+        thinking,
+        context: "200k",
+        fast: false,
+        port: "0",
+        isolationMode,
+        branch,
+        takeover: false,
+        merged: false,
+        forkGeneration: 0,
+        retryCount: 0,
+        waitingOn: [],
+        allowedPaths: target.plannedAllowedPaths ?? ["**"],
+        stats: { add: 0, del: 0 },
+        logs: [],
+        ptyInit: "",
+        directMessages: [],
+        files: [],
+        checklist: target.items.map((it) => ({
+          id: it.id,
+          title: it.title,
+          ...(it.summary ? { summary: it.summary } : {}),
+          status: "pending" as const,
+          updatedAt: now,
+        })),
+        createdAt: now,
+        updatedAt: now,
+      };
+      ctx.projects.update((prev) =>
+        prev.map((p) =>
+          p.id === target.projectId ? { ...p, agents: [...p.agents, newAgent] } : p,
+        ),
+      );
+      const promoted: TaskCardRecord = {
+        ...target,
+        status: "running",
+        subAgentId,
+        workerCode,
+        branch: newAgent.branch,
+        isolationMode: newAgent.isolationMode,
+        cliDriver: newAgent.cliId,
+        modelId: newAgent.modelId,
+        thinking: newAgent.thinking,
+        updatedAt: now,
+      };
+      ctx.taskCards.update((prev) =>
+        prev.map((c) => (c.id === cardId ? promoted : c)),
+      );
+      return { card: promoted, subAgent: newAgent, reusedExistingSlot: false };
+    },
+
+    startTodoTaskCards(input) {
+      const all = ctx.taskCards();
+      const targets =
+        input?.cardIds && input.cardIds.length > 0
+          ? input.cardIds
+              .map((id) => all.find((c) => c.id === id && c.status === "todo"))
+              .filter((c): c is TaskCardRecord => Boolean(c))
+          : all
+              .filter(
+                (c) =>
+                  c.status === "todo" && (!input?.projectId || c.projectId === input.projectId),
+              )
+              .slice()
+              .sort((a, b) => a.seq - b.seq || a.createdAt - b.createdAt);
+      const started: Array<{ card: TaskCardRecord; subAgent: SubAgent | null; reusedExistingSlot: boolean }> = [];
+      for (const t of targets) {
+        const res = this.startTodoTaskCard(t.id);
+        if (res) started.push(res);
+      }
+      return { started, failed: [], totalRequested: targets.length };
     },
 
     previewProjectRelease(projectId) {

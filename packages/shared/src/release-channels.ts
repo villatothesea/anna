@@ -795,6 +795,8 @@ export function formatCompactChannelShortLabel(
     .trim();
   if (strippedSuffix.length >= 2) {
     label = strippedSuffix;
+  } else if (id === "public" || id === "public-plugin") {
+    return fallbackById();
   }
 
   // 3. Tighten `桌面端` -> `桌面`, `手机端` -> `手机`, `手机端 OTA` -> `手机 OTA`
@@ -1050,6 +1052,179 @@ export function bumpVersionString(
   }
   // Standard SemVer `"patch"`
   return `${prefix}${major}.${minor}.${patch + 1}`;
+}
+
+export interface PendingReleaseCardChannelPill {
+  id: string;
+  shortLabel: string;
+  state: ChannelSyncState;
+  statusLabel: string;
+  tone: "green" | "amber" | "accent" | "muted";
+  hasPending: boolean;
+}
+
+export interface PendingReleaseCardSummary {
+  currentVersion: string | null;
+  nextVersion: string | null;
+  versionLabel: string | null;
+  diffCommits: number | null;
+  untrackedCommits: number;
+  channelPills: PendingReleaseCardChannelPill[];
+  pendingChannelCount: number;
+  totalChannelCount: number;
+}
+
+function normalizeDisplayVersionTag(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim();
+  if (!s) return null;
+  return /^[vV]\d/.test(s) ? `v${s.slice(1)}` : /^\d/.test(s) ? `v${s}` : s;
+}
+
+/**
+ * Pure single-source-of-truth projection for Briefing V2 pending release cards (Desktop & Mobile):
+ * exposes current → next version, diff commit count, and compact per-channel pipeline status pills.
+ */
+export function summarizePendingReleaseCardDetails(
+  cardsCount: number,
+  releaseSync: ProjectReleaseSyncSummaryDTO | null | undefined,
+  locale: "zh" | "en" = "zh",
+): PendingReleaseCardSummary {
+  const isZh = locale !== "en";
+  const channels = releaseSync?.channels ?? [];
+  if (channels.length === 0) {
+    return {
+      currentVersion: null,
+      nextVersion: null,
+      versionLabel: null,
+      diffCommits: null,
+      untrackedCommits: 0,
+      channelPills: [],
+      pendingChannelCount: 0,
+      totalChannelCount: 0,
+    };
+  }
+
+  const isActiveChannel = (ch: ChannelWatermarkStatusDTO): boolean =>
+    ch.state === "behind" ||
+    ch.state === "packaging" ||
+    (ch.state === "never_released" && ch.behindCards > 0);
+
+  let pendingChannelCount = 0;
+  let maxBehindCommits: number | null = null;
+  let maxUntrackedCommits = 0;
+
+  const channelPills: PendingReleaseCardChannelPill[] = channels.map((ch) => {
+    const active = isActiveChannel(ch);
+    if (active) pendingChannelCount += 1;
+
+    if (typeof ch.behindCommits === "number" && Number.isFinite(ch.behindCommits)) {
+      if (active || maxBehindCommits === null) {
+        if (maxBehindCommits === null || ch.behindCommits > maxBehindCommits) {
+          maxBehindCommits = ch.behindCommits;
+        }
+      }
+    }
+    if (ch.untrackedAffectingCommits > maxUntrackedCommits) {
+      maxUntrackedCommits = ch.untrackedAffectingCommits;
+    }
+
+    const shortLabel = formatCompactChannelShortLabel({ id: ch.id, name: ch.name }, locale);
+    if (ch.state === "packaging") {
+      return {
+        id: ch.id,
+        shortLabel,
+        state: ch.state,
+        statusLabel: isZh ? "打包中" : "Building",
+        tone: "accent",
+        hasPending: true,
+      };
+    }
+    if (ch.state === "behind" || (ch.state === "never_released" && ch.behindCards > 0)) {
+      return {
+        id: ch.id,
+        shortLabel,
+        state: ch.state,
+        statusLabel: isZh ? "待发" : "Pending",
+        tone: "amber",
+        hasPending: true,
+      };
+    }
+    if (ch.state === "never_released") {
+      return {
+        id: ch.id,
+        shortLabel,
+        state: ch.state,
+        statusLabel: isZh ? "未发" : "Unrel",
+        tone: "muted",
+        hasPending: false,
+      };
+    }
+    return {
+      id: ch.id,
+      shortLabel,
+      state: ch.state,
+      statusLabel: "✓",
+      tone: "green",
+      hasPending: false,
+    };
+  });
+
+  // Prioritize active channels that actually bump version (`nextVersion !== currentVersion`)
+  const pickVersionChannel = (): ChannelWatermarkStatusDTO | null => {
+    const activeWithBump = channels.find((ch) => {
+      if (!isActiveChannel(ch)) return false;
+      const cur = normalizeDisplayVersionTag(ch.currentVersion ?? ch.version);
+      const nxt = normalizeDisplayVersionTag(ch.nextVersion);
+      return Boolean(cur && nxt && nxt !== cur);
+    });
+    if (activeWithBump) return activeWithBump;
+
+    const anyWithBump = channels.find((ch) => {
+      const cur = normalizeDisplayVersionTag(ch.currentVersion ?? ch.version);
+      const nxt = normalizeDisplayVersionTag(ch.nextVersion);
+      return Boolean(cur && nxt && nxt !== cur);
+    });
+    if (anyWithBump) return anyWithBump;
+
+    const activeWithVer = channels.find((ch) =>
+      isActiveChannel(ch) && Boolean(normalizeDisplayVersionTag(ch.currentVersion ?? ch.version)),
+    );
+    if (activeWithVer) return activeWithVer;
+
+    return (
+      channels.find((ch) => Boolean(normalizeDisplayVersionTag(ch.currentVersion ?? ch.version))) ??
+      null
+    );
+  };
+
+  const verCh = pickVersionChannel();
+  const currentVersion = normalizeDisplayVersionTag(verCh?.currentVersion ?? verCh?.version);
+  const rawNext = normalizeDisplayVersionTag(verCh?.nextVersion);
+  const nextVersion = rawNext && rawNext !== currentVersion ? rawNext : null;
+  const versionLabel =
+    currentVersion && nextVersion
+      ? `${currentVersion} → ${nextVersion}`
+      : currentVersion ?? nextVersion ?? null;
+
+  // Prefer actual behind commits across active channels; fall back to untracked commits when positive
+  let diffCommits: number | null = maxBehindCommits;
+  if (diffCommits === null && maxUntrackedCommits > 0) {
+    diffCommits = maxUntrackedCommits;
+  } else if (diffCommits === 0 && maxUntrackedCommits > 0) {
+    diffCommits = maxUntrackedCommits;
+  }
+
+  void cardsCount;
+  return {
+    currentVersion,
+    nextVersion,
+    versionLabel,
+    diffCommits,
+    untrackedCommits: maxUntrackedCommits,
+    channelPills,
+    pendingChannelCount,
+    totalChannelCount: channels.length,
+  };
 }
 
 /**

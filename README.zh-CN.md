@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>本地优先的原生 AI 编排工作台</strong><br />
-  <code>v0.1.00</code> · 双层解耦控制面 · Git Worktree 隔离执行 · &lt; 20 MB 原生 Rust 桌面端 · 可选 E2EE 中继
+  <code>v0.1.01</code> · 双层解耦控制面 · Git Worktree 隔离执行 · &lt; 20 MB 原生 Rust 桌面端 · 可选 E2EE 中继
 </p>
 
 <p align="center">

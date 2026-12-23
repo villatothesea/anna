@@ -995,7 +995,7 @@ test("Final 6 Polish — Project logoUrl priority, Settings Bots group removal, 
           estimatedTokens: 1450,
           preferences: [{ id: "pm-1", content: "前端使用 Helix Mono + 微软雅黑 UI", versionAdded: 5 }],
           redlines: [{ id: "pm-2", content: "禁止直接在主分支修改源码", versionAdded: 2 }],
-          decisions: [{ id: "pm-3", title: "缓存策略", content: "采用 SQLite 持久化", decidedBy: "Alex", createdAt: Date.now() }],
+          decisions: [{ id: "pm-3", title: "缓存策略", content: "采用 SQLite 持久化", decidedBy: "VILLA", createdAt: Date.now() }],
           verifiedFacts: [{ id: "pm-4", content: "nsh check 与 nsh test 在 Windows 下稳定通过", versionAdded: 6 }],
         };
       }

@@ -21,8 +21,25 @@ function Write-Log([string]$msg) {
 }
 
 $WinIconToolsPath = Join-Path $PSScriptRoot "lib\win-icon-tools.ps1"
-if (Test-Path -LiteralPath $WinIconToolsPath -PathType Leaf) {
-  . $WinIconToolsPath
+
+function Start-AsyncShellIconCacheRefresh([string]$ExePath, [string]$TargetDir) {
+  if (-not (Test-Path -LiteralPath $WinIconToolsPath -PathType Leaf)) { return }
+  try {
+    $escTools = $WinIconToolsPath.Replace("'", "''")
+    $escExe = $ExePath.Replace("'", "''")
+    $escDir = $TargetDir.Replace("'", "''")
+    $cmd = ". '$escTools'; Refresh-WindowsShellIconCache -ExePath '$escExe' -InstallDir '$escDir' -IncludePinnedShortcuts"
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "powershell.exe"
+    $psi.Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    $psi.UseShellExecute = $true
+    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+    [void][System.Diagnostics.Process]::Start($psi)
+    Write-Log "Scheduled asynchronous Windows Shell icon cache refresh for $ExePath."
+  } catch {
+    Write-Log "Async Shell icon cache refresh schedule failed (non-fatal): $($_.Exception.Message)"
+  }
 }
 
 function Get-PortableUiProcesses([string]$TargetDir) {
@@ -310,21 +327,26 @@ try {
   }
 
   # Ensure installed nsh\build-meta.json records the exact deployed InstallDir while preserving hashes
+  # (public release builds stay strictly path-redacted: never re-inject sourceRepoPath / installDir).
   $DeployedMetaPath = Join-Path $InstallDir "nsh\build-meta.json"
   if (Test-Path -LiteralPath $DeployedMetaPath -PathType Leaf) {
     $DeployedMeta = Get-Content -LiteralPath $DeployedMetaPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $RecordedInstall = if ($DeployedMeta.installDir) { [System.IO.Path]::GetFullPath($DeployedMeta.installDir).TrimEnd("\") } else { "" }
-    if (-not $RecordedInstall.Equals($InstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-      $UpdatedMetaObj = [ordered]@{
-        buildCommit    = $TargetCommit
-        builtAt        = if ($DeployedMeta.builtAt) { [string]$DeployedMeta.builtAt } else { "" }
-        sourceRepoPath = if ($DeployedMeta.sourceRepoPath) { [string]$DeployedMeta.sourceRepoPath } else { $SourceRepo }
-        installDir     = $InstallDir
+    $IsPublicMeta = $DeployedMeta.releaseChannel -eq "public"
+    if (-not $IsPublicMeta) {
+      $RecordedInstall = if ($DeployedMeta.installDir) { [System.IO.Path]::GetFullPath($DeployedMeta.installDir).TrimEnd("\") } else { "" }
+      if (-not $RecordedInstall.Equals($InstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $UpdatedMetaObj = [ordered]@{
+          buildCommit    = $TargetCommit
+          builtAt        = if ($DeployedMeta.builtAt) { [string]$DeployedMeta.builtAt } else { "" }
+          sourceRepoPath = if ($DeployedMeta.sourceRepoPath) { [string]$DeployedMeta.sourceRepoPath } else { $SourceRepo }
+          installDir     = $InstallDir
+          releaseChannel = if ($DeployedMeta.releaseChannel) { [string]$DeployedMeta.releaseChannel } else { "local" }
+        }
+        if ($DeployedMeta.daemonHash) { $UpdatedMetaObj.daemonHash = [string]$DeployedMeta.daemonHash }
+        if ($DeployedMeta.uiHash) { $UpdatedMetaObj.uiHash = [string]$DeployedMeta.uiHash }
+        $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($DeployedMetaPath, (($UpdatedMetaObj | ConvertTo-Json -Depth 4) + "`n"), $Utf8NoBom)
       }
-      if ($DeployedMeta.daemonHash) { $UpdatedMetaObj.daemonHash = [string]$DeployedMeta.daemonHash }
-      if ($DeployedMeta.uiHash) { $UpdatedMetaObj.uiHash = [string]$DeployedMeta.uiHash }
-      $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-      [System.IO.File]::WriteAllText($DeployedMetaPath, (($UpdatedMetaObj | ConvertTo-Json -Depth 4) + "`n"), $Utf8NoBom)
     }
   }
 
@@ -340,20 +362,17 @@ try {
 
   Write-Log "Prebuilt release (commit=$TargetCommit, mode=$UpgradeMode) deployed successfully to $InstallDir."
 
-  # 4b. Invalidate Windows Shell / Explorer / Task Manager / pinned taskbar icon cache for the
-  #     in-place replaced ANNA.exe so updated EXE icons take effect immediately without reboot.
+  # 5. Relaunch updated ANNA.exe FIRST so cold launch starts immediately without waiting on Shell icon refresh
   $DeployedExe = Join-Path $InstallDir "ANNA.exe"
-  if (Get-Command Refresh-WindowsShellIconCache -ErrorAction SilentlyContinue) {
-    Write-Log "Refreshing Windows Shell icon cache for $DeployedExe..."
-    Refresh-WindowsShellIconCache -ExePath $DeployedExe -InstallDir $InstallDir -IncludePinnedShortcuts
-  }
-
-  # 5. Relaunch updated ANNA.exe directly (connects directly to running annad in ui_only, or starts new annad in full_stack)
   if (-not $NoLaunch) {
     $AnnaExe = $DeployedExe
     Write-Log "Launching updated ANNA directly via $AnnaExe..."
     Start-Process -FilePath $AnnaExe -WorkingDirectory $InstallDir
   }
+
+  # 5b. Asynchronously invalidate Windows Shell / Explorer / Task Manager / pinned taskbar icon cache
+  #     in the background so updated EXE icons take effect without stalling ANNA.exe startup.
+  Start-AsyncShellIconCacheRefresh -ExePath $DeployedExe -TargetDir $InstallDir
 
   $ElapsedSec = [math]::Round(((Get-Date) - $StartedAt).TotalSeconds, 2)
   Write-Log "=== Upgrade completed (commit=$TargetCommit, mode=$UpgradeMode, elapsed=${ElapsedSec}s) ==="
@@ -378,15 +397,13 @@ try {
       } else {
         Write-Log "Rollback restored $InstallDir from $BackupDir."
         $RestoredExe = Join-Path $InstallDir "ANNA.exe"
-        if (Get-Command Refresh-WindowsShellIconCache -ErrorAction SilentlyContinue) {
-          Refresh-WindowsShellIconCache -ExePath $RestoredExe -InstallDir $InstallDir -IncludePinnedShortcuts
-        }
         if (-not $NoLaunch) {
           if (Test-Path -LiteralPath $RestoredExe) {
             Write-Log "Relaunching rolled-back ANNA via $RestoredExe..."
             Start-Process -FilePath $RestoredExe -WorkingDirectory $InstallDir
           }
         }
+        Start-AsyncShellIconCacheRefresh -ExePath $RestoredExe -TargetDir $InstallDir
       }
     } catch {
       Write-Log "CRITICAL: Rollback failed: $($_.Exception.Message)"

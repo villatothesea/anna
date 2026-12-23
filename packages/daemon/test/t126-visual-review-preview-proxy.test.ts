@@ -8,7 +8,8 @@ import {
   normalizeVisualPins,
   type AnnaServerEvent,
 } from "@anna/shared";
-import { buildBrowserAppArgs } from "../src/server/visual-review-browser.ts";
+import { buildBrowserAppArgs, buildDefaultLocalBrowserSpec } from "../src/server/visual-review-browser.ts";
+import { buildNshHotPreviewArgs, readNshManifestInfo } from "../src/server/visual-review-nsh.ts";
 import {
   buildVisualReviewOverlayScript,
   injectVisualReviewOverlayIntoHtml,
@@ -118,8 +119,13 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
       expect(overlayRes.headers.get("content-type")).toContain("application/javascript");
       const overlayJs = await overlayRes.text();
       expect(() => new Function(overlayJs)).not.toThrow();
+      const _savedMockEl = class {};
+      void _savedMockEl;
+      // V2 overlay checks (see T126.8 for full interactive drag & edge-snap verification)
       expect(overlayJs).toContain('attachShadow({ mode: "open" })');
+      expect(overlayJs).toContain("window.self !== window.top");
       expect(overlayJs).toContain('let mode = "browse";');
+      expect(overlayJs).toContain('let collapsed = true;');
       expect(overlayJs).toContain('data-act="collapse"');
       expect(overlayJs).toContain('setAttribute("data-act", "expand")');
       expect(overlayJs).toContain("落针批注");
@@ -1005,7 +1011,7 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
     }
   }, 30_000);
 
-  test("T126.8 Overlay defaults to browse mode and supports one-click collapse/expand pill", async () => {
+  test("T126.8 V2 Overlay starts as right-edge docked capsule in browse mode, supports free drag + left/right edge snapping, expand/collapse & skips iframes", async () => {
     const script = buildVisualReviewOverlayScript({
       sessionId: "vr_test_overlay",
       sessionToken: "deadbeef01",
@@ -1126,13 +1132,25 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
         arr.push(fn);
         this.listeners.set(type, arr);
       }
-      click() {
-        for (const fn of this.listeners.get("click") ?? []) {
-          fn({ preventDefault() {}, stopPropagation() {}, target: this, composedPath: () => [this] });
+      dispatch(type: string, ev: Record<string, unknown>) {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn(ev);
         }
       }
+      click() {
+        this.dispatch("click", {
+          preventDefault() {},
+          stopPropagation() {},
+          target: this,
+          composedPath: () => [this],
+        });
+      }
       getBoundingClientRect() {
-        return { left: 40, top: 80, width: 120, height: 36 };
+        const left = Number.parseFloat(this.style.left || "40") || 40;
+        const top = Number.parseFloat(this.style.top || "80") || 80;
+        const width = this.classList.contains("vr-toolbar") ? 296 : this.classList.contains("vr-mini-pill") ? 96 : 120;
+        const height = this.classList.contains("vr-toolbar") ? 160 : 36;
+        return { left, top, width, height };
       }
       focus() {}
     }
@@ -1142,7 +1160,10 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
     pageButton.textContent = "Get Started";
     const docEl = new MockElement("html");
     const windowListeners = new Map<string, Listener[]>();
-    const mockWindow = {
+    const sessionStore = new Map<string, string>();
+    const mockWindow: Record<string, unknown> & {
+      dispatch: (type: string, ev: Record<string, unknown>) => void;
+    } = {
       __ANNA_VISUAL_REVIEW_MOUNTED__: false,
       location: { pathname: "/", search: "", hash: "" },
       innerWidth: 1280,
@@ -1150,6 +1171,12 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
       devicePixelRatio: 1,
       scrollX: 0,
       scrollY: 0,
+      sessionStorage: {
+        getItem: (k: string) => sessionStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          sessionStore.set(k, v);
+        },
+      },
       getComputedStyle: () => ({
         display: "inline-block",
         fontSize: "14px",
@@ -1169,6 +1196,8 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
         for (const fn of windowListeners.get(type) ?? []) fn(ev);
       },
     };
+    mockWindow.self = mockWindow;
+    mockWindow.top = mockWindow;
     const mockDocument = {
       readyState: "complete",
       documentElement: docEl,
@@ -1209,20 +1238,24 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
     const miniPill = shadow.children.find((c) => c.className.includes("vr-mini-pill"))!;
     const popover = shadow.children.find((c) => c.className.includes("vr-popover"))!;
 
+    const dragHandle = toolbar.querySelector('[data-role="drag-handle"]')!;
     const btnBrowse = toolbar.querySelector('[data-act="mode-browse"]')!;
     const btnPin = toolbar.querySelector('[data-act="mode-pin"]')!;
     const btnCollapse = toolbar.querySelector('[data-act="collapse"]')!;
     const miniCount = miniPill.querySelector('[data-role="mini-count"]')!;
 
-    // 1. Default state: browse mode active, toolbar expanded, mini pill hidden, pin count synced
+    // 1. V2 default state: unobtrusive right-edge docked capsule, browse mode active, zero interception
     expect(btnBrowse.classList.contains("active")).toBe(true);
     expect(btnPin.classList.contains("active")).toBe(false);
-    expect(toolbar.classList.contains("hidden")).toBe(false);
-    expect(miniPill.classList.contains("visible")).toBe(false);
+    expect(toolbar.classList.contains("hidden")).toBe(true);
+    expect(pinsLayer.classList.contains("hidden")).toBe(true);
+    expect(miniPill.classList.contains("visible")).toBe(true);
+    expect(miniPill.getAttribute("data-dock")).toBe("right");
+    expect(miniPill.classList.contains("dock-right")).toBe(true);
     expect(miniCount.textContent).toBe("1");
     expect(miniCount.classList.contains("visible")).toBe(true);
 
-    // Mousemove & click in default browse mode do NOT show blue hover box or intercept page clicks
+    // Mousemove & click in default browse/collapsed mode do NOT show blue hover box or intercept page clicks
     mockWindow.dispatch("mousemove", { clientX: 60, clientY: 90 });
     expect(hoverBox.style.display).toBe("none");
     let browseClickPrevented = false;
@@ -1237,14 +1270,43 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
     expect(browseClickPrevented).toBe(false);
     expect(popover.style.display).not.toBe("block");
 
-    // 2. Switching to pin mode enables hover box and intercepts clicks
+    // 2. Drag edge capsule across viewport to left side -> snaps magnetically to left edge & suppresses click
+    miniPill.dispatch("pointerdown", { button: 0, clientX: 1220, clientY: 320, pointerId: 1 });
+    mockWindow.dispatch("pointermove", { clientX: 120, clientY: 200, pointerId: 1 });
+    expect(miniPill.classList.contains("dragging")).toBe(true);
+    mockWindow.dispatch("pointerup", { clientX: 120, clientY: 200, pointerId: 1 });
+    expect(miniPill.classList.contains("dragging")).toBe(false);
+    expect(miniPill.getAttribute("data-dock")).toBe("left");
+    expect(miniPill.classList.contains("dock-left")).toBe(true);
+    expect(miniPill.style.left).toBe("0px");
+    expect(toolbar.getAttribute("data-dock")).toBe("left");
+    expect(sessionStore.get("__anna_vr_dock_v2__:vr_test_overlay")).toContain('"side":"left"');
+
+    // Trailing click immediately after drag is suppressed (remains collapsed)
+    miniPill.click();
+    expect(toolbar.classList.contains("hidden")).toBe(true);
+
+    // 3. Clean click on edge capsule expands panel & shows pins layer
+    miniPill.click();
+    expect(toolbar.classList.contains("hidden")).toBe(false);
+    expect(pinsLayer.classList.contains("hidden")).toBe(false);
+    expect(miniPill.classList.contains("visible")).toBe(false);
+
+    // Drag expanded panel grip back to right side -> snaps to right edge
+    dragHandle.dispatch("pointerdown", { button: 0, clientX: 40, clientY: 180, pointerId: 2 });
+    mockWindow.dispatch("pointermove", { clientX: 1050, clientY: 420, pointerId: 2 });
+    mockWindow.dispatch("pointerup", { clientX: 1050, clientY: 420, pointerId: 2 });
+    expect(toolbar.getAttribute("data-dock")).toBe("right");
+    expect(miniPill.getAttribute("data-dock")).toBe("right");
+
+    // 4. Switching to pin mode enables hover box and intercepts clicks
     btnPin.click();
     expect(btnBrowse.classList.contains("active")).toBe(false);
     expect(btnPin.classList.contains("active")).toBe(true);
     mockWindow.dispatch("mousemove", { clientX: 60, clientY: 90 });
     expect(hoverBox.style.display).toBe("block");
 
-    // 3. Clicking collapse hides toolbar, pins layer & hover box, shows mini pill and stops interception
+    // 5. Clicking collapse hides toolbar, pins layer & hover box, shows docked capsule and stops interception
     btnCollapse.click();
     expect(toolbar.classList.contains("hidden")).toBe(true);
     expect(pinsLayer.classList.contains("hidden")).toBe(true);
@@ -1264,15 +1326,7 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
     });
     expect(collapsedClickPrevented).toBe(false);
 
-    // 4. Clicking expand pill restores toolbar and pins layer
-    miniPill.click();
-    expect(toolbar.classList.contains("hidden")).toBe(false);
-    expect(pinsLayer.classList.contains("hidden")).toBe(false);
-    expect(miniPill.classList.contains("visible")).toBe(false);
-
-    // 5. Alt+P while collapsed auto-expands and enters pin mode
-    btnBrowse.click();
-    btnCollapse.click();
+    // 6. Alt+P while collapsed auto-expands and enters pin mode
     let shortcutPrevented = false;
     mockWindow.dispatch("keydown", {
       altKey: true,
@@ -1282,5 +1336,270 @@ describe("T126: Web / nsh Independent Visual Pin Annotator (visualReview.*)", ()
     expect(shortcutPrevented).toBe(true);
     expect(toolbar.classList.contains("hidden")).toBe(false);
     expect(btnPin.classList.contains("active")).toBe(true);
+
+    // 7. Nested same-origin iframe skips mounting completely
+    const iframeDocEl = new MockElement("html");
+    const iframeListeners = new Map<string, Listener[]>();
+    let iframeFetchCalled = false;
+    const iframeWindow: Record<string, unknown> = {
+      __ANNA_VISUAL_REVIEW_MOUNTED__: false,
+      top: mockWindow,
+      addEventListener(type: string, fn: Listener) {
+        const arr = iframeListeners.get(type) ?? [];
+        arr.push(fn);
+        iframeListeners.set(type, arr);
+      },
+    };
+    iframeWindow.self = iframeWindow;
+    const iframeDocument = {
+      readyState: "complete",
+      documentElement: iframeDocEl,
+      body: new MockElement("body"),
+      createElement: (tag: string) => new MockElement(tag),
+      getElementById: () => null,
+      addEventListener() {},
+    };
+    runner(
+      iframeWindow,
+      iframeDocument,
+      MockElement,
+      MockElement,
+      async () => {
+        iframeFetchCalled = true;
+        return { ok: true, json: async () => ({ pins: [] }) };
+      },
+      () => 0,
+      () => {},
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(iframeDocEl.children).toHaveLength(0);
+    expect(iframeWindow.__ANNA_VISUAL_REVIEW_MOUNTED__).toBe(false);
+    expect(iframeListeners.size).toBe(0);
+    expect(iframeFetchCalled).toBe(false);
+
+    // 8. Cross-origin iframe throwing on window.top access also skips mounting safely
+    const xOriginDocEl = new MockElement("html");
+    let xOriginFetchCalled = false;
+    const xOriginWindow: Record<string, unknown> = {
+      __ANNA_VISUAL_REVIEW_MOUNTED__: false,
+      addEventListener() {},
+    };
+    xOriginWindow.self = xOriginWindow;
+    Object.defineProperty(xOriginWindow, "top", {
+      get() {
+        throw new Error("SecurityError: Blocked a frame with origin");
+      },
+    });
+    const xOriginDocument = {
+      readyState: "complete",
+      documentElement: xOriginDocEl,
+      body: new MockElement("body"),
+      createElement: (tag: string) => new MockElement(tag),
+      getElementById: () => null,
+      addEventListener() {},
+    };
+    expect(() =>
+      runner(
+        xOriginWindow,
+        xOriginDocument,
+        MockElement,
+        MockElement,
+        async () => {
+          xOriginFetchCalled = true;
+          return { ok: true, json: async () => ({ pins: [] }) };
+        },
+        () => 0,
+        () => {},
+      ),
+    ).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(xOriginDocEl.children).toHaveLength(0);
+    expect(xOriginWindow.__ANNA_VISUAL_REVIEW_MOUNTED__).toBe(false);
+    expect(xOriginFetchCalled).toBe(false);
   });
+
+  test("T126.9 V2 Project auto-discovery (live_url + nsh_app), NSH independent hot preview (native & web), default local browser spec & MCP nshDir", async () => {
+    // 1. Pure helper checks for local default browser spec & NSH hot preview args
+    const winBrowser = buildDefaultLocalBrowserSpec("http://127.0.0.1:45555/", "win32");
+    expect(winBrowser?.argv).toEqual(["cmd.exe", "/c", "start", "", "http://127.0.0.1:45555/"]);
+    const macBrowser = buildDefaultLocalBrowserSpec("http://127.0.0.1:45555/", "darwin");
+    expect(macBrowser?.argv).toEqual(["open", "http://127.0.0.1:45555/"]);
+
+    const nativeNshArgs = buildNshHotPreviewArgs({
+      dirPath: "E:\\repo\\apps\\desktop",
+      entryFile: "App.tsx",
+      port: 8791,
+      mode: "native",
+      platform: "win32",
+    });
+    expect(nativeNshArgs.slice(0, 6)).toEqual(["dev", "--target", "windows", "--port", "8791", "--auto-reload"]);
+
+    const webNshArgs = buildNshHotPreviewArgs({
+      dirPath: "E:\\repo\\apps\\desktop",
+      port: 8792,
+      mode: "web",
+      platform: "win32",
+    });
+    expect(webNshArgs).toContain("--server-only");
+    expect(webNshArgs).toContain("--host");
+    expect(webNshArgs).toContain("127.0.0.1");
+
+    const launchedNshCalls: Array<{ sessionId: string; mode: string; port: number; dirPath: string }> = [];
+    const stoppedSessions: string[] = [];
+    const launchedBrowserCalls: string[] = [];
+
+    const env = await createTestDaemon({
+      visualReviewOptions: {
+        browserLauncher: (proxyUrl) => {
+          launchedBrowserCalls.push(proxyUrl);
+          return { launched: true, command: `start "" ${proxyUrl}` };
+        },
+        nshLauncher: (input) => {
+          launchedNshCalls.push({
+            sessionId: input.sessionId,
+            mode: input.mode,
+            port: input.port,
+            dirPath: input.dirPath,
+          });
+          return {
+            launched: true,
+            pid: 42000 + launchedNshCalls.length,
+            command: `nsh dev --target ${input.mode} --port ${input.port} --auto-reload`,
+            stop: () => {
+              stoppedSessions.push(input.sessionId);
+            },
+          };
+        },
+      },
+    });
+    const client = await TestWsClient.connect(env.wsUrl, env.token);
+
+    try {
+      const repoRoot = await createTestGitRepo(env.tempRoot, "vr-v2-nsh-proj");
+      const nshAppDir = join(repoRoot, "apps", "desktop");
+      mkdirSync(nshAppDir, { recursive: true });
+      writeFileSync(
+        join(nshAppDir, "nsh.json"),
+        JSON.stringify({ name: "ANNA Desktop", entry: "App.tsx" }),
+        "utf8",
+      );
+      writeFileSync(join(nshAppDir, "App.tsx"), "export default function App() { return null; }", "utf8");
+
+      const manifestInfo = readNshManifestInfo(nshAppDir);
+      expect(manifestInfo.hasManifest).toBe(true);
+      expect(manifestInfo.name).toBe("ANNA Desktop");
+      expect(manifestInfo.entry).toBe("App.tsx");
+
+      const { project } = await client.call("project.create", {
+        name: "V2NshProj",
+        rootPath: repoRoot,
+      });
+
+      // Register a subdomain proxy route so project discovery finds both `live_url` AND `nsh_app`
+      env.daemon.proxyRegistry.register({
+        subdomain: "v2-web",
+        targetPort: 5179,
+        projectId: project.id,
+        serviceName: "Vite Dev",
+      });
+
+      const discovered = await client.call("visualReview.discoverTargets", { projectId: project.id });
+      const liveTarget = discovered.targets.find((t) => t.kind === "live_url");
+      const nshTarget = discovered.targets.find((t) => t.kind === "nsh_app");
+      expect(liveTarget?.targetUrl).toBe("http://127.0.0.1:5179/");
+      expect(liveTarget?.port).toBe(5179);
+      expect(nshTarget?.relativePath).toBe("apps/desktop");
+      expect(nshTarget?.nshAppName).toBe("ANNA Desktop");
+      expect(nshTarget?.entryFile).toBe("App.tsx");
+      expect(nshTarget?.launchMode).toBe("nsh_hot");
+
+      // 2. Launch NSH Native Independent Hot Preview -> spawns managed nsh dev, reuses idempotently, stops on close
+      const openedNative = await client.call("visualReview.open", {
+        targetNshDir: nshAppDir,
+        nshMode: "native",
+        projectId: project.id,
+        openWindow: true,
+      });
+      expect(openedNative.reused).toBe(false);
+      expect(openedNative.session.targetKind).toBe("nsh");
+      expect(openedNative.session.nshMode).toBe("native");
+      expect(openedNative.session.nshRunning).toBe(true);
+      expect(openedNative.session.nshPid).toBeGreaterThan(0);
+      expect(openedNative.session.nshPort).toBeGreaterThan(0);
+      expect(launchedNshCalls).toHaveLength(1);
+      expect(launchedNshCalls[0]?.mode).toBe("native");
+      expect(launchedBrowserCalls).toHaveLength(0);
+
+      // Reopening same NSH native session reuses without spawning a duplicate nsh process
+      const reusedNative = await client.call("visualReview.open", {
+        targetNshDir: nshAppDir,
+        nshMode: "native",
+        projectId: project.id,
+        openWindow: true,
+      });
+      expect(reusedNative.reused).toBe(true);
+      expect(reusedNative.session.id).toBe(openedNative.session.id);
+      expect(launchedNshCalls).toHaveLength(1);
+
+      // 3. Launch NSH Web Hot Preview -> spawns nsh dev --target web AND wraps in proxy + opens local browser
+      const openedWeb = await client.call("visualReview.open", {
+        targetNshDir: nshAppDir,
+        nshMode: "web",
+        projectId: project.id,
+        openWindow: true,
+      });
+      expect(openedWeb.reused).toBe(false);
+      expect(openedWeb.session.targetKind).toBe("nsh");
+      expect(openedWeb.session.nshMode).toBe("web");
+      expect(openedWeb.session.nshRunning).toBe(true);
+      expect(openedWeb.session.browserAppLaunched).toBe(true);
+      expect(launchedNshCalls).toHaveLength(2);
+      expect(launchedNshCalls[1]?.mode).toBe("web");
+      expect(launchedBrowserCalls).toEqual([openedWeb.session.proxyUrl]);
+
+      // Closing sessions cleanly invokes NSH stop handlers
+      await client.call("visualReview.close", { sessionId: openedNative.session.id });
+      await client.call("visualReview.close", { sessionId: openedWeb.session.id });
+      expect(stoppedSessions).toContain(openedNative.session.id);
+      expect(stoppedSessions).toContain(openedWeb.session.id);
+
+      // 4. MCP anna_open_visual_review supports `nshDir` with project containment guard
+      const annaSession = env.daemon.mcpGateway.issueSessionToken({ roleScope: "anna" });
+      const mcpRes = await fetch(`${env.httpUrl}/mcp?st=${annaSession.token}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "anna_open_visual_review",
+            arguments: {
+              projectId: project.id,
+              nshDir: "apps/desktop",
+              nshMode: "native",
+            },
+          },
+        }),
+      });
+      expect(mcpRes.status).toBe(200);
+      const mcpJson = (await mcpRes.json()) as {
+        result?: { isError?: boolean; content?: Array<{ text: string }> };
+      };
+      expect(mcpJson.result?.isError).not.toBe(true);
+      const mcpData = JSON.parse(mcpJson.result!.content![0]!.text) as {
+        targetKind: string;
+        nshMode: string;
+        openWindow: boolean;
+        nshRunning: boolean;
+      };
+      expect(mcpData.targetKind).toBe("nsh");
+      expect(mcpData.nshMode).toBe("native");
+      expect(mcpData.openWindow).toBe(false);
+      expect(mcpData.nshRunning).toBe(false); // openWindow defaults to false -> no focus steal
+    } finally {
+      client.close();
+      await env.cleanup();
+    }
+  }, 30_000);
 });

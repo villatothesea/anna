@@ -107,28 +107,28 @@ describe("T128 (C-218): v0.1.00 Fresh-Install Zero-Preset Defaults & Legacy Upgr
       const info = daemon1.start();
 
       // 1. Formal version 0.1.00 reported consistently across shared constants, daemon, HTTP /health, hello, status, CLI & MCP
-      expect(ANNA_APP_VERSION).toBe("0.1.00");
-      expect(ANNA_DAEMON_VERSION).toBe("0.1.00");
-      expect(ANNA_CLI_VERSION).toBe("0.1.00");
-      expect(daemon1.version).toBe("0.1.00");
-      expect(info.version).toBe("0.1.00");
+      expect(ANNA_APP_VERSION).toBe("0.1.01");
+      expect(ANNA_DAEMON_VERSION).toBe("0.1.01");
+      expect(ANNA_CLI_VERSION).toBe("0.1.01");
+      expect(daemon1.version).toBe("0.1.01");
+      expect(info.version).toBe("0.1.01");
 
       const healthRes = await fetch(`${info.httpUrl}/health`, {
         headers: { Authorization: `Bearer ${info.token}` },
       });
       expect(healthRes.status).toBe(200);
       const healthBody = (await healthRes.json()) as { version: string };
-      expect(healthBody.version).toBe("0.1.00");
+      expect(healthBody.version).toBe("0.1.01");
 
       const statusRes = await callRpc(daemon1, "system.status", {});
-      expect(statusRes.version).toBe("0.1.00");
+      expect(statusRes.version).toBe("0.1.01");
 
       const hello = await callRpc(daemon1, "system.hello", {
         clientName: "t128-desktop",
-        clientVersion: "0.1.00",
+        clientVersion: "0.1.01",
         lastSeqId: 0,
       });
-      expect(hello.daemonVersion).toBe("0.1.00");
+      expect(hello.daemonVersion).toBe("0.1.01");
       expect(hello.syncMode).toBe("full_snapshot");
 
       // MCP initialize serverInfo version is also 0.1.00
@@ -149,7 +149,7 @@ describe("T128 (C-218): v0.1.00 Fresh-Install Zero-Preset Defaults & Legacy Upgr
           params: {
             protocolVersion: "2025-03-26",
             capabilities: {},
-            clientInfo: { name: "t128", version: "0.1.00" },
+            clientInfo: { name: "t128", version: "0.1.01" },
           },
         }),
       });
@@ -157,7 +157,7 @@ describe("T128 (C-218): v0.1.00 Fresh-Install Zero-Preset Defaults & Legacy Upgr
       const mcpInitBody = (await mcpInitRes.json()) as {
         result?: { serverInfo?: { version?: string } };
       };
-      expect(mcpInitBody.result?.serverInfo?.version).toBe("0.1.00");
+      expect(mcpInitBody.result?.serverInfo?.version).toBe("0.1.01");
 
       // 2. Zero pre-seeded business data: 0 projects, 0 roles, 0 roleGroups, 0 agentProfiles,
       //    0 MCPs, 0 remote peers/devices, 0 plugins, 0 calendar/bookmarks/deliverables/taskCards/releases/hooks/schedules
@@ -245,7 +245,7 @@ describe("T128 (C-218): v0.1.00 Fresh-Install Zero-Preset Defaults & Legacy Upgr
       expect(s.userName).toBeUndefined();
       expect(daemon1.repos.settings.getUserName()).toBeUndefined();
       const addrDirective = buildUserAddressingDirective(s.userName);
-      expect(addrDirective).not.toContain("Alex");
+      expect(addrDirective).not.toContain("VILLA");
       expect(addrDirective).toContain("中性的「你」");
 
       expect(s.permissionMode).toBe("bypass");

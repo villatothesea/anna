@@ -104,6 +104,29 @@ export function acpUsage(raw: unknown): AgentTokenUsageDTO | null {
   });
 }
 
+/** Pi (`pi --mode json`) `usage`: `{ input, output, cacheRead, cacheWrite, totalTokens, cost?: { total? } }`. */
+export function piUsage(raw: unknown): AgentTokenUsageDTO | null {
+  const u = rec(raw);
+  if (!u) return null;
+  const inputTokens = n(u.input ?? u.inputTokens);
+  const cacheReadTokens = n(u.cacheRead ?? u.cacheReadTokens);
+  const cacheCreationTokens = n(u.cacheWrite ?? u.cacheWriteTokens);
+  const outputTokens = n(u.output ?? u.outputTokens);
+  const thinkingTokens = n(u.thinking ?? u.reasoning ?? u.thoughtTokens);
+  const hasInput = inputTokens !== null || cacheReadTokens !== null || cacheCreationTokens !== null;
+  const contextTokens = hasInput
+    ? (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0)
+    : null;
+  return finalize({
+    inputTokens,
+    cacheCreationTokens,
+    cacheReadTokens,
+    outputTokens,
+    thinkingTokens,
+    ...(contextTokens !== null && contextTokens > 0 ? { contextTokens } : {}),
+  });
+}
+
 /** OpenCode `step_finish` `part.tokens`: `{ input, output, reasoning?, cache?: { read?, write? } }`. */
 export function opencodeUsage(raw: unknown, partContextWindow?: unknown): AgentTokenUsageDTO | null {
   const u = rec(raw);

@@ -178,7 +178,7 @@ describe("T79: S4 Backend Bug Fixes (BUG-1/2/3/4/5/6/9) & Memory Base (M-1/2/3)"
         seqId: 1,
         channel: "anna",
         senderKind: "human",
-        senderName: "Alex",
+        senderName: "VILLA",
         contentMd: "screenshot",
         attachments: [
           {

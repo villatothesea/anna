@@ -81,6 +81,36 @@ export function readInstanceLock(lockPath: string): InstanceLockRecord | null {
   }
 }
 
+export interface ActiveInstanceLockCheckOptions {
+  lockPath: string;
+  currentPid?: number;
+  now?: () => number;
+  isPidAlive?: (pid: number) => boolean;
+  /** Heartbeat older than this means the holder is dead/hung (default 45s). */
+  staleHeartbeatMs?: number;
+}
+
+/**
+ * Synchronous guard: returns the active foreign `InstanceLockRecord` when `lockPath` is currently
+ * held by another live process whose heartbeat is still fresh; returns `null` when unlocked, held
+ * by our own PID (e.g. `index.ts` constructing `AnnaDaemon` after acquiring the lock), dead, or stale.
+ */
+export function inspectActiveForeignInstanceLock(
+  options: ActiveInstanceLockCheckOptions,
+): InstanceLockRecord | null {
+  const holder = readInstanceLock(options.lockPath);
+  if (!holder) return null;
+  const currentPid = options.currentPid ?? process.pid;
+  if (holder.pid === currentPid) return null;
+  const now = options.now ?? (() => Date.now());
+  const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+  const staleHeartbeatMs = options.staleHeartbeatMs ?? 45_000;
+  if (!isPidAlive(holder.pid)) return null;
+  const heartbeatAge = now() - Math.max(holder.heartbeatAt, holder.acquiredAt);
+  if (heartbeatAge > staleHeartbeatMs) return null;
+  return holder;
+}
+
 function fileAgeMs(path: string, now: number): number {
   try {
     return now - statSync(path).mtimeMs;

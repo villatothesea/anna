@@ -1,5 +1,10 @@
-import type { CliDriverId } from "@anna/shared";
-import { AnnaRpcError, JSON_RPC_ERRORS } from "@anna/shared";
+import type { CliDriverId, CliProviderExtraConfigDTO } from "@anna/shared";
+import {
+  AnnaRpcError,
+  CLI_PROVIDER_DISPLAY_NAMES,
+  isCliProviderDisabled,
+  JSON_RPC_ERRORS,
+} from "@anna/shared";
 import type { CliSupplyRegistry } from "../cli-supply/registry.ts";
 import type { AgentTraceStep, AgentTurnDriver, AgentTurnRequest, AgentTurnResult } from "./driver.interface.ts";
 import { makeLog } from "./driver.interface.ts";
@@ -7,6 +12,8 @@ import { ClaudeCliDriver } from "./claude-driver.ts";
 import { CodexCliDriver } from "./codex-driver.ts";
 import { OpenCodeCliDriver } from "./opencode-driver.ts";
 import { AgyCliDriver } from "./agy-driver.ts";
+import { GenericAcpCliDriver } from "./generic-acp-driver.ts";
+import { PiCliDriver } from "./pi-driver.ts";
 import { JsonlStore } from "./jsonl-store.ts";
 
 export type FixtureTurnHandler = (req: AgentTurnRequest) => Promise<AgentTurnResult> | AgentTurnResult;
@@ -102,18 +109,52 @@ export class ContractFixtureCliDriver implements AgentTurnDriver {
   }
 }
 
+/**
+ * Throws `CLI_UNAVAILABLE` when `cli` is explicitly disabled (`providerConfigs[cli].enabled === false`).
+ * Shared across `chat.switchCli`, ANNA turn launch, `cli.setDefault(anna)`, `settings.update`,
+ * and `DriverFactory.resolveDriver` so disabled CLIs can never be switched to or soft-fallback launched.
+ */
+export function assertCliProviderEnabled(
+  cli: CliDriverId,
+  providerConfigs?: Partial<Record<CliDriverId, CliProviderExtraConfigDTO>> | null,
+): void {
+  if (!isCliProviderDisabled(cli, providerConfigs)) return;
+  const label = CLI_PROVIDER_DISPLAY_NAMES[cli] ?? cli;
+  throw new AnnaRpcError(
+    "CLI_UNAVAILABLE",
+    `CLI '${label}' (${cli}) 已停用（providerConfigs.${cli}.enabled === false），请先在设置中启用后再使用`,
+    JSON_RPC_ERRORS.CLI_UNAVAILABLE,
+    { cli, reason: "cli_disabled" },
+  );
+}
+
+export interface DriverFactoryOptions {
+  /** Optional predicate returning true when a CLI is disabled in user settings (`enabled === false`). */
+  isCliDisabled?: (cli: CliDriverId) => boolean;
+}
+
 export class DriverFactory {
   private readonly registry: CliSupplyRegistry;
   private readonly realDrivers: Record<CliDriverId, AgentTurnDriver>;
   private readonly overrides = new Map<CliDriverId, AgentTurnDriver>();
+  private readonly isCliDisabled?: (cli: CliDriverId) => boolean;
 
-  constructor(registry: CliSupplyRegistry) {
+  constructor(registry: CliSupplyRegistry, options?: DriverFactoryOptions) {
     this.registry = registry;
+    this.isCliDisabled = options?.isCliDisabled;
     this.realDrivers = {
+      antigravity: new AgyCliDriver(),
       claude: new ClaudeCliDriver(),
       codex: new CodexCliDriver(),
+      devin: new GenericAcpCliDriver("devin", ["acp"]),
+      gemini: new GenericAcpCliDriver("gemini", ["--acp"]),
+      grok: new GenericAcpCliDriver("grok", ["agent", "stdio"]),
+      kimi: new GenericAcpCliDriver("kimi", ["acp"]),
+      minimax: new GenericAcpCliDriver("minimax", ["acp"]),
+      omp: new GenericAcpCliDriver("omp", ["acp"]),
       opencode: new OpenCodeCliDriver(),
-      antigravity: new AgyCliDriver(),
+      pi: new PiCliDriver(),
+      qwen: new GenericAcpCliDriver("qwen", ["--acp"]),
     };
   }
 
@@ -217,6 +258,10 @@ export class DriverFactory {
     driver: AgentTurnDriver;
     executablePath: string;
   }> {
+    if (this.isCliDisabled?.(cli)) {
+      assertCliProviderEnabled(cli, { [cli]: { enabled: false } });
+    }
+
     const override = this.overrides.get(cli);
     if (override) {
       return { driver: override, executablePath: `fixture:${cli}` };

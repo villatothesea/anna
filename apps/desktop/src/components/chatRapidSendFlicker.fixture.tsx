@@ -1,8 +1,14 @@
 import "../client/registerDemoFixtures";
 import { mount, signal, Text, View } from "nsh";
 import { createAnnaStore } from "../client/annaClient";
+import { setDesktopWindowFocused } from "../client/windowVisibility";
 import type { ChatMessage, ChatQueueItem, LiveToolStep } from "../client/types";
 import { getThemePalette } from "../theme/nord";
+import {
+  clearChatScrollDiagEvents,
+  getChatScrollDiagEvents,
+  setChatScrollDiagEnabled,
+} from "../utils/chatScrollDiagnostics";
 import { ChatView } from "./ChatView";
 
 function makeRichAnnaReply(i: number): string {
@@ -35,6 +41,7 @@ function ChatRapidSendFlickerFixture() {
   const mockStreamingText = signal("");
   const mockLiveTools = signal<LiveToolStep[]>([]);
   const mockQueue = signal<ChatQueueItem[]>([]);
+  const diagSnapshot = signal("");
 
   const msgs: ChatMessage[] = [];
   for (let i = 1; i <= 60; i += 1) {
@@ -42,7 +49,7 @@ function ChatRapidSendFlickerFixture() {
     msgs.push({
       id: `rapid-m-${i}`,
       kind: isAnna ? "anna" : "human",
-      sender: isAnna ? "ANNA" : "Alex",
+      sender: isAnna ? "ANNA" : "VILLA",
       subtag: "",
       text: isAnna ? makeRichAnnaReply(i) : `第 ${i} 条消息：继续检查会话区渲染`,
       time: `10:${String(i % 60).padStart(2, "0")}`,
@@ -83,7 +90,7 @@ function ChatRapidSendFlickerFixture() {
                 {
                   id: `rapid-m-${seq}`,
                   kind: "human",
-                  sender: "Alex",
+                  sender: "VILLA",
                   subtag: "",
                   text: `连续发送 #${seq}`,
                   time: "11:00",
@@ -108,7 +115,7 @@ function ChatRapidSendFlickerFixture() {
                 {
                   id: optId,
                   kind: "human",
-                  sender: "Alex",
+                  sender: "VILLA",
                   subtag: "",
                   text: `实机流式插话 #${seq}`,
                   time: "11:01",
@@ -189,6 +196,57 @@ function ChatRapidSendFlickerFixture() {
         >
           <Text>FinishReply</Text>
         </View>
+        <View
+          role="button"
+          testID="rapid-btn-diag-on"
+          onPress={() => {
+            setChatScrollDiagEnabled(true);
+            clearChatScrollDiagEvents();
+            diagSnapshot.set("");
+          }}
+        >
+          <Text>DiagOn</Text>
+        </View>
+        <View
+          role="button"
+          testID="rapid-btn-diag-read"
+          onPress={() => {
+            const evs = getChatScrollDiagEvents();
+            const counts: Record<string, number> = {};
+            for (const e of evs) {
+              counts[e.event] = (counts[e.event] ?? 0) + 1;
+            }
+            const tail = evs.slice(-10).map((e) => `${e.event}@${e.offsetY ?? ""}${e.detail ? `(${e.detail})` : ""}`);
+            diagSnapshot.set(JSON.stringify({ total: evs.length, counts, tail }));
+          }}
+        >
+          <Text>DiagRead</Text>
+        </View>
+        <View
+          role="button"
+          testID="rapid-btn-diag-off"
+          onPress={() => {
+            setChatScrollDiagEnabled(false);
+            clearChatScrollDiagEvents();
+          }}
+        >
+          <Text>DiagOff</Text>
+        </View>
+        <View
+          role="button"
+          testID="rapid-btn-win-blur"
+          onPress={() => setDesktopWindowFocused(false)}
+        >
+          <Text>WinBlur</Text>
+        </View>
+        <View
+          role="button"
+          testID="rapid-btn-win-focus"
+          onPress={() => setDesktopWindowFocused(true)}
+        >
+          <Text>WinFocus</Text>
+        </View>
+        <Text testID="rapid-diag-snapshot">{diagSnapshot()}</Text>
       </View>
       <View style={{ flex: 1, minHeight: 0 }}>
         <ChatView

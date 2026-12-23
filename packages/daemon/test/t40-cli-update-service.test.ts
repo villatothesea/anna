@@ -2,12 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  AnnaServerEvent,
-  CliDriverId,
-  CliSupplyItemDTO,
-  CliUpdateInfoDTO,
-  RpcResultMap,
+import {
+  CLI_DRIVER_IDS,
+  type AnnaServerEvent,
+  type CliDriverId,
+  type CliSupplyItemDTO,
+  type CliUpdateInfoDTO,
+  type RpcResultMap,
 } from "@anna/shared";
 import {
   CliUpdateService,
@@ -266,7 +267,7 @@ describe("t40: CliUpdateService detection, caching, degradation & idle-safe upda
     const { journal, events } = makeFakeJournal();
 
     let fetchCount = 0;
-    const latestMap: Record<CliDriverId, string | null> = {
+    const latestMap: Partial<Record<CliDriverId, string | null>> = {
       claude: "1.3.0",
       antigravity: null, // internal CLI without public npm source
       codex: "0.50.0",
@@ -281,13 +282,14 @@ describe("t40: CliUpdateService detection, caching, degradation & idle-safe upda
       cacheTtlMs: 30 * 60_000,
       fetchLatestVersion: async (cli) => {
         fetchCount++;
-        return latestMap[cli];
+        return latestMap[cli] ?? null;
       },
     });
 
+    const expectedTotal = CLI_DRIVER_IDS.length;
     const first = await service.checkUpdates();
-    expect(first).toHaveLength(4);
-    expect(fetchCount).toBe(4);
+    expect(first).toHaveLength(expectedTotal);
+    expect(fetchCount).toBe(expectedTotal);
 
     const claude = first.find((u) => u.cli === "claude")!;
     expect(claude.installedVersion).toBe("1.2.0");
@@ -316,12 +318,12 @@ describe("t40: CliUpdateService detection, caching, degradation & idle-safe upda
     // Within 30 min cache window -> no new fetch calls
     clock += 10 * 60_000;
     await service.checkUpdates();
-    expect(fetchCount).toBe(4);
+    expect(fetchCount).toBe(expectedTotal);
 
     // force: true -> skips cache and fetches latest again
     latestMap.codex = "0.51.0";
     const forced = await service.checkUpdates({ cli: "codex", force: true });
-    expect(fetchCount).toBe(5);
+    expect(fetchCount).toBe(expectedTotal + 1);
     expect(forced).toHaveLength(1);
     expect(forced[0]!.latestVersion).toBe("0.51.0");
     expect(forced[0]!.updateAvailable).toBe(true);
@@ -329,7 +331,7 @@ describe("t40: CliUpdateService detection, caching, degradation & idle-safe upda
     // Past 30 min TTL -> cache expires automatically
     clock += 31 * 60_000;
     await service.checkUpdates({ cli: "claude" });
-    expect(fetchCount).toBe(6);
+    expect(fetchCount).toBe(expectedTotal + 2);
 
     service.stop();
   });
@@ -376,7 +378,7 @@ describe("t40: CliUpdateService detection, caching, degradation & idle-safe upda
     });
 
     const updates = await service.checkUpdates();
-    expect(updates).toHaveLength(4);
+    expect(updates).toHaveLength(CLI_DRIVER_IDS.length);
 
     const claude = updates.find((u) => u.cli === "claude")!;
     expect(claude.updateAvailable).toBe(false);
@@ -621,7 +623,7 @@ describe("t40: AnnaDaemon RPC & active-turn idle auto-update integration", () =>
 
     // 1. RPC cli.checkUpdates
     const checkRes = await rpcCall(daemon, "cli.checkUpdates", { force: true });
-    expect(checkRes.updates).toHaveLength(4);
+    expect(checkRes.updates).toHaveLength(CLI_DRIVER_IDS.length);
     expect(checkRes.updates.find((u) => u.cli === "claude")?.latestVersion).toBe("9.9.9");
     expect(checkRes.updates.find((u) => u.cli === "antigravity")?.updateAvailable).toBe(false);
     expect(checkRes.updates.find((u) => u.cli === "antigravity")?.updateCommand).toBe("agy update");

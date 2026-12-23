@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type {
+  AnnaFeatureFlags,
   AgentTraceItemDTO,
   AgentTraceScopeDTO,
   AnnaSettingsDTO,
@@ -8,6 +9,7 @@ import type {
   ChatAttachmentDTO,
   ChatChannel,
   ChatDeliveryMode,
+  ChatQueueDeferReason,
   ChatQueueItemDTO,
   ChatRoutedFrom,
   CliDriverId,
@@ -31,10 +33,13 @@ import type {
 } from "@anna/shared";
 import {
   AnnaRpcError,
+  CLI_DRIVER_IDS,
+  CLI_PROVIDER_DISPLAY_NAMES,
   clampSidechatContext,
   computeTurnTotalContextTokens,
   DEFAULT_LOCAL_PRINCIPAL,
   evaluateRpcAccess,
+  findEffectiveProjectRole,
   formatSidechatPromptBlock,
   FRESH_SESSION_WORKER_STATUSES,
   isCliSwitchRecommendedErrorCategory,
@@ -44,6 +49,7 @@ import {
   JSON_RPC_ERRORS,
   normalizeOrchestrationSettings,
   resolveContextWindowTokens,
+  resolveDefaultCliWorkMode,
 } from "@anna/shared";
 import {
   hydrateAttachmentsForClient,
@@ -63,7 +69,7 @@ import {
   isUserVisibleQueueItem,
 } from "../db/repos/chat-queue.repo.ts";
 import type { AnnaSqlite } from "../db/sqlite.ts";
-import type { DriverFactory } from "../harness/driver-factory.ts";
+import { assertCliProviderEnabled, type DriverFactory } from "../harness/driver-factory.ts";
 import {
   buildSubAgentSystemPrompt,
   buildWorkerRoundDispatchPrompt,
@@ -124,7 +130,11 @@ import type { ProjectService } from "./project-service.ts";
 import type { SchedulerService } from "./scheduler.ts";
 import type { StallDetector } from "./stall-detector.ts";
 import { uuidv7 } from "../utils/id.ts";
-import { selectSubAgentTurnModel } from "../harness/model-selection.ts";
+import {
+  selectSubAgentTurnModel,
+  validateModelInCatalog,
+  type ModelCatalogChoiceEntry,
+} from "../harness/model-selection.ts";
 import { resolveTurnCostUsd } from "../harness/usage.ts";
 import { splitMergedAcpModelId } from "../cli-supply/registry.ts";
 import {
@@ -166,6 +176,10 @@ import { DeliverableService } from "./deliverable-service.ts";
 import type { TaskCardService } from "./task-card-service.ts";
 import type { ReleaseService } from "./release-service.ts";
 import type { AgentTraceService } from "./agent-trace-service.ts";
+import type { JoinCoordinator } from "./join-coordinator.ts";
+import type { MemoryV2Service } from "./memory-v2-service.ts";
+import type { ModelCooldownLedger } from "./model-cooldown-ledger.ts";
+import { recordOrchV2Probe } from "../diagnostics/orch-v2-probe.ts";
 import {
   abortKeyOfConversation,
   buildMergedQueuePrompt,
@@ -226,6 +240,14 @@ export interface CommandBusDeps {
   customToolsService?: CustomToolsService;
   /** Lazy accessor for daemon-hosted VisualReviewService (used by `anna_open_visual_review` MCP tool). */
   getVisualReviewService?: () => VisualReviewService | undefined;
+  /** Orchestration V2: Persistent joinGroup wave barrier coordinator. */
+  joinCoordinator?: JoinCoordinator;
+  /** Orchestration V2: Runtime 429 cooldown ledger for in-place fallback hot-swap. */
+  modelCooldownLedger?: ModelCooldownLedger;
+  /** C-266 Memory V2: L0 Constitution kernel + 6-primitive hierarchical memory engine. */
+  memoryV2Service?: MemoryV2Service;
+  /** Feature flags gating V2 orchestration, memory, zero-copy forwarding & dev probes. */
+  featureFlags?: AnnaFeatureFlags;
 }
 
 function conversationKeyFromTraceScope(scope: AgentTraceScopeDTO): string | null {
@@ -254,9 +276,9 @@ export class CommandBus {
   private readonly liveTurns = new Map<string, Set<AbortController>>();
   /**
    * Active turn controllers that have already emitted at least one non-empty assistant reply text delta.
-   * Once a turn enters replying state, user `steer` / `chat.queue.promote` requests must downgrade to
-   * high-priority queue without aborting the live reply; explicit user Stop (`USER_ABORT_REASON`) and
-   * daemon shutdown (`DAEMON_SHUTDOWN_ABORT_REASON`) still abort immediately.
+   * Used by startup recovery / hot-restart telemetry (`wasReplying`) to distinguish mid-reply interruptions.
+   * User `steer` / `chat.queue.promote` requests DO interrupt active replying turns (deferring only during
+   * post-CLI `settling` teardown); explicit Stop (`USER_ABORT_REASON`) and shutdown also abort immediately.
    */
   private readonly replyingControllers = new WeakSet<AbortController>();
   /**
@@ -340,6 +362,8 @@ export class CommandBus {
       {
         sqlite: deps.sqlite,
         repos: deps.repos,
+        joinCoordinator: deps.joinCoordinator,
+        probeEnabled: deps.featureFlags?.v2Probe,
         isStopping: () => this.stopping,
         getActiveTurnId: (id) => this.activeSubAgentTurnId.get(id),
         enqueueAutoWakeToAnnaGlobal: (text, opts) => this.enqueueAutoWakeToAnnaGlobal(text, opts),
@@ -909,7 +933,19 @@ export class CommandBus {
       },
       onRecoveryExhausted: (record, reason) => this.handleNetworkRecoveryExhausted(record, reason),
     });
-    this.deps.mcpGateway.setBridgeLoader(() => this.loadMcpBridge());
+    this.deps.mcpGateway.setBridgeLoader(() => this.getMcpBridge());
+  }
+
+  private mcpBridgePromise?: Promise<McpOrchestratorBridge>;
+
+  public getMcpBridge(): Promise<McpOrchestratorBridge> {
+    if (!this.mcpBridgePromise) {
+      this.mcpBridgePromise = this.loadMcpBridge().catch((err) => {
+        this.mcpBridgePromise = undefined;
+        throw err;
+      });
+    }
+    return this.mcpBridgePromise;
   }
 
   // ==========================================================================
@@ -1227,27 +1263,28 @@ export class CommandBus {
     if (!wanted) return think ? { thinking: think } : {};
     const supply = (await this.cliSupply()).find((i) => i.id === cli);
     const models = supply?.models ?? [];
-    if (models.length === 0) {
-      throw new AnnaRpcError(
-        "INVALID_PARAMS",
-        `CLI '${cli}' 没有可用的模型目录（未安装或探测失败），无法校验 modelId "${wanted}"。请省略 modelId 以使用该 CLI 的默认模型，或先调用 anna_list_models 查看。`,
-        JSON_RPC_ERRORS.INVALID_PARAMS,
-      );
+    return validateModelInCatalog(cli, wanted, think, models, {
+      requireNonEmptyCatalog: true,
+    });
+  }
+
+  /**
+   * Resolves the known model catalog for `cli` used by `chat.switchCli`:
+   * - Prefers explicit `settings.modelCatalog[cli]` when populated (supports isolated tests too);
+   * - Otherwise consults `cliSupply` for real CLIs (skipped when a test fixture override is installed
+   *   so fixture tests never leak host CLI catalogs).
+   */
+  private async resolveKnownSwitchModels(cli: CliDriverId): Promise<ModelCatalogChoiceEntry[]> {
+    const fullSettings = this.deps.repos.settings.getFullSettings();
+    const configured = fullSettings.modelCatalog?.[cli];
+    if (Array.isArray(configured) && configured.length > 0) {
+      return configured;
     }
-    const lower = wanted.toLowerCase();
-    const exact = models.find((m) => m.id.toLowerCase() === lower) ?? models.find((m) => m.label.toLowerCase() === lower);
-    if (exact) return { modelId: exact.id, ...(think ? { thinking: think } : {}) };
-    const split = splitMergedAcpModelId(wanted);
-    if (split.thinking) {
-      const base = models.find((m) => m.id.toLowerCase() === split.baseId.toLowerCase());
-      if (base) return { modelId: base.id, thinking: think ?? split.thinking };
+    if (this.deps.driverFactory.hasDriverOverride(cli)) {
+      return [];
     }
-    const valid = models.map((m) => `${m.id}（${m.label}）`).join("、");
-    throw new AnnaRpcError(
-      "INVALID_PARAMS",
-      `未知模型 "${wanted}"（CLI ${cli}）。可用 modelId：${valid}。thinking 可选：${THINKING_LEVELS.join(" / ")}（单独传入）。`,
-      JSON_RPC_ERRORS.INVALID_PARAMS,
-    );
+    const supply = (await this.cliSupply()).find((i) => i.id === cli);
+    return supply?.models ?? [];
   }
 
   public registerForceCancel(key: string, fn: () => void): () => void {
@@ -1301,6 +1338,37 @@ export class CommandBus {
         if (!c.signal.aborted) this.replyingControllers.add(c);
       }
     }
+  }
+
+  /** Clears replying marker when a turn transitions back into an active tool call after brief narration text. */
+  public clearTurnReplying(key: string, ctrl?: AbortController): void {
+    if (ctrl) {
+      this.replyingControllers.delete(ctrl);
+      return;
+    }
+    const active = this.activeTurns.get(key);
+    if (active) this.replyingControllers.delete(active);
+    const live = this.liveTurns.get(key);
+    if (live) {
+      for (const c of live) this.replyingControllers.delete(c);
+    }
+  }
+
+  /**
+   * Determines whether a user steer / queue-promote request MUST be safely downgraded to priority-head
+   * queue (`mode: "queue"`, `prioritized: true`) rather than aborting the active turn:
+   * - `"settling"`: CLI execution already exited and the daemon is only persisting / unwinding.
+   * Active turns that are still executing (including when `isTurnReplying` is true) are NEVER
+   * silently downgraded here — explicit Steer / Promote genuinely interrupts them via driver cancel.
+   */
+  public resolveSteerDeferReason(
+    conversationKey: string,
+    _hasLiveTurnOverride?: boolean,
+  ): ChatQueueDeferReason | null {
+    if (this.isTurnSettling(conversationKey)) {
+      return "settling";
+    }
+    return null;
   }
 
   /** Returns true when the conversation's active live turn has already begun emitting non-empty assistant reply text. */
@@ -1542,6 +1610,10 @@ export class CommandBus {
   }
 
   /** True when a Worker turn is registered (live) or reserved (driver still resolving). */
+  public getActiveSubAgentTurnId(subAgentId: string): string | undefined {
+    return this.activeSubAgentTurnId.get(subAgentId);
+  }
+
   public hasLiveSubAgentTurn(subAgentId: string): boolean {
     const key = `sub_agent:${subAgentId}`;
     const live = this.liveTurns.get(key);
@@ -1746,6 +1818,7 @@ export class CommandBus {
     turnId: string | null;
     queued: ChatQueueItemDTO | null;
     deferredToQueue?: boolean;
+    deferReason?: ChatQueueDeferReason;
   }> {
     // Two-tier transparent redirect (Phase 2 P2-4):
     // Any legacy `channel: "project"` or `routedFrom` ("anna_console_direct" | "anna_briefing_followup")
@@ -1849,6 +1922,12 @@ export class CommandBus {
     }
 
     this.deps.breaker.assertNotTripped(resolvedProjectId ?? undefined, resolvedCli);
+    if (channel === "anna" && resolvedCli) {
+      assertCliProviderEnabled(
+        resolvedCli,
+        this.deps.repos.settings.getFullSettings().providerConfigs,
+      );
+    }
 
     const effectivePrincipal = input.principal ?? DEFAULT_LOCAL_PRINCIPAL;
     if (input.newSession && channel === "anna") {
@@ -1915,9 +1994,9 @@ export class CommandBus {
       });
 
     // 1. A turn is running on this conversation → queue (or steer: head of queue + graceful abort).
-    //    C-140 / C-172: Once the active turn is already replying OR settling (post-CLI teardown),
-    //    NEVER abort it on steer; downgrade cleanly to high-priority `mode: "queue"` so it runs first
-    //    immediately after teardown without leaving a ghost `steering` bar or poisoning `abortOnRegister`.
+    //    Only when the active turn is already settling (post-CLI teardown) do we downgrade cleanly
+    //    to high-priority `mode: "queue"` so it runs first without leaving a ghost `steering` bar
+    //    or poisoning `abortOnRegister`. Active turns (even while replying) genuinely steer-interrupt.
     if (this.isConversationBusy(conv)) {
       const inflightDrain = this.activeDrains.get(conv);
       if (inflightDrain) {
@@ -1934,14 +2013,20 @@ export class CommandBus {
         }
         if (this.isConversationBusy(conv)) {
           if (mode === "steer") {
-            const abortKey = abortKeyOfConversation(conv);
-            if (this.isTurnReplying(abortKey) || this.isTurnSettling(conv)) {
+            const deferReason = this.resolveSteerDeferReason(conv);
+            if (deferReason) {
               const downgraded = this.deps.sqlite.transaction(() => {
                 const it = this.deps.repos.chatQueue.promoteToQueueHead(stillQueued.id);
                 if (it) this.journalQueue(conv);
                 return it;
               });
-              return { message: null, turnId: null, queued: downgraded ?? stillQueued, deferredToQueue: true };
+              return {
+                message: null,
+                turnId: null,
+                queued: downgraded ?? stillQueued,
+                deferredToQueue: true,
+                deferReason,
+              };
             }
             this.steerConversation(conv);
           }
@@ -1950,17 +2035,16 @@ export class CommandBus {
         }
         return { message: null, turnId: null, queued: stillQueued };
       }
-      const abortKey = abortKeyOfConversation(conv);
-      const replyingOrSettling = this.isTurnReplying(abortKey) || this.isTurnSettling(conv);
-      if (mode === "steer" && replyingOrSettling) {
+      const deferReason = mode === "steer" ? this.resolveSteerDeferReason(conv) : null;
+      if (mode === "steer" && deferReason) {
         const queued = enqueue({ mode: "queue", prioritize: true });
         console.log(
-          `[annad] steer downgraded to priority queue on ${conv}: active turn is already ${this.isTurnSettling(conv) ? "settling" : "replying"}`,
+          `[annad] steer downgraded to priority queue on ${conv}: reason=${deferReason}`,
         );
         if (!this.isConversationBusy(conv) && !this.pausedByBreaker.has(conv)) {
           this.scheduleDrain(conv);
         }
-        return { message: null, turnId: null, queued, deferredToQueue: true };
+        return { message: null, turnId: null, queued, deferredToQueue: true, deferReason };
       }
       const queued = enqueue();
       if (mode === "steer") this.steerConversation(conv);
@@ -1998,7 +2082,24 @@ export class CommandBus {
         };
       }
       if (this.isConversationBusy(conv)) {
-        if (mode === "steer") this.steerConversation(conv);
+        if (mode === "steer") {
+          const deferReason = this.resolveSteerDeferReason(conv);
+          if (deferReason) {
+            const downgraded = this.deps.sqlite.transaction(() => {
+              const it = this.deps.repos.chatQueue.promoteToQueueHead(stillQueued.id);
+              if (it) this.journalQueue(conv);
+              return it;
+            });
+            return {
+              message: null,
+              turnId: null,
+              queued: downgraded ?? stillQueued,
+              deferredToQueue: true,
+              deferReason,
+            };
+          }
+          this.steerConversation(conv);
+        }
       } else if (!this.pausedByBreaker.has(conv)) {
         this.scheduleDrain(conv);
       }
@@ -2086,7 +2187,7 @@ export class CommandBus {
       this.deps.repos.settings.setAnnaPendingCliHandoff(null);
       this.deps.repos.settings.setAnnaLastError(null, null);
       this.deps.repos.settings.setAnnaContextUsage(null, null);
-      for (const drv of ["claude", "codex", "opencode", "antigravity"]) {
+      for (const drv of CLI_DRIVER_IDS) {
         globalMemorySnapshotCache.invalidateScope(`${drv}:anna:global`);
       }
       await this.deps.driverFactory.evictWarmSession("anna:global");
@@ -2135,6 +2236,7 @@ export class CommandBus {
     contextWindow?: ContextWindow;
     fast?: boolean;
     fastMode?: boolean;
+    workMode?: string | null;
     retryLastFailed?: boolean;
     retryPrompt?: string;
     /** R2-P0-02: Caller principal forwarded from `chat.switchCli` so retryPrompt never escalates to local_owner. */
@@ -2145,9 +2247,11 @@ export class CommandBus {
     previousCli: CliDriverId;
     previousModelId: string | null;
     previousThinking: ThinkingLevel | null;
+    previousWorkMode?: string | null;
     cli: CliDriverId;
     modelId: string | null;
     thinking: ThinkingLevel | null;
+    workMode?: string | null;
     cliChanged: boolean;
     pendingHandoff: PendingCliHandoffDTO | null;
     dividerMessage: MessageDTO | null;
@@ -2155,12 +2259,7 @@ export class CommandBus {
     subAgent?: SubAgentDTO;
     retriedTurnId?: string | null;
   }> {
-    const cliLabels: Record<CliDriverId, string> = {
-      claude: "Claude Code",
-      antigravity: "Antigravity",
-      codex: "Codex",
-      opencode: "OpenCode",
-    };
+    const cliLabels: Readonly<Record<CliDriverId, string>> = CLI_PROVIDER_DISPLAY_NAMES;
     const thinkLabels: Record<ThinkingLevel, string> = {
       off: "Off",
       low: "Low",
@@ -2192,17 +2291,42 @@ export class CommandBus {
         );
       }
 
+      // Reject disabled CLI providers before probing drivers or mutating state
+      assertCliProviderEnabled(
+        input.cli,
+        this.deps.repos.settings.getFullSettings().providerConfigs,
+      );
+
       // Validate target CLI availability before mutating state
       await this.deps.driverFactory.resolveDriver(input.cli);
+
+      // Reject unknown modelId against the target CLI's known model catalog before mutating state
+      const validatedAnnaChoice = input.modelId?.trim()
+        ? validateModelInCatalog(
+            input.cli,
+            input.modelId,
+            input.thinking,
+            await this.resolveKnownSwitchModels(input.cli),
+          )
+        : {};
 
       const previousCli = state.annaCliDriver;
       const previousModelId = state.annaBotSettings.modelId ?? null;
       const previousThinking = state.annaBotSettings.thinking ?? null;
+      const previousWorkMode = state.annaBotSettings.workMode ?? null;
       const cliChanged = previousCli !== input.cli;
       const resolvedModelId =
-        input.modelId?.trim() ||
-        (cliChanged ? null : previousModelId);
-      const resolvedThinking = input.thinking ?? previousThinking;
+        validatedAnnaChoice.modelId ??
+        (input.modelId?.trim() || (cliChanged ? null : previousModelId));
+      const resolvedThinking =
+        validatedAnnaChoice.thinking ?? input.thinking ?? previousThinking;
+      const resolvedWorkMode =
+        input.workMode !== undefined
+          ? (input.workMode?.trim() || null)
+          : cliChanged
+            ? resolveDefaultCliWorkMode(input.cli)
+            : previousWorkMode;
+      const workModeChanged = resolvedWorkMode !== previousWorkMode;
       const now = Date.now();
       const existingFailedPrompt =
         state.annaLastFailedPrompt ?? state.annaPendingCliHandoff?.lastFailedPrompt ?? null;
@@ -2211,6 +2335,8 @@ export class CommandBus {
         await this.deps.driverFactory.evictWarmSession("anna:global");
         this.deps.repos.settings.setAnnaExternalSid(null, null);
         this.deps.repos.settings.setAnnaContextUsage(null, null);
+      } else if (workModeChanged) {
+        await this.deps.driverFactory.evictWarmSession("anna:global");
       }
 
       const annaPatch: Record<string, unknown> = { cli: input.cli };
@@ -2219,6 +2345,7 @@ export class CommandBus {
       if (resolvedThinking) annaPatch.thinking = resolvedThinking;
       if (nextContext) annaPatch.contextWindow = nextContext;
       if (nextFast !== undefined) annaPatch.fastMode = nextFast;
+      if (input.workMode !== undefined || cliChanged) annaPatch.workMode = resolvedWorkMode;
 
       this.deps.repos.settings.setAnnaCliDriver(input.cli);
       const updatedSettings = this.deps.repos.settings.updateFullSettings({
@@ -2294,6 +2421,7 @@ export class CommandBus {
           toCli: input.cli,
           toModelId: resolvedModelId,
           toThinking: resolvedThinking,
+          toWorkMode: resolvedWorkMode,
           cliChanged,
           pendingHandoff,
           switchedAt: now,
@@ -2320,9 +2448,11 @@ export class CommandBus {
         previousCli,
         previousModelId,
         previousThinking,
+        previousWorkMode,
         cli: input.cli,
         modelId: resolvedModelId,
         thinking: resolvedThinking,
+        workMode: resolvedWorkMode,
         cliChanged,
         pendingHandoff,
         dividerMessage,
@@ -2375,22 +2505,47 @@ export class CommandBus {
       );
     }
 
+    // Reject disabled CLI providers before probing drivers or mutating state
+    assertCliProviderEnabled(
+      input.cli,
+      this.deps.repos.settings.getFullSettings().providerConfigs,
+    );
+
     // Validate target CLI availability before mutating state
     await this.deps.driverFactory.resolveDriver(input.cli);
+
+    // Reject unknown modelId against the target CLI's known model catalog before mutating state
+    const validatedWorkerChoice = input.modelId?.trim()
+      ? validateModelInCatalog(
+          input.cli,
+          input.modelId,
+          input.thinking,
+          await this.resolveKnownSwitchModels(input.cli),
+        )
+      : {};
 
     const previousCli = sa.cliDriver;
     const previousModelId = sa.modelId ?? null;
     const previousThinking = sa.thinking ?? null;
+    const previousWorkMode = sa.workMode ?? null;
     const cliChanged = previousCli !== input.cli;
     const resolvedModelId =
-      input.modelId?.trim() ||
-      (cliChanged ? null : previousModelId);
-    const resolvedThinking = input.thinking ?? previousThinking;
+      validatedWorkerChoice.modelId ??
+      (input.modelId?.trim() || (cliChanged ? null : previousModelId));
+    const resolvedThinking =
+      validatedWorkerChoice.thinking ?? input.thinking ?? previousThinking;
+    const resolvedWorkMode =
+      input.workMode !== undefined
+        ? (input.workMode?.trim() || null)
+        : cliChanged
+          ? resolveDefaultCliWorkMode(input.cli)
+          : previousWorkMode;
+    const workModeChanged = resolvedWorkMode !== previousWorkMode;
     const now = Date.now();
     const existingFailedPrompt =
       sa.lastFailedPrompt ?? sa.pendingCliHandoff?.lastFailedPrompt ?? null;
 
-    if (cliChanged) {
+    if (cliChanged || workModeChanged) {
       await this.deps.driverFactory.evictWarmSession(`sub_agent:${sa.id}`);
     }
 
@@ -2414,6 +2569,7 @@ export class CommandBus {
       cliDriver: input.cli,
       modelId: resolvedModelId,
       thinking: resolvedThinking,
+      workMode: resolvedWorkMode,
       ...(cliChanged ? { contextTokens: null, contextWindow: null } : {}),
       ...(cliChanged
         ? {
@@ -2493,6 +2649,7 @@ export class CommandBus {
         toCli: input.cli,
         toModelId: resolvedModelId,
         toThinking: resolvedThinking,
+        toWorkMode: resolvedWorkMode,
         cliChanged,
         pendingHandoff,
         switchedAt: now,
@@ -2521,9 +2678,11 @@ export class CommandBus {
       previousCli,
       previousModelId,
       previousThinking,
+      previousWorkMode,
       cli: input.cli,
       modelId: resolvedModelId,
       thinking: resolvedThinking,
+      workMode: resolvedWorkMode,
       cliChanged,
       pendingHandoff,
       dividerMessage,
@@ -2691,6 +2850,7 @@ export class CommandBus {
     items: ChatQueueItemDTO[];
     promoted: boolean;
     deferredToQueue?: boolean;
+    deferReason?: ChatQueueDeferReason;
   } {
     const existing = this.deps.repos.chatQueue.getById(queueId);
     if (!existing) {
@@ -2718,9 +2878,11 @@ export class CommandBus {
     const convKey = existing.conversationKey;
     const abortKey = abortKeyOfConversation(convKey);
     const hasLiveTurn = Boolean(this.liveTurns.get(abortKey)?.size);
-    // C-140 / C-172: While the active turn is already replying OR settling (post-CLI teardown),
-    // promote moves the item to the high-priority head band (`mode: "queue"`, `ord < 0`) WITHOUT aborting.
-    if ((hasLiveTurn && this.isTurnReplying(abortKey)) || this.isTurnSettling(convKey)) {
+    // C-172 / C-285: Only while the active turn is settling (post-CLI teardown) do we move the item
+    // into the high-priority head band (`mode: "queue"`, `prioritized: true`, `ord < 0`) without aborting.
+    // While the turn is actively executing (even if `isTurnReplying`), promote genuinely steers & interrupts.
+    const deferReason = this.resolveSteerDeferReason(convKey, hasLiveTurn);
+    if (deferReason) {
       const promotedHead = this.deps.sqlite.transaction(() => {
         const item = this.deps.repos.chatQueue.promoteToQueueHead(queueId);
         if (item) this.journalQueue(item.conversationKey);
@@ -2733,12 +2895,18 @@ export class CommandBus {
       }
       const items = filterUserVisibleQueueItems(this.deps.repos.chatQueue.list(convKey));
       console.log(
-        `[annad] promoteQueued(${queueId}) downgraded to priority queue head on ${convKey}: active turn is already ${this.isTurnSettling(convKey) ? "settling" : "replying"}`,
+        `[annad] promoteQueued(${queueId}) downgraded to priority queue head on ${convKey}: reason=${deferReason}`,
       );
       if (!this.isConversationBusy(convKey) && !this.pausedByBreaker.has(convKey)) {
         this.scheduleDrain(convKey);
       }
-      return { conversationKey: convKey, items, promoted: true, deferredToQueue: true };
+      return {
+        conversationKey: convKey,
+        items,
+        promoted: true,
+        deferredToQueue: true,
+        deferReason,
+      };
     }
 
     const alreadySteer = existing.mode === "steer";
@@ -2890,23 +3058,19 @@ export class CommandBus {
   }
 
   /**
-   * A-10: Single-layer steer abort — immediately signals the active turn controller
+   * A-10 / C-285: Single-layer steer abort — immediately signals the active turn controller
    * (`STEER_ABORT_REASON`, or `STEER_FORCE_ABORT_REASON` on repeated promote). Protocol-level
    * frame boundary protection (<=1.5s) lives solely in `AcpStdioDriver`.
-   * C-140: Never aborts an active turn that has already started streaming reply text (unless
-   * explicitly overridden by internal watchdog `allowWhileReplying: true`).
+   * Only defers abort when the turn is already in post-CLI `settling` teardown (never on `replying`).
    */
   private steerConversation(
     conversationKey: string,
     opts?: { force?: boolean; allowWhileReplying?: boolean },
   ): void {
-    if (
-      !opts?.allowWhileReplying &&
-      (this.isTurnReplying(abortKeyOfConversation(conversationKey)) ||
-        this.isTurnSettling(conversationKey))
-    ) {
+    const deferReason = this.resolveSteerDeferReason(conversationKey);
+    if (deferReason) {
       console.log(
-        `[annad] deferring steer abort on ${conversationKey}: active turn is already ${this.isTurnSettling(conversationKey) ? "settling" : "replying"}`,
+        `[annad] deferring steer abort on ${conversationKey}: reason=${deferReason}`,
       );
       if (!this.isConversationBusy(conversationKey) && !this.pausedByBreaker.has(conversationKey)) {
         this.scheduleDrain(conversationKey);
@@ -3010,6 +3174,10 @@ export class CommandBus {
       let cli: CliDriverId;
       if (target.channel === "anna" || target.channel === "project") {
         cli = this.deps.repos.settings.get().annaCliDriver;
+        assertCliProviderEnabled(
+          cli,
+          this.deps.repos.settings.getFullSettings().providerConfigs,
+        );
       } else {
         const sa = this.deps.repos.subAgents.getById(target.subAgentId!)!;
         if (sa.takeoverActive) {
@@ -3558,6 +3726,7 @@ export class CommandBus {
     turnId: string | null;
     queued: ChatQueueItemDTO | null;
     deferredToQueue?: boolean;
+    deferReason?: ChatQueueDeferReason;
   }> {
     const { oob, channel, projectId, subAgentId, principal } = input;
     const convKey = conversationKeyFor(channel, projectId, subAgentId ?? undefined);
@@ -4210,9 +4379,10 @@ export class CommandBus {
 
     const project = this.deps.repos.projects.getById(subAgent.projectId)!;
     const turnId = input.turnId ?? uuidv7("turn");
-    const { driver, executablePath } = await this.deps.driverFactory.resolveDriver(
-      subAgent.cliDriver,
-    );
+    let activeCli: CliDriverId = subAgent.cliDriver;
+    const initialResolved = await this.deps.driverFactory.resolveDriver(activeCli);
+    let activeDriver = initialResolved.driver;
+    let activeExecutablePath = initialResolved.executablePath;
     if (this.stopping) {
       return { turnId, done: Promise.resolve() };
     }
@@ -4224,7 +4394,9 @@ export class CommandBus {
     });
     const mcpUrl = `${this.deps.getHttpUrl()}/mcp?st=${encodeURIComponent(mcpSession.token)}`;
 
-    const globalMemory = this.deps.repos.memory.listGlobalActive();
+    const globalMemory = this.deps.memoryV2Service
+      ? this.deps.memoryV2Service.listL0AsGlobalMemoryItems()
+      : this.deps.repos.memory.listGlobalActive();
 
     // P0-08 + C-113: Resolve unified RoleProfile / AgentProfile toolPolicy (fail-closed intersection).
     // When `allowWriteFiles === false` (read-only auditor/reviewer), enforce `permissionMode = "readOnly"`
@@ -4279,6 +4451,7 @@ export class CommandBus {
       roleName: boundRole?.name ?? null,
       rolePrompt: resolvedRolePrompt,
       injectHeadlessUiRedline,
+      isReadOnly: isReadOnlyBot,
     });
 
     const abortKey = `sub_agent:${subAgent.id}`;
@@ -4308,7 +4481,7 @@ export class CommandBus {
         annaHome: this.deps.paths.annaHome,
         subAgentId: subAgent.id,
         projectRoot: project.rootPath,
-        allowedPaths: subAgent.allowedPaths,
+        allowedPaths: isReadOnlyBot ? ["**"] : subAgent.allowedPaths,
         headCommit,
       });
       this.deps.repos.subAgents.setDirectBackupPath(subAgent.id, backup.backupDir);
@@ -4373,7 +4546,8 @@ export class CommandBus {
       ? "readOnly"
       : (project.permissionPolicy ?? this.deps.repos.settings.get().permissionMode ?? "bypass");
     // The sub-agent's own model / thinking win; unset fields inherit the project bot's (same CLI only).
-    const model = selectSubAgentTurnModel(subAgent, project.modelConfig);
+    let activeModel = selectSubAgentTurnModel(subAgent, project.modelConfig);
+    const model = activeModel;
     // Respect CLI-engine binding & lazy hot-switch handoff:
     // - If `pendingCliHandoff` is set (after an in-place CLI switch), start a fresh session on the new CLI
     //   and lazily inject distilled checkpoint + recent turns + live worktree git status & unfinished checklist.
@@ -4443,19 +4617,20 @@ export class CommandBus {
       let errorLogs: string[] = [];
       let warnLogs: string[] = [];
       let currentExternalSid = effectiveExternalSid;
+      let quotaFallbackAttempts = 0;
       const runSingleAttempt = async (attemptPrompt: string) => {
         streamedCostUsd = 0;
         toolCallCount = 0;
         errorLogs = [];
         warnLogs = [];
-        return await driver.runTurn({
-          cli: subAgent.cliDriver,
-          executablePath,
+        return await activeDriver.runTurn({
+          cli: activeCli,
+          executablePath: activeExecutablePath,
           cwd: subAgent.worktreePath,
           prompt: attemptPrompt,
           systemPrompt,
           permissionMode,
-          ...model,
+          ...activeModel,
           cliPricing: this.deps.repos.settings.getFullSettings().cliPricing,
           externalSid: currentExternalSid,
           forkFromSid: input.forkFromSid ?? null,
@@ -4463,11 +4638,11 @@ export class CommandBus {
           mcpSessionToken: mcpSession.token,
           // agy shares one per-user schema dir per MCP server name: Workers must never mount as `anna`
           // or they overwrite the global ANNA session's tool schemas (→ `unknown tool: call_mcp_tool`).
-          ...(subAgent.cliDriver === "antigravity" ? { annaMcpServerName: ANNA_WORKER_MCP_SERVER_NAME } : {}),
+          ...(activeCli === "antigravity" ? { annaMcpServerName: ANNA_WORKER_MCP_SERVER_NAME } : {}),
           requireMcpHandshake:
-            subAgent.cliDriver === "antigravity" &&
+            activeCli === "antigravity" &&
             process.env.ANNA_AGY_USE_PRINT !== "1" &&
-            !executablePath.startsWith("fixture:"),
+            !activeExecutablePath.startsWith("fixture:"),
           verifyMcpConnected: () =>
             Boolean((this.deps.mcpGateway.getSession(mcpSession.token)?.requestsCount ?? 0) > 0),
           ...(extraMcpServers.length > 0 ? { extraMcpServers } : {}),
@@ -4521,7 +4696,7 @@ export class CommandBus {
             if (ev.type === "session_id") {
               this.deps.repos.subAgents.update(subAgent.id, {
                 externalSid: ev.sessionId,
-                externalSidCli: subAgent.cliDriver,
+                externalSidCli: activeCli,
               });
               this.deps.repos.recovery.updateExternalSid(subAgentConvKey, ev.sessionId);
             } else if (ev.type === "delta") {
@@ -4551,6 +4726,9 @@ export class CommandBus {
             } else if (ev.type === "trace") {
               if (ev.item.kind === "tool") {
                 toolCallCount += 1;
+                if (ev.item.status === "running") {
+                  this.clearTurnReplying(abortKey, abortCtrl);
+                }
               }
               trace?.record(ev.item);
             }
@@ -4602,6 +4780,112 @@ export class CommandBus {
         });
       };
 
+      const tryRuntimeQuotaFallback = async (
+        diagnosis: WorkerExecutionDiagnosis,
+      ): Promise<boolean> => {
+        if (
+          diagnosis.category !== "quota_exceeded" ||
+          abortCtrl.signal.aborted ||
+          !this.deps.modelCooldownLedger ||
+          quotaFallbackAttempts >= 2
+        ) {
+          return false;
+        }
+        const fromCli = activeCli;
+        const fromModelId = activeModel.modelId ?? subAgent.modelId ?? "";
+        const cooldown = this.deps.modelCooldownLedger.recordCooldown({
+          cli: fromCli,
+          modelId: fromModelId,
+          retryAfterHint: diagnosis.retryAfterHint,
+          reason: diagnosis.message,
+        });
+        this.deps.journal.broadcast({
+          seqId: 0,
+          transient: true,
+          ts: Date.now(),
+          type: "orchestration.cooldownUpdated",
+          payload: { cooldowns: this.deps.modelCooldownLedger.listActive() },
+        });
+
+        const fullSettings = this.deps.repos.settings.getFullSettings();
+        const disabledClis = new Set<CliDriverId>();
+        for (const candidateCli of CLI_DRIVER_IDS) {
+          if (fullSettings.providerConfigs?.[candidateCli]?.enabled === false) {
+            disabledClis.add(candidateCli);
+          }
+        }
+        const effectiveRole = subAgent.roleId
+          ? findEffectiveProjectRole(this.deps.repos.roleProfiles.list(), project, subAgent.roleId)?.role ?? boundRole
+          : boundRole;
+        const nextTarget = this.deps.modelCooldownLedger.selectAvailableFallback({
+          current: {
+            cli: fromCli,
+            modelId: fromModelId,
+            thinking: activeModel.thinkingLevel ?? subAgent.thinking ?? "high",
+          },
+          roleFallback: effectiveRole?.fallbackModel ?? null,
+          disabledClis,
+        });
+        if (!nextTarget) {
+          return false;
+        }
+
+        let resolvedNext: Awaited<ReturnType<typeof this.deps.driverFactory.resolveDriver>>;
+        try {
+          resolvedNext = await this.deps.driverFactory.resolveDriver(nextTarget.cli);
+        } catch {
+          return false;
+        }
+
+        quotaFallbackAttempts += 1;
+        activeCli = nextTarget.cli;
+        activeModel = {
+          modelId: nextTarget.modelId,
+          thinkingLevel: nextTarget.thinking,
+        };
+        activeDriver = resolvedNext.driver;
+        activeExecutablePath = resolvedNext.executablePath;
+        currentExternalSid = null;
+
+        const fallbackNote = `运行期触发 429 限流（${fromCli}/${fromModelId || "default"}，冷却 ${Math.round(cooldown.cooldownMs / 60_000)}m），已原地热切备模 ${nextTarget.cli}/${nextTarget.modelId} (${nextTarget.thinking}) 续跑`;
+        const updatedSa = this.deps.repos.subAgents.update(subAgent.id, {
+          cliDriver: activeCli,
+          modelId: nextTarget.modelId,
+          thinking: nextTarget.thinking,
+          externalSid: null,
+          externalSidCli: null,
+          fallbackReason: fallbackNote,
+        });
+        if (updatedSa) {
+          this.deps.journal.append({
+            type: "subagent.updated",
+            projectId: project.id,
+            subAgentId: updatedSa.id,
+            payload: { subAgent: updatedSa },
+          });
+        }
+        const log = {
+          ts: new Date().toTimeString().slice(0, 8),
+          tag: "warn" as const,
+          msg: `[self-heal:429] ${fallbackNote}`,
+        };
+        this.deps.ptyHub.appendStructuredLog(subAgent.id, log);
+        this.deps.coalescer.pushSubAgentLog(subAgent.id, log, project.id);
+        recordOrchV2Probe(
+          {
+            event: "model_429_fallback",
+            auto_fallback_count: 1,
+            cooldown_ms: cooldown.cooldownMs,
+            from_cli: fromCli,
+            from_model: fromModelId || "default",
+            to_cli: nextTarget.cli,
+            to_model: nextTarget.modelId,
+          },
+          { enabled: this.deps.featureFlags?.v2Probe },
+        );
+        return true;
+      };
+
       const logSilentCrashRetry = (diagnosis: WorkerExecutionDiagnosis) => {
         const log = {
           ts: new Date().toTimeString().slice(0, 8),
@@ -4639,6 +4923,10 @@ export class CommandBus {
 
           if (thrownErr !== null) {
             const thrownDiag = classifyThrownWorkerError(thrownErr);
+            if (await tryRuntimeQuotaFallback(thrownDiag)) {
+              attemptPrompt = `[内部自愈续跑 · 429 热切备模] 上一模型触发 429 限流，已在原槽位自动切换至备用模型续跑。请先核查当前工作区/远端已完成状态，避免重复执行非幂等操作，直接补完剩余步骤并提交交接。\n\n原任务指令：\n${input.prompt}`;
+              continue;
+            }
             const retriesUsed = this.silentCrashRetryCount.get(retryKey) ?? 0;
             if (
               !abortCtrl.signal.aborted &&
@@ -4659,7 +4947,7 @@ export class CommandBus {
             currentExternalSid = result.externalSid;
             this.deps.repos.subAgents.update(subAgent.id, {
               externalSid: result.externalSid,
-              externalSidCli: subAgent.cliDriver,
+              externalSidCli: activeCli,
             });
             this.deps.repos.recovery.updateExternalSid(subAgentConvKey, result.externalSid);
           }
@@ -4683,6 +4971,10 @@ export class CommandBus {
             : null;
 
           if (explicitDiagnosis) {
+            if (await tryRuntimeQuotaFallback(explicitDiagnosis)) {
+              attemptPrompt = `[内部自愈续跑 · 429 热切备模] 上一模型触发 429 限流，已在原槽位自动切换至备用模型续跑。请先核查当前工作区/远端已完成状态，避免重复执行非幂等操作，直接补完剩余步骤并提交交接。\n\n原任务指令：\n${input.prompt}`;
+              continue;
+            }
             const retriesUsed = this.silentCrashRetryCount.get(retryKey) ?? 0;
             if (
               !wasAttemptAborted &&
@@ -4713,6 +5005,17 @@ export class CommandBus {
           result.usage && ctxWindow !== null && !result.usage.contextWindow
             ? { ...result.usage, contextWindow: ctxWindow }
             : result.usage;
+        const reportedModelId =
+          result.effectiveModelId !== undefined
+            ? result.effectiveModelId?.trim() || null
+            : (model.modelId ?? null);
+        const reportedThinking =
+          result.effectiveThinkingLevel !== undefined
+            ? (result.effectiveThinkingLevel ?? null)
+            : (model.thinkingLevel ?? null);
+        if (result.effectiveModelId !== undefined) {
+          trace?.setModelId(reportedModelId);
+        }
         trace?.setUsage(enrichedUsage);
         if (ctxTokens !== null && ctxTokens > 0) {
           this.deps.repos.subAgents.update(subAgent.id, {
@@ -4728,7 +5031,7 @@ export class CommandBus {
         });
         const turnCostUsd = resolveTurnCostUsd({
           cli: subAgent.cliDriver,
-          modelId: model.modelId,
+          modelId: reportedModelId ?? model.modelId,
           usage: result.usage,
           reportedCostUsd: result.costUsd > 0 ? result.costUsd : streamedCostUsd,
           pricingTable: this.deps.repos.settings.getFullSettings().cliPricing,
@@ -4903,24 +5206,24 @@ export class CommandBus {
         });
         const replyText = reply.text;
         const thinkLabel =
-          model.thinkingLevel === "off"
+          reportedThinking === "off"
             ? "Off"
-            : model.thinkingLevel === "low"
+            : reportedThinking === "low"
               ? "Low"
-              : model.thinkingLevel === "medium"
+              : reportedThinking === "medium"
                 ? "Medium"
-                : model.thinkingLevel === "high"
+                : reportedThinking === "high"
                   ? "High"
-                  : model.thinkingLevel === "extra"
+                  : reportedThinking === "extra"
                     ? "Extra"
                     : "";
-        const conciseSubtag = [model.modelId ?? "", thinkLabel].filter(Boolean).join(" · ");
+        const conciseSubtag = [reportedModelId ?? "", thinkLabel].filter(Boolean).join(" · ");
         const enrichedMeta: Record<string, unknown> = {
           ...(reply.meta ?? {}),
           traceTurnId: turnId,
           cli: subAgent.cliDriver,
-          ...(model.modelId ? { modelId: model.modelId } : {}),
-          ...(model.thinkingLevel ? { thinking: model.thinkingLevel } : {}),
+          ...(reportedModelId ? { modelId: reportedModelId } : {}),
+          ...(reportedThinking ? { thinking: reportedThinking } : {}),
         };
         this.deps.sqlite.transaction(() => {
           const placeholderSeq = this.deps.journal.getLatestSeqId() + 1;
@@ -5827,6 +6130,7 @@ export class CommandBus {
       hasLiveSubAgentTurn: (id) => this.hasLiveSubAgentTurn(id),
       isConversationBusy: (convKey) => this.isConversationBusy(convKey),
       isTurnReplying: (abortKey) => this.isTurnReplying(abortKey),
+      isTurnSettling: (convKey) => this.isTurnSettling(convKey),
       enqueueChat: (target, input) => this.enqueueChat(target, input),
       steerConversation: (convKey, opts) => this.steerConversation(convKey, opts),
       runSubAgentTurn: (input) => this.runSubAgentTurn(input),

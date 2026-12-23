@@ -9,14 +9,19 @@ import {
   IsolationModeSchema,
   PermissionModeSchema,
   ProjectRoleOverrideSchema,
+  resolveAnnaFeatureFlags,
   TaskChecklistStatusSchema,
   ThinkingLevelSchema,
+  type AnnaFeatureFlags,
+  type CliDriverId,
+  type ThinkingLevel,
 } from "@anna/shared";
 import type { McpOrchestratorBridge } from "../types.ts";
 import { McpToolError, runMcpToolHandler } from "../errors.ts";
 import { registerPushScratchpadTool } from "./scratchpad.tool.ts";
 import { registerReadThreadTool } from "./read-thread.tool.ts";
 import { registerOpenVisualReviewTool } from "./visual-review.tool.ts";
+import { registerMemoryTool } from "./memory.tool.ts";
 
 /** `{ cli?, modelId?, thinking? }` — the subset of BotModelConfig for creating a project's default Worker model. */
 const McpBotModelConfigSchema = BotModelConfigSchema.pick({ cli: true, modelId: true, thinking: true });
@@ -66,7 +71,9 @@ export function registerAnnaGlobalTools(
   server: McpServer,
   bridge: McpOrchestratorBridge,
   defaultProjectId?: string | (() => string | undefined),
+  featureFlags?: AnnaFeatureFlags,
 ): void {
+  const flags = featureFlags ?? resolveAnnaFeatureFlags();
   // ---- 1. Project Overview & Lazy Context Pull ----
   server.tool(
     "anna_list_projects_overview",
@@ -280,6 +287,16 @@ export function registerAnnaGlobalTools(
       .describe(
         "Default false. When a clean idle `waiting` slot of the same role/code exists, OrchestrationPolicy automatically reuses it in-place (`freshSession: true`) to prevent duplicate Workers. Set true ONLY for an explicit parallel/long-lived preview branch.",
       ),
+    joinGroup: z
+      .object({
+        groupId: z.string().trim().min(1).max(120),
+        expectedCount: z.number().int().min(1).max(64),
+        joinPolicy: z.enum(["all_settled", "fail_fast"]).optional(),
+      })
+      .optional()
+      .describe(
+        "Optional parallel wave joinGroup barrier: buffers N sibling Worker settlements and emits ONLY ONE aggregated Auto-Wake to ANNA once all expectedCount members settle (or immediately on first failure under fail_fast).",
+      ),
   };
 
   const handleSpawnWorker = async (args: {
@@ -290,7 +307,7 @@ export function registerAnnaGlobalTools(
     taskSummary?: string;
     specMd?: string;
     isolationMode?: "worktree" | "direct";
-    cliDriver?: "claude" | "antigravity" | "codex" | "opencode";
+    cliDriver?: CliDriverId;
     modelId?: string;
     model?: string;
     thinking?: "off" | "low" | "medium" | "high" | "extra";
@@ -306,6 +323,11 @@ export function registerAnnaGlobalTools(
     approvedDecisionId?: string;
     userConfirmedOverride?: boolean;
     forceNewSlot?: boolean;
+    joinGroup?: {
+      groupId: string;
+      expectedCount: number;
+      joinPolicy?: "all_settled" | "fail_fast";
+    };
   }) =>
     runMcpToolHandler(() => {
       const resolvedProjectId =
@@ -335,6 +357,7 @@ export function registerAnnaGlobalTools(
         ...(args.approvedDecisionId ? { approvedDecisionId: args.approvedDecisionId } : {}),
         ...(args.userConfirmedOverride === true ? { userConfirmedOverride: true } : {}),
         ...(args.forceNewSlot === true ? { forceNewSlot: true } : {}),
+        ...(args.joinGroup ? { joinGroup: args.joinGroup } : {}),
       });
     });
 
@@ -379,6 +402,21 @@ export function registerAnnaGlobalTools(
       .describe(
         "Default false. When true and the Worker is idle (`waiting` / `review` / `failed`), reuse the SAME Worker id / sidebar card / worktree for an UNRELATED task with zero context: clears its CLI session (no old history), archives prior checklist items, allocates a brand-new Briefing V2 round card `C-xxx+1`, and fast-forwards a clean, behind-main `worktree` to the latest integration HEAD.",
       ),
+    cliDriver: CliDriverIdSchema.optional().describe(
+      "Optional CLI driver override when waking/reusing an idle Worker (`waiting` / `review` / `failed`). Omit to preserve the slot's existing CLI.",
+    ),
+    modelId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe(
+        "Optional model ID override when waking/reusing an idle Worker (`waiting` / `review` / `failed`). Omit to preserve the slot's existing model.",
+      ),
+    thinking: ThinkingLevelSchema.optional().describe(
+      "Optional thinking effort override when waking/reusing an idle Worker (`waiting` / `review` / `failed`). Omit to preserve the slot's existing thinking level.",
+    ),
     taskTitle: z
       .string()
       .trim()
@@ -422,6 +460,9 @@ export function registerAnnaGlobalTools(
     addAllowedPaths?: string[];
     checklist?: Array<string | { title: string; summary?: string }>;
     freshSession?: boolean;
+    cliDriver?: CliDriverId;
+    modelId?: string;
+    thinking?: ThinkingLevel;
     taskTitle?: string;
     taskSummary?: string;
     specMd?: string;
@@ -442,6 +483,9 @@ export function registerAnnaGlobalTools(
         addAllowedPaths: args.addAllowedPaths,
         checklist: args.checklist,
         ...(args.freshSession === true ? { freshSession: true } : {}),
+        ...(args.cliDriver ? { cliDriver: args.cliDriver } : {}),
+        ...(args.modelId ? { modelId: args.modelId } : {}),
+        ...(args.thinking ? { thinking: args.thinking } : {}),
         ...(args.taskTitle ? { taskTitle: args.taskTitle } : {}),
         ...(args.taskSummary !== undefined ? { taskSummary: args.taskSummary } : {}),
         ...(args.specMd !== undefined ? { specMd: args.specMd } : {}),
@@ -556,7 +600,7 @@ export function registerAnnaGlobalTools(
 
   server.tool(
     "anna_trigger_merge",
-    "Acquire the per-project merge mutex and execute the 4-step controlled merge pipeline (Finalize -> Rebase -> FF-Merge -> Verify -> Post-Merge) for a Worktree Worker in review/waiting state. Decouples Worker from Task: defaults to `postMerge: 'keep_warm'` (`keepWarm: true`) — merges to main, archives this round's checklist items, aligns the worktree to latest main HEAD, and returns the Worker to `waiting` standby for reuse. Only pass `postMerge: 'archive'` or `keepWarm: false` to explicitly reclaim the worktree via GC and retire/archive the Worker. On MERGE_CONFLICT or VERIFY_FAILED, instruct the Worker via `anna_send_to_worker` to fix and resubmit.",
+    "Acquire the per-project merge mutex and execute the 4-step controlled merge pipeline (Finalize -> Rebase -> FF-Merge -> Verify -> Post-Merge) for a Worktree Worker in review/waiting state. Respects global `mergePolicy`: under `'on_demand'` (default), REQUIRES explicit user confirmation (`userConfirmed: true` or a resolved `approvedDecisionId`) before merging — inspect and report summary to the user first instead of silently merging; under `'auto_small_fix'`, autonomous merge is permitted. Defaults to `postMerge: 'keep_warm'` (`keepWarm: true`) — merges to main, archives this round's checklist items, aligns the worktree to latest main HEAD, and returns the Worker to `waiting` standby for reuse. Only pass `postMerge: 'archive'` or `keepWarm: false` to explicitly reclaim the worktree via GC and retire/archive the Worker. On MERGE_CONFLICT or VERIFY_FAILED, instruct the Worker via `anna_send_to_worker` to fix and resubmit.",
     {
       subAgentId: z.string().min(1).describe("Worker ID (`sa_...`) or unique Worker code."),
       projectId: z.string().min(1).optional().describe("Optional project ID / name / rootPath for disambiguation."),
@@ -570,6 +614,20 @@ export function registerAnnaGlobalTools(
         .enum(["keep_warm", "archive"])
         .optional()
         .describe("Explicit post-merge lifecycle mode: 'keep_warm' (default: retain worktree & return to waiting) or 'archive' (Worktree GC & retire/archive Worker)."),
+      approvedDecisionId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Resolved & approved decision card ID authorizing merge under `mergePolicy = 'on_demand'`."),
+      userConfirmed: z
+        .boolean()
+        .optional()
+        .describe("Set true ONLY when the user explicitly approved merging this Worker in chat (required under `mergePolicy = 'on_demand'` if no `approvedDecisionId`)."),
+      confirmationNote: z
+        .string()
+        .max(240)
+        .optional()
+        .describe("Optional short audit note citing the user's merge approval."),
     },
     async (args) => runMcpToolHandler(() => bridge.triggerMerge(args)),
   );
@@ -841,6 +899,17 @@ export function registerAnnaGlobalTools(
         })
         .optional()
         .describe("Optional structured high-risk operation preview."),
+      approvalBinding: z
+        .object({
+          action: z.string().min(1),
+          projectId: z.string().min(1),
+          channelId: z.string().nullable().optional(),
+          targetCommit: z.string().nullable().optional(),
+          argsHash: z.string().min(1),
+          expiresAt: z.number().int().positive(),
+        })
+        .optional()
+        .describe("Optional hash-bound single-use approval binding (returned by anna_manage_release preview for formal public/release channels)."),
       options: z
         .array(
           z.object({
@@ -942,6 +1011,7 @@ export function registerAnnaGlobalTools(
             : {}),
           ...(args.nonBlocking !== undefined ? { nonBlocking: args.nonBlocking } : {}),
           ...(args.timeoutMinutes !== undefined ? { timeoutMinutes: args.timeoutMinutes } : {}),
+          ...(args.approvalBinding ? { approvalBinding: args.approvalBinding } : {}),
           options: resolvedOptions,
         });
       }),
@@ -1061,6 +1131,132 @@ export function registerAnnaGlobalTools(
   );
 
   server.tool(
+    "anna_manage_task_cards",
+    "Manage Briefing V2 Todo `C-xxx` cards without spawning an Agent yet (stack pending tasks & launch later individually or in batch): " +
+      "`create_todo` needs `projectId` + `title` (optional `goalSummary`, `specMd`, `checklist`, `roleId`, `workerCode`, `isolationMode`, `cliDriver`, `modelId`, `thinking`, `allowedPaths`) → allocates a real `C-xxx` card in `todo` status with ZERO Worker/worktree spawned; " +
+      "`list` (optional `projectId`, `statuses` defaulting to `['todo']`, `limit`) → returns matching cards; " +
+      "`update_todo` needs `cardId` (ID or `C-xxx` code) + fields to edit while still in `todo` status; " +
+      "`discard_todo` needs `cardId` (+ optional `reason`) → cancels an unstarted Todo card; " +
+      "`start_todo` needs `cardId` (+ optional overrides `roleId`/`workerCode`/`subAgentId`/`isolationMode`/`cliDriver`/`modelId`/`thinking`/`allowedPaths`/`forceNewSlot`) → promotes the EXACT `C-xxx` card in-place (`todo` → `running`) by reusing a clean idle slot or spawning a Worker; " +
+      "`start_todos` (optional `cardIds` or `projectId`, `forceNewSlot`) → one-click batch-starts stacked Todo cards in FIFO order.",
+    {
+      action: z.enum(["create_todo", "update_todo", "list", "discard_todo", "start_todo", "start_todos"]),
+      projectId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Target project ID, exact name/slug, or local rootPath (required for create_todo; optional filter for list / start_todos / code lookup)."),
+      cardId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Target TaskCard ID (`tc_...`) or `C-xxx` code (required for update_todo / discard_todo / start_todo)."),
+      cardIds: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(30)
+        .optional()
+        .describe("Optional explicit list of Todo card IDs / `C-xxx` codes to batch-start via action='start_todos' (omit to start all queued Todo cards in scope)."),
+      title: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Concise one-line card title (required for create_todo)."),
+      goalSummary: z
+        .string()
+        .trim()
+        .max(400)
+        .nullable()
+        .optional()
+        .describe("Optional concise goal summary (≤100 chars preferred)."),
+      specMd: z
+        .string()
+        .max(40_000)
+        .nullable()
+        .optional()
+        .describe("Optional goal, acceptance criteria, constraints & scope Markdown delivered to the Worker when started."),
+      kind: z.enum(["code", "non_code", "research", "ops"]).optional(),
+      checklist: z
+        .array(
+          z.union([
+            z.string().trim().min(1).max(200),
+            z.object({
+              id: z.string().trim().min(1).optional(),
+              title: z.string().trim().min(1).max(200),
+              summary: z.string().trim().max(200).optional(),
+            }),
+          ]),
+        )
+        .max(30)
+        .optional()
+        .describe("Optional deliverable checklist items preserved onto the Worker when the Todo card starts."),
+      roleId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(80)
+        .nullable()
+        .optional()
+        .describe("Optional planned RoleProfile ID/code (e.g. 'WORKER', 'UI-DESIGNER', 'ARCH-AUDITOR') applied on start."),
+      workerCode: z
+        .string()
+        .trim()
+        .min(1)
+        .max(60)
+        .nullable()
+        .optional()
+        .describe("Optional planned Worker slot code (e.g. 'FE-WORKER') applied on start."),
+      subAgentId: z
+        .string()
+        .trim()
+        .min(1)
+        .optional()
+        .describe("Optional existing warm Worker ID/code to bind directly on action='start_todo'."),
+      isolationMode: IsolationModeSchema.nullable().optional(),
+      cliDriver: CliDriverIdSchema.nullable().optional(),
+      modelId: z.string().trim().min(1).max(120).nullable().optional(),
+      thinking: ThinkingLevelSchema.nullable().optional(),
+      allowedPaths: z.array(z.string().trim().min(1).max(260)).max(32).nullable().optional(),
+      statuses: z
+        .array(
+          z.enum([
+            "todo",
+            "running",
+            "blocked",
+            "waiting",
+            "review",
+            "merged_unreleased",
+            "releasing",
+            "released",
+            "archived",
+            "failed",
+            "discarded",
+          ]),
+        )
+        .optional()
+        .describe("Status filter for action='list' (defaults to ['todo'])."),
+      reason: z.string().max(240).optional().describe("Optional reason when discarding a Todo card."),
+      forceNewSlot: z.boolean().optional().describe("Bypass idle slot reuse when starting Todo card(s)."),
+      limit: z.number().int().min(1).max(200).optional().describe("Max cards returned by action='list'."),
+    },
+    async (args) =>
+      runMcpToolHandler(() =>
+        bridge.manageTaskCards({
+          ...args,
+          projectId:
+            args.projectId ??
+            (args.action === "create_todo"
+              ? typeof defaultProjectId === "function"
+                ? defaultProjectId()
+                : defaultProjectId
+              : undefined),
+        }),
+      ),
+  );
+
+  server.tool(
     "anna_manage_release",
     "Manage Briefing V2.5 Releases (per-channel watermarks, 3-tier channel sniffing, objective artifact `record` settlement & `confirm` build/settlement). " +
       "`preview` needs `projectId` (optional `profileId`/`channelId`, `channels`) → lists Git-verified pending C-xxx cards & channel-scoped untracked commits; " +
@@ -1121,6 +1317,10 @@ export function registerAnnaGlobalTools(
         .max(240)
         .optional()
         .describe("Optional short audit note recording user confirmation context for action='confirm'."),
+      asyncScript: z
+        .boolean()
+        .optional()
+        .describe("For action='confirm' in script mode: run packaging command asynchronously in background without blocking MCP (default auto-async whenever a package command executes)."),
     },
     async (args) => runMcpToolHandler(() => bridge.manageRelease(args)),
   );
@@ -1202,6 +1402,53 @@ export function registerAnnaGlobalTools(
     getProjectId: () =>
       typeof defaultProjectId === "function" ? defaultProjectId() : defaultProjectId,
   });
+
+  // ---- C-266 Universal Four-Layer Memory V2 Engine (`anna_memory`) ----
+  if (flags.v2Memory) {
+    registerMemoryTool(server, bridge, {
+      callerScope: "anna",
+      getProjectId: () =>
+        typeof defaultProjectId === "function" ? defaultProjectId() : defaultProjectId,
+    });
+  }
+
+  // ---- C-266 Zero-Copy Worker Message Forwarding ----
+  if (flags.v2ForwardCard) {
+    server.tool(
+      "anna_forward_message",
+      "Zero-copy forward a Worker's raw reply directly from SQLite into the main ANNA chat stream as a collapsible forwarded message card (0 extra LLM tokens copied). Always prefer this over manually retyping or paraphrasing long reports, audit tables, or multi-section drafts from a Worker.",
+      {
+        subAgentId: z.string().min(1).describe("Source Worker ID (`sa_...`) or unique active Worker code."),
+        seqId: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Optional specific message seqId in the Worker's chat; omit to forward the Worker's latest assistant reply."),
+        note: z
+          .string()
+          .max(500)
+          .optional()
+          .describe("Optional short one-line orchestrator note displayed above the forwarded quote card."),
+        projectId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional project ID/name disambiguator when `subAgentId` is a Worker code."),
+      },
+      async (args) =>
+        runMcpToolHandler(() =>
+          bridge.forwardWorkerMessage({
+            subAgentId: args.subAgentId,
+            seqId: args.seqId,
+            note: args.note,
+            projectId:
+              args.projectId ??
+              (typeof defaultProjectId === "function" ? defaultProjectId() : defaultProjectId),
+          }),
+        ),
+    );
+  }
 
   // ---- Wave 2 N-P0-1: Declarative AgentProfile & ProjectTeamTemplate Discovery ----
   server.tool(

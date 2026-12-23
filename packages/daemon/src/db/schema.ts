@@ -9,8 +9,16 @@ import {
 } from "@anna/shared";
 import { uuidv7 } from "../utils/id.ts";
 import { syncGlobalMemoryFts } from "./repos/memory.repo.ts";
+import { syncMemoryNodesFts } from "./repos/memory-v2.repo.ts";
 
 export const SCHEMA_VERSION = 10;
+/**
+ * Monotonic SQLite `PRAGMA user_version` revision tracking full DDL + additive columns + FTS5
+ * setup. When `PRAGMA user_version === SCHEMA_USER_VERSION` on cold boot, `runMigrationsAndSeed`
+ * skips 52-table DDL re-parsing, ~110 `PRAGMA table_info` column checks, and full-table FTS5
+ * rebuilds. Bump this whenever any table, column, index, or FTS5 definition changes.
+ */
+export const SCHEMA_USER_VERSION = 1003;
 
 export const SCHEMA_DDL = `
 -- 0. system_state (singleton)
@@ -84,7 +92,7 @@ CREATE TABLE IF NOT EXISTS projects (
     model_config_json           TEXT,
     color                       TEXT NOT NULL,
     logo_path                   TEXT,
-    orchestrator_cli            TEXT NOT NULL DEFAULT 'claude' CHECK (orchestrator_cli IN ('claude', 'codex', 'opencode', 'antigravity')),
+    orchestrator_cli            TEXT NOT NULL DEFAULT 'claude' CHECK (length(trim(orchestrator_cli)) > 0),
     orchestrator_external_sid   TEXT,
     orchestrator_status         TEXT NOT NULL DEFAULT 'idle' CHECK (orchestrator_status IN ('idle', 'running', 'waiting_decision', 'in_meeting', 'paused')),
     verify_cmd                  TEXT,
@@ -200,7 +208,8 @@ CREATE TABLE IF NOT EXISTS sub_agents (
     port_offset             INTEGER NOT NULL,
     depends_on_json         TEXT NOT NULL DEFAULT '[]',
     allowed_paths_json      TEXT NOT NULL DEFAULT '["**"]',
-    cli_driver              TEXT NOT NULL CHECK (cli_driver IN ('claude', 'codex', 'opencode', 'antigravity')),
+    cli_driver              TEXT NOT NULL CHECK (length(trim(cli_driver)) > 0),
+    work_mode               TEXT,
     transport_mode          TEXT NOT NULL DEFAULT 'stream_json' CHECK (transport_mode IN ('acp', 'stream_json', 'pty')),
     external_sid            TEXT,
     pid                     INTEGER,
@@ -406,7 +415,7 @@ CREATE INDEX IF NOT EXISTS idx_schedule_runs_sched ON schedule_runs(schedule_id,
 -- 18. cli_accounts (Single-active mutually exclusive local CLI account registry)
 CREATE TABLE IF NOT EXISTS cli_accounts (
     id              TEXT PRIMARY KEY,
-    cli_driver      TEXT NOT NULL CHECK (cli_driver IN ('claude', 'antigravity', 'codex', 'opencode')),
+    cli_driver      TEXT NOT NULL CHECK (length(trim(cli_driver)) > 0),
     label           TEXT NOT NULL,
     account_email   TEXT,
     plan_label      TEXT,
@@ -972,6 +981,51 @@ CREATE TABLE IF NOT EXISTS plugin_v2_registrations (
     current_fingerprint     TEXT NOT NULL,
     updated_at              INTEGER NOT NULL
 );
+
+-- 51. join_groups (Orchestration V2: Persistent joinGroup barrier for single aggregated Auto-Wake)
+CREATE TABLE IF NOT EXISTS join_groups (
+    group_id                TEXT PRIMARY KEY,
+    project_id              TEXT NOT NULL,
+    expected_count          INTEGER NOT NULL DEFAULT 1,
+    join_policy             TEXT NOT NULL DEFAULT 'all_settled',
+    status                  TEXT NOT NULL DEFAULT 'open',
+    settled_members_json    TEXT NOT NULL DEFAULT '[]',
+    created_at              INTEGER NOT NULL,
+    settled_at              INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_join_groups_project_status ON join_groups(project_id, status);
+
+-- 52. memory_nodes (Memory V2: Unified L0-L3 four-layer hierarchical memory tree)
+CREATE TABLE IF NOT EXISTS memory_nodes (
+    id                      TEXT PRIMARY KEY,
+    uri                     TEXT NOT NULL UNIQUE,
+    layer                   TEXT NOT NULL CHECK (layer IN ('l0', 'l1', 'l2', 'l3')),
+    scope_prefix            TEXT NOT NULL,
+    domain                  TEXT,
+    project_id              TEXT,
+    plugin_id               TEXT,
+    category                TEXT NOT NULL DEFAULT 'fact',
+    title                   TEXT NOT NULL DEFAULT '',
+    content                 TEXT NOT NULL,
+    summary                 TEXT,
+    tags_json               TEXT NOT NULL DEFAULT '[]',
+    source                  TEXT NOT NULL DEFAULT 'anna',
+    source_ref              TEXT,
+    confidence              REAL NOT NULL DEFAULT 1.0,
+    hit_count               INTEGER NOT NULL DEFAULT 0,
+    last_hit_at             INTEGER,
+    superseded_by           TEXT,
+    expires_at              INTEGER,
+    is_active               INTEGER NOT NULL DEFAULT 1,
+    created_at              INTEGER NOT NULL,
+    updated_at              INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_nodes_active_layer ON memory_nodes(is_active, layer, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_nodes_scope ON memory_nodes(is_active, scope_prefix);
+CREATE INDEX IF NOT EXISTS idx_memory_nodes_project ON memory_nodes(is_active, project_id);
+CREATE INDEX IF NOT EXISTS idx_memory_nodes_domain ON memory_nodes(is_active, domain);
+CREATE INDEX IF NOT EXISTS idx_memory_nodes_source_ref ON memory_nodes(source_ref);
+CREATE INDEX IF NOT EXISTS idx_memory_nodes_expires ON memory_nodes(is_active, expires_at);
 `;
 
 function ensureColumn(db: Database, table: string, column: string, definition: string): void {
@@ -993,11 +1047,19 @@ function readExistingSchemaVersion(db: Database): number | null {
 }
 
 export function runMigrationsAndSeed(db: Database): void {
+  const userVerRow = db.query("PRAGMA user_version").get() as { user_version?: number } | null;
+  const currentUserVersion = Number(userVerRow?.user_version ?? 0);
   const previousSchemaVersion = readExistingSchemaVersion(db);
-  db.exec(SCHEMA_DDL);
+  const schemaAlreadyCurrent =
+    currentUserVersion === SCHEMA_USER_VERSION &&
+    previousSchemaVersion !== null &&
+    previousSchemaVersion >= SCHEMA_VERSION;
 
-  // Additive migrations for existing v1 databases
-  ensureColumn(db, "system_state", "permission_mode", "TEXT NOT NULL DEFAULT 'bypass'");
+  if (!schemaAlreadyCurrent) {
+    db.exec(SCHEMA_DDL);
+
+    // Additive migrations for existing v1 databases
+    ensureColumn(db, "system_state", "permission_mode", "TEXT NOT NULL DEFAULT 'bypass'");
   ensureColumn(db, "system_state", "anna_bot_settings_json", "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, "system_state", "settings_ext_json", "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, "projects", "bot_kind", "TEXT NOT NULL DEFAULT 'dev'");
@@ -1136,6 +1198,12 @@ export function runMigrationsAndSeed(db: Database): void {
   ensureColumn(db, "task_cards", "card_base_commit", "TEXT");
   ensureColumn(db, "task_cards", "card_diff_add", "INTEGER");
   ensureColumn(db, "task_cards", "card_diff_del", "INTEGER");
+  // Additive (C-245): Todo C-card planning fields (created without spawning an Agent; applied on one-click start)
+  ensureColumn(db, "task_cards", "spec_md", "TEXT");
+  ensureColumn(db, "task_cards", "planned_role_id", "TEXT");
+  ensureColumn(db, "task_cards", "planned_worker_code", "TEXT");
+  ensureColumn(db, "task_cards", "planned_isolation_mode", "TEXT");
+  ensureColumn(db, "task_cards", "planned_allowed_paths_json", "TEXT");
 
   // Additive Wave 1 O-P0-1: human_action / external_link handover & structured high-risk preview
   ensureColumn(db, "decision_cards", "action_kind", "TEXT NOT NULL DEFAULT 'decision'");
@@ -1145,6 +1213,19 @@ export function runMigrationsAndSeed(db: Database): void {
   // Additive (C-184): user_action external-blocker decision protocol (`kind` & `action_hint`)
   ensureColumn(db, "decision_cards", "kind", "TEXT NOT NULL DEFAULT 'decision'");
   ensureColumn(db, "decision_cards", "action_hint", "TEXT");
+  // Additive (C-266 / Orch V2): hash-bound single-use approval payload & consumption timestamp
+  ensureColumn(db, "decision_cards", "approval_binding_json", "TEXT");
+  ensureColumn(db, "decision_cards", "approval_consumed_at", "INTEGER");
+  // Additive (C-266 / Orch V2): joinGroup barrier columns on sub_agents & task_cards
+  ensureColumn(db, "sub_agents", "join_group_id", "TEXT");
+  ensureColumn(db, "sub_agents", "join_expected_count", "INTEGER");
+  ensureColumn(db, "sub_agents", "join_policy", "TEXT");
+  ensureColumn(db, "task_cards", "join_group_id", "TEXT");
+  ensureColumn(db, "task_cards", "join_expected_count", "INTEGER");
+  ensureColumn(db, "task_cards", "join_policy", "TEXT");
+  // Additive (C-266 / Memory V2): scope_uri & domain hints on legacy global_memory
+  ensureColumn(db, "global_memory", "scope_uri", "TEXT");
+  ensureColumn(db, "global_memory", "domain", "TEXT");
 
   // Additive Wave 1 O-P0-3: per-project approved anna.yaml SHA-256 confirmation digest
   ensureColumn(db, "projects", "anna_yaml_approved_sha256", "TEXT");
@@ -1170,6 +1251,8 @@ export function runMigrationsAndSeed(db: Database): void {
   // Additive Wave 3 O-P1-3: Deliverables purpose layering & zero-cost auto-precheck JSON
   ensureColumn(db, "deliverables", "purpose", "TEXT NOT NULL DEFAULT 'deliverable'");
   ensureColumn(db, "deliverables", "precheck_json", "TEXT");
+  // Additive (C-293): per-worker CLI work mode (e.g. code / work / plan / build)
+  ensureColumn(db, "sub_agents", "work_mode", "TEXT");
   // Additive C-175: carry clamped right-panel PluginSidechatContext across queued/steered chat turns
   ensureColumn(db, "chat_queue", "sidechat_context_json", "TEXT");
 
@@ -1231,7 +1314,7 @@ export function runMigrationsAndSeed(db: Database): void {
   const runsMeta = db
     .query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'schedule_runs'")
     .get() as { sql: string } | null;
-  if (runsMeta?.sql && !runsMeta.sql.includes("skipped_precheck")) {
+    if (runsMeta?.sql && !runsMeta.sql.includes("skipped_precheck")) {
     db.exec("PRAGMA foreign_keys = OFF;");
     try {
       db.exec(`
@@ -1259,18 +1342,25 @@ export function runMigrationsAndSeed(db: Database): void {
     }
   }
 
+  // Additive non-destructive widening of legacy 4-CLI CHECK constraints on projects/sub_agents/cli_accounts
+  // so expanded CLIs (grok/devin/omp/pi/gemini/qwen/kimi) persist cleanly while preserving all columns, indexes, and `.prev` compatibility.
+  migrateWidenedCliDriverChecks(db);
+  }
+
   const now = Date.now();
 
-  // Additive-only idempotent SQLite v10 migration for existing pre-v10 databases:
-  // retires residual Tier-2 `channel='project'` queue/recovery state without dropping any
-  // legacy tables, columns, or narrowing CHECK constraints (100% `.prev` rollback compatible).
-  if (previousSchemaVersion !== null && previousSchemaVersion < 10) {
+  if (!schemaAlreadyCurrent && previousSchemaVersion !== null && previousSchemaVersion < 10) {
+    // Additive-only idempotent SQLite v10 migration for existing pre-v10 databases:
+    // retires residual Tier-2 `channel='project'` queue/recovery state without dropping any
+    // legacy tables, columns, or narrowing CHECK constraints (100% `.prev` rollback compatible).
     migrateToSchemaV10(db, now);
   }
 
-  const existing = db
-    .query("SELECT id FROM system_state WHERE id = 'singleton'")
-    .get() as { id: string } | null;
+  const existing = schemaAlreadyCurrent
+    ? ({ id: "singleton" } as { id: string })
+    : (db
+        .query("SELECT id FROM system_state WHERE id = 'singleton'")
+        .get() as { id: string } | null);
   const isFreshDb = !existing;
 
   if (isFreshDb) {
@@ -1284,6 +1374,7 @@ export function runMigrationsAndSeed(db: Database): void {
       roleProfilesToolPolicyMigratedV1: true,
       roleGroupsAndOpsMigratedV1: true,
       roleProfilesMultiGroupMigratedV1: true,
+      roleProfilesClaudeCleanupMigratedV4: true,
     });
     db.query(
       `INSERT INTO system_state (
@@ -1292,7 +1383,7 @@ export function runMigrationsAndSeed(db: Database): void {
         breaker_active, global_memory_version, preferred_ide, theme, updated_at
       ) VALUES ('singleton', ?, 'claude', 'idle', 'claude', 'bypass', '{}', ?, 0, 1, 'vscode', 'light', ?)`,
     ).run(SCHEMA_VERSION, freshExt, now);
-  } else {
+  } else if (!schemaAlreadyCurrent) {
     db.query("UPDATE system_state SET schema_version = ? WHERE id = 'singleton'").run(
       SCHEMA_VERSION,
     );
@@ -1304,27 +1395,29 @@ export function runMigrationsAndSeed(db: Database): void {
   // Reserve global `@anna` handle for top-level orchestrator by migrating any legacy `slug = 'anna'` project.
   migrateReservedAnnaProjectSlugs(db, now);
 
-  const memCount = db
-    .query("SELECT COUNT(*) as cnt FROM global_memory WHERE is_active = 1")
-    .get() as { cnt: number };
+  if (!schemaAlreadyCurrent) {
+    const memCount = db
+      .query("SELECT COUNT(*) as cnt FROM global_memory WHERE is_active = 1")
+      .get() as { cnt: number };
 
-  if (memCount.cnt === 0) {
-    const defaultRedlines: Array<{ category: "redline" | "preference"; content: string }> = [
-      {
-        category: "redline",
-        content: "ANNA 统筹拆解与验收，严禁直接在主分支改写业务源码；一切编码修改必须在隔离 Git Worktree 中由子代理完成。",
-      },
-      {
-        category: "redline",
-        content: "子代理必须严格遵守 allowed_paths 作用域围栏，未经用户拍板严禁擅自引入重型三方依赖或执行破坏性 Git/磁盘命令。",
-      },
-    ];
-    const stmt = db.query(
-      `INSERT INTO global_memory (id, version_added, category, content, source, is_active, created_at, updated_at)
-       VALUES (?, 1, ?, ?, 'founder', 1, ?, ?)`,
-    );
-    for (const item of defaultRedlines) {
-      stmt.run(uuidv7("gmem"), item.category, item.content, now, now);
+    if (memCount.cnt === 0) {
+      const defaultRedlines: Array<{ category: "redline" | "preference"; content: string }> = [
+        {
+          category: "redline",
+          content: "ANNA 统筹拆解与验收，严禁直接在主分支改写业务源码；一切编码修改必须在隔离 Git Worktree 中由子代理完成。",
+        },
+        {
+          category: "redline",
+          content: "子代理必须严格遵守 allowed_paths 作用域围栏，未经用户拍板严禁擅自引入重型三方依赖或执行破坏性 Git/磁盘命令。",
+        },
+      ];
+      const stmt = db.query(
+        `INSERT INTO global_memory (id, version_added, category, content, source, is_active, created_at, updated_at)
+         VALUES (?, 1, ?, ?, 'founder', 1, ?, ?)`,
+      );
+      for (const item of defaultRedlines) {
+        stmt.run(uuidv7("gmem"), item.category, item.content, now, now);
+      }
     }
   }
 
@@ -1340,9 +1433,17 @@ export function runMigrationsAndSeed(db: Database): void {
     } catch {
       extObj = {};
     }
-    const roleCount = db
-      .query("SELECT COUNT(*) as cnt FROM role_profiles")
-      .get() as { cnt: number };
+    const needsAnyRoleMigration =
+      extObj.releaseRoleDefaultMigratedV2 !== true ||
+      extObj.releaseRoleDefaultMigratedV3 !== true ||
+      extObj.roleProfilesToolPolicyMigratedV1 !== true ||
+      extObj.roleGroupsAndOpsMigratedV1 !== true ||
+      extObj.roleProfilesMultiGroupMigratedV1 !== true ||
+      extObj.roleProfilesClaudeCleanupMigratedV4 !== true ||
+      extObj.roleProfilesSeeded !== true;
+    const roleCount = needsAnyRoleMigration
+      ? (db.query("SELECT COUNT(*) as cnt FROM role_profiles").get() as { cnt: number })
+      : { cnt: 0 };
 
     let extChanged = false;
     if (extObj.releaseRoleDefaultMigratedV2 !== true) {
@@ -1606,6 +1707,41 @@ export function runMigrationsAndSeed(db: Database): void {
       extChanged = true;
     }
 
+    if (extObj.roleProfilesClaudeCleanupMigratedV4 !== true) {
+      // One-time non-destructive C-266 cleanup: migrate untouched built-in role rows that still
+      // reference retired `claude/claude-opus-5-5` or `claude/claude-sonnet-5-5` defaults onto the
+      // active Antigravity routing ladder.
+      const LEGACY_CLAUDE_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
+      const isLegacyClaudeTarget = (rawJson: string | null | undefined): boolean => {
+        if (!rawJson) return false;
+        try {
+          const parsed = JSON.parse(rawJson) as { cli?: string; modelId?: string };
+          return parsed.cli === "claude" && typeof parsed.modelId === "string" && LEGACY_CLAUDE_MODELS.has(parsed.modelId);
+        } catch {
+          return false;
+        }
+      };
+      for (const seed of DEFAULT_ROLE_PROFILE_SEEDS) {
+        const row = db
+          .query("SELECT primary_model_json, fallback_model_json FROM role_profiles WHERE id = ? AND builtin = 1")
+          .get(seed.id) as { primary_model_json?: string; fallback_model_json?: string | null } | null;
+        if (!row) continue;
+        const nextPrimary = isLegacyClaudeTarget(row.primary_model_json)
+          ? JSON.stringify(seed.primaryModel)
+          : row.primary_model_json ?? JSON.stringify(seed.primaryModel);
+        const nextFallback = isLegacyClaudeTarget(row.fallback_model_json)
+          ? (seed.fallbackModel ? JSON.stringify(seed.fallbackModel) : null)
+          : (row.fallback_model_json ?? null);
+        if (nextPrimary !== row.primary_model_json || nextFallback !== (row.fallback_model_json ?? null)) {
+          db.query(
+            "UPDATE role_profiles SET primary_model_json = ?, fallback_model_json = ?, updated_at = ? WHERE id = ?",
+          ).run(nextPrimary, nextFallback, now, seed.id);
+        }
+      }
+      extObj.roleProfilesClaudeCleanupMigratedV4 = true;
+      extChanged = true;
+    }
+
     if (extObj.roleProfilesSeeded !== true) {
       extObj.roleProfilesSeeded = true;
       extChanged = true;
@@ -1619,8 +1755,13 @@ export function runMigrationsAndSeed(db: Database): void {
     }
   }
 
-  // Additive O-P0-2: ensure FTS5 global_memory search index is created & backfilled idempotently
-  syncGlobalMemoryFts(db);
+  if (!schemaAlreadyCurrent) {
+    // Additive O-P0-2: ensure FTS5 global_memory search index is created & backfilled idempotently
+    syncGlobalMemoryFts(db);
+    // Additive C-266 (Memory V2): ensure FTS5 memory_nodes search index is created & backfilled idempotently
+    syncMemoryNodesFts(db);
+    db.exec(`PRAGMA user_version = ${SCHEMA_USER_VERSION};`);
+  }
 }
 
 /**
@@ -1678,39 +1819,50 @@ export function cleanupLegacyAndDuplicatePendingDecisions(
   cancelledProjectBudgetCards: number;
   cancelledDuplicates: number;
 } {
-  const stallRes = db
+  // Fast read-only indexed scan first: when 0 pending cards exist (the common boot case),
+  // avoid issuing write transactions/WAL writes altogether.
+  const allPending = db
     .query(
-      `UPDATE decision_cards
-       SET status = 'cancelled', resolved_at = COALESCE(resolved_at, ?)
-       WHERE status = 'pending' AND source_kind = 'stall_alert'`,
-    )
-    .run(now);
-
-  // Per-project budget caps are permanently abolished: cancel any stale pending per-project
-  // budget_fuse cards (identified by the legacy `raise_budget_5` option; global budget cards
-  // use `raise_global_budget_5` and are left untouched).
-  const projectBudgetRes = db
-    .query(
-      `UPDATE decision_cards
-       SET status = 'cancelled', resolved_at = COALESCE(resolved_at, ?)
-       WHERE status = 'pending'
-         AND source_kind = 'budget_fuse'
-         AND options_json LIKE '%raise_budget_5%'`,
-    )
-    .run(now);
-
-  const pendingRows = db
-    .query(
-      `SELECT id, project_id, COALESCE(sub_agent_id, '') AS sub_key, title
+      `SELECT id, project_id, COALESCE(sub_agent_id, '') AS sub_key, title, source_kind, options_json
        FROM decision_cards
        WHERE status = 'pending'
        ORDER BY created_at DESC, seq_id DESC, rowid DESC`,
     )
-    .all() as Array<{ id: string; project_id: string; sub_key: string; title: string }>;
+    .all() as Array<{
+    id: string;
+    project_id: string;
+    sub_key: string;
+    title: string;
+    source_kind: string;
+    options_json: string;
+  }>;
+
+  if (allPending.length === 0) {
+    return { cancelledStallAlerts: 0, cancelledProjectBudgetCards: 0, cancelledDuplicates: 0 };
+  }
+
+  let cancelledStallAlerts = 0;
+  let cancelledProjectBudgetCards = 0;
+  const remaining: typeof allPending = [];
+  const cancelStmt = db.query(
+    `UPDATE decision_cards
+     SET status = 'cancelled', resolved_at = COALESCE(resolved_at, ?)
+     WHERE id = ? AND status = 'pending'`,
+  );
+
+  for (const row of allPending) {
+    if (row.source_kind === "stall_alert") {
+      cancelledStallAlerts += cancelStmt.run(now, row.id).changes;
+    } else if (row.source_kind === "budget_fuse" && row.options_json.includes("raise_budget_5")) {
+      cancelledProjectBudgetCards += cancelStmt.run(now, row.id).changes;
+    } else {
+      remaining.push(row);
+    }
+  }
 
   const seen = new Set<string>();
   const duplicateIds: string[] = [];
-  for (const row of pendingRows) {
+  for (const row of remaining) {
     const key = `${row.project_id}\u0000${row.sub_key}\u0000${row.title.trim()}`;
     if (seen.has(key)) {
       duplicateIds.push(row.id);
@@ -1719,20 +1871,13 @@ export function cleanupLegacyAndDuplicatePendingDecisions(
     }
   }
 
-  if (duplicateIds.length > 0) {
-    const cancelStmt = db.query(
-      `UPDATE decision_cards
-       SET status = 'cancelled', resolved_at = COALESCE(resolved_at, ?)
-       WHERE id = ? AND status = 'pending'`,
-    );
-    for (const id of duplicateIds) {
-      cancelStmt.run(now, id);
-    }
+  for (const id of duplicateIds) {
+    cancelStmt.run(now, id);
   }
 
   return {
-    cancelledStallAlerts: stallRes.changes,
-    cancelledProjectBudgetCards: projectBudgetRes.changes,
+    cancelledStallAlerts,
+    cancelledProjectBudgetCards,
     cancelledDuplicates: duplicateIds.length,
   };
 }
@@ -1856,4 +2001,77 @@ export function migrateToSchemaV10(db: Database, now = Date.now()): SchemaV10Mig
   });
 
   return runTx();
+}
+
+const LEGACY_CLI_DRIVER_CHECK_RE =
+  /CHECK\s*\(\s*(orchestrator_cli|cli_driver)\s+IN\s*\([^)]*'claude'[^)]*\)\s*\)/gi;
+
+/**
+ * Idempotent non-destructive SQLite migration that widens legacy 4-CLI `CHECK (... IN ('claude', ...))`
+ * constraints on `projects`, `sub_agents`, and `cli_accounts` to `CHECK (length(trim(...)) > 0)`
+ * while preserving every column (including additive columns), row, index, trigger, and `.prev` compatibility.
+ */
+export function migrateWidenedCliDriverChecks(db: Database): void {
+  const tables = ["projects", "sub_agents", "cli_accounts"] as const;
+  for (const table of tables) {
+    const meta = db
+      .query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(table) as { sql: string } | null;
+    if (!meta?.sql || !LEGACY_CLI_DRIVER_CHECK_RE.test(meta.sql)) {
+      LEGACY_CLI_DRIVER_CHECK_RE.lastIndex = 0;
+      continue;
+    }
+    LEGACY_CLI_DRIVER_CHECK_RE.lastIndex = 0;
+
+    const tempTable = `${table}_v_cli_expand`;
+    const widenedSql = meta.sql
+      .replace(
+        new RegExp(`^CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["'\`]?${table}["'\`]?`, "i"),
+        `CREATE TABLE ${tempTable}`,
+      )
+      .replace(LEGACY_CLI_DRIVER_CHECK_RE, "CHECK (length(trim($1)) > 0)");
+
+    const cols = (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(
+      (c) => `"${c.name.replace(/"/g, '""')}"`,
+    );
+    if (cols.length === 0) continue;
+    const colList = cols.join(", ");
+
+    const indexSqls = (
+      db
+        .query("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL")
+        .all(table) as Array<{ sql: string }>
+    ).map((r) => r.sql);
+    const triggerSqls = (
+      db
+        .query("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL")
+        .all(table) as Array<{ sql: string }>
+    ).map((r) => r.sql);
+
+    db.exec("PRAGMA foreign_keys = OFF;");
+    try {
+      db.exec("BEGIN IMMEDIATE;");
+      db.exec(`DROP TABLE IF EXISTS ${tempTable};`);
+      db.exec(widenedSql);
+      db.exec(`INSERT INTO ${tempTable} (${colList}) SELECT ${colList} FROM ${table};`);
+      db.exec(`DROP TABLE ${table};`);
+      db.exec(`ALTER TABLE ${tempTable} RENAME TO ${table};`);
+      for (const idxSql of indexSqls) {
+        db.exec(idxSql);
+      }
+      for (const trgSql of triggerSqls) {
+        db.exec(trgSql);
+      }
+      db.exec("COMMIT;");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    } finally {
+      db.exec("PRAGMA foreign_keys = ON;");
+    }
+  }
 }

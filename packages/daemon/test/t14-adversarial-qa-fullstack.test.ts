@@ -565,13 +565,13 @@ process.exit(0);
       const acc1 = await client.call("cli.account.add", {
         cli: "claude",
         label: "Personal",
-        email: "user@example.com",
+        email: "me@anna.dev",
         plan: "Max",
       });
       const acc2 = await client.call("cli.account.add", {
         cli: "claude",
         label: "Studio",
-        email: "team@example.com",
+        email: "studio@example.com",
         plan: "Team",
       });
       await client.call("cli.account.login", { cli: "claude", accountId: acc1.account.id });

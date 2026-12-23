@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  GITHUB_RELEASES_LATEST_API_URL,
+  GITHUB_RELEASES_PAGE_URL,
+  isSafeGithubReleaseUrl,
+  pickGithubReleaseAssetUrl,
+} from "../src/orchestrator/update-service.ts";
 import { execGit } from "../src/worktree/git.ts";
 import { createTempDir, createTestDaemon, createTestGitRepo, TestWsClient, waitUntil } from "./helpers.ts";
 
@@ -40,13 +46,19 @@ function writePrebuiltRelease(
 }
 
 describe("T29: Portable UpdateService (staged prebuilt release detection & zero-compile install trigger)", () => {
-  test("T29.1: dev mode without build-meta.json returns supported=false, available=false and rejects triggerUpdate", async () => {
-    const env = await createTestDaemon({ buildMetaPath: null });
+  test("T29.1: without build-meta.json and unreachable GitHub Releases degrades to supported=false, available=false and rejects triggerUpdate", async () => {
+    const env = await createTestDaemon({
+      buildMetaPath: null,
+      updateFetch: async () => {
+        throw new Error("network unreachable");
+      },
+    });
     try {
       const client = await TestWsClient.connect(env.wsUrl, env.token);
       const status = await client.call("system.updateStatus", {});
       expect(status.supported).toBe(false);
       expect(status.available).toBe(false);
+      expect(status.source).toBe("github");
       expect(status.prebuiltReady).toBe(false);
       expect(status.currentCommit).toBeNull();
       expect(status.latestCommit).toBeNull();
@@ -90,6 +102,9 @@ describe("T29: Portable UpdateService (staged prebuilt release detection & zero-
       buildMetaPath: metaPath,
       spawnUpgrade: (input) => {
         spawned.push(input);
+      },
+      updateFetch: async () => {
+        throw new Error("GitHub fetch must not be called when local source exists");
       },
     });
 
@@ -218,6 +233,9 @@ describe("T29: Portable UpdateService (staged prebuilt release detection & zero-
       spawnUpgrade: (input) => {
         spawned.push(input);
       },
+      updateFetch: async () => {
+        throw new Error("GitHub fetch must not be called when local source exists");
+      },
     });
 
     try {
@@ -309,6 +327,9 @@ describe("T29: Portable UpdateService (staged prebuilt release detection & zero-
       spawnUpgrade: (input) => {
         spawned.push(input);
       },
+      updateFetch: async () => {
+        throw new Error("GitHub fetch must not be called when local source exists");
+      },
     });
 
     try {
@@ -391,6 +412,9 @@ describe("T29: Portable UpdateService (staged prebuilt release detection & zero-
       spawnUpgrade: (input) => {
         spawned.push(input);
       },
+      updateFetch: async () => {
+        throw new Error("GitHub fetch must not be called when local source exists");
+      },
     });
 
     try {
@@ -413,6 +437,170 @@ describe("T29: Portable UpdateService (staged prebuilt release detection & zero-
       } else {
         process.env.ANNA_PREBUILT_DIR = prevEnv;
       }
+      await env.cleanup();
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("T29.8: dual-track GitHub Releases fallback discovers newer versions, respects cache/force, handles up-to-date & error degradation, and prefers local prebuilt", async () => {
+    // Pure helper unit assertions
+    expect(isSafeGithubReleaseUrl("https://github.com/villatothesea/anna/releases/tag/v0.1.01")).toBe(true);
+    expect(isSafeGithubReleaseUrl("https://evil.example.com/anna/releases/tag/v0.1.01")).toBe(false);
+    expect(isSafeGithubReleaseUrl("javascript:alert(1)")).toBe(false);
+    expect(
+      pickGithubReleaseAssetUrl(
+        [
+          { name: "ANNA-v0.1.01-win-x64.exe.sha256", browser_download_url: "https://github.com/villatothesea/anna/releases/download/v0.1.01/ANNA-v0.1.01-win-x64.exe.sha256" },
+          { name: "ANNA-v0.1.01-win-arm64.exe", browser_download_url: "https://github.com/villatothesea/anna/releases/download/v0.1.01/ANNA-v0.1.01-win-arm64.exe" },
+          { name: "ANNA-v0.1.01-win-x64.zip", browser_download_url: "https://github.com/villatothesea/anna/releases/download/v0.1.01/ANNA-v0.1.01-win-x64.zip" },
+          { name: "ANNA-v0.1.01-win-x64.exe", browser_download_url: "https://github.com/villatothesea/anna/releases/download/v0.1.01/ANNA-v0.1.01-win-x64.exe" },
+          { name: "ANNA-v0.1.01-macos-arm64.dmg", browser_download_url: "https://github.com/villatothesea/anna/releases/download/v0.1.01/ANNA-v0.1.01-macos-arm64.dmg" },
+        ],
+        "win32",
+        "x64",
+      ),
+    ).toBe("https://github.com/villatothesea/anna/releases/download/v0.1.01/ANNA-v0.1.01-win-x64.exe");
+
+    const sandbox = createTempDir("anna-t29-github-");
+    const installDir = join(sandbox, "ExternalUserPortable");
+    mkdirSync(join(installDir, "nsh"), { recursive: true });
+    const metaPath = join(installDir, "nsh", "build-meta.json");
+    writeFileSync(
+      metaPath,
+      JSON.stringify({
+        buildCommit: "abc1234",
+        builtAt: "2026-12-20T00:00:00Z",
+        // Non-existent CI/pack-machine repo path simulates external open-source user
+        sourceRepoPath: join(sandbox, "missing-pack-machine-repo"),
+        installDir,
+      }),
+      "utf8",
+    );
+
+    const calls: Array<{ url: string; accept: string | null; userAgent: string | null }> = [];
+    let mode: "newer" | "same" | "older" | "http_500" | "network_error" | "bad_url" = "newer";
+
+    const env = await createTestDaemon({
+      version: "0.1.00",
+      buildMetaPath: metaPath,
+      updateFetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url: String(input),
+          accept: headers.get("accept"),
+          userAgent: headers.get("user-agent"),
+        });
+        if (mode === "network_error") {
+          throw new TypeError("fetch failed");
+        }
+        if (mode === "http_500") {
+          return new Response("Internal Error", { status: 500 });
+        }
+        if (mode === "bad_url") {
+          return Response.json({
+            tag_name: "v0.1.02",
+            html_url: "https://evil.example.com/fake-release",
+            assets: [],
+          });
+        }
+        const tag = mode === "newer" ? "v0.1.01" : mode === "same" ? "v0.1.00" : "v0.0.99";
+        return Response.json({
+          tag_name: tag,
+          name: mode === "newer" ? "ANNA v0.1.01 · Dual-Track Updates" : tag,
+          html_url: `https://github.com/villatothesea/anna/releases/tag/${tag}`,
+          assets: [
+            {
+              name: `ANNA-${tag}-win-x64.zip`,
+              browser_download_url: `https://github.com/villatothesea/anna/releases/download/${tag}/ANNA-${tag}-win-x64.zip`,
+            },
+            {
+              name: `ANNA-${tag}-macos-arm64.dmg`,
+              browser_download_url: `https://github.com/villatothesea/anna/releases/download/${tag}/ANNA-${tag}-macos-arm64.dmg`,
+            },
+            {
+              name: `ANNA-${tag}-linux-x64.AppImage`,
+              browser_download_url: `https://github.com/villatothesea/anna/releases/download/${tag}/ANNA-${tag}-linux-x64.AppImage`,
+            },
+          ],
+        });
+      },
+    });
+
+    try {
+      const client = await TestWsClient.connect(env.wsUrl, env.token);
+
+      // 1. Newer release detected (0.1.00 -> v0.1.01) + broadcasts system.updateAvailable
+      const newer = await client.call("system.updateStatus", { force: true });
+      expect(newer.supported).toBe(true);
+      expect(newer.available).toBe(true);
+      expect(newer.source).toBe("github");
+      expect(newer.currentVersion).toBe("0.1.00");
+      expect(newer.latestVersion).toBe("v0.1.01");
+      expect(newer.latestSubject).toBe("ANNA v0.1.01 · Dual-Track Updates");
+      expect(newer.releaseUrl).toBe("https://github.com/villatothesea/anna/releases/tag/v0.1.01");
+      expect(newer.downloadUrl).toContain("github.com/villatothesea/anna/releases/download/v0.1.01/");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toEqual({
+        url: GITHUB_RELEASES_LATEST_API_URL,
+        accept: "application/vnd.github+json",
+        userAgent: "ANNA-Desktop",
+      });
+      await waitUntil(() =>
+        client.events.some(
+          (e) =>
+            e.type === "system.updateAvailable" &&
+            (e.payload as { source?: string; latestVersion?: string }).source === "github" &&
+            (e.payload as { latestVersion?: string }).latestVersion === "v0.1.01",
+        ),
+      );
+
+      // Non-forced call reuses cache instead of hammering GitHub rate limits
+      const cached = await client.call("system.updateStatus", {});
+      expect(cached.available).toBe(true);
+      expect(cached.latestVersion).toBe("v0.1.01");
+      expect(calls).toHaveLength(1);
+
+      // Local self-update RPC still refuses when no local prebuilt bundle exists
+      await expect(client.call("system.triggerUpdate", {})).rejects.toThrow(/not ready/i);
+
+      // 2. Force refresh sees same version (v0.1.00) -> up-to-date
+      mode = "same";
+      const same = await client.call("system.updateStatus", { force: true });
+      expect(same.supported).toBe(true);
+      expect(same.available).toBe(false);
+      expect(same.source).toBe("github");
+      expect(same.latestVersion).toBe("v0.1.00");
+      expect(calls).toHaveLength(2);
+
+      // 3. Older remote release (v0.0.99) -> available=false
+      mode = "older";
+      const older = await client.call("system.updateStatus", { force: true });
+      expect(older.supported).toBe(true);
+      expect(older.available).toBe(false);
+      expect(older.source).toBe("github");
+
+      // 4. Unsafe html_url falls back to canonical GitHub releases page
+      mode = "bad_url";
+      const badUrl = await client.call("system.updateStatus", { force: true });
+      expect(badUrl.supported).toBe(true);
+      expect(badUrl.available).toBe(true);
+      expect(badUrl.releaseUrl).toBe(GITHUB_RELEASES_PAGE_URL);
+
+      // 5. HTTP 500 & network error degrade gracefully without throwing
+      mode = "http_500";
+      const httpFail = await client.call("system.updateStatus", { force: true });
+      expect(httpFail.supported).toBe(false);
+      expect(httpFail.available).toBe(false);
+      expect(httpFail.source).toBe("github");
+
+      mode = "network_error";
+      const netFail = await client.call("system.updateStatus", { force: true });
+      expect(netFail.supported).toBe(false);
+      expect(netFail.available).toBe(false);
+      expect(netFail.source).toBe("github");
+
+      await client.close();
+    } finally {
       await env.cleanup();
       rmSync(sandbox, { recursive: true, force: true });
     }

@@ -1,3 +1,4 @@
+import { isCliDriverId } from "../../../../packages/shared/src/domain";
 import type {
   AgentTokenUsage,
   AgentTraceScope,
@@ -12,10 +13,18 @@ import type {
 } from "./types";
 
 const CLI_SEARCH_LABELS: Record<CliDriverId, string> = {
-  claude: "claude code",
   antigravity: "antigravity agy",
+  claude: "claude code",
   codex: "codex cli",
+  devin: "devin cli cognition",
+  gemini: "gemini cli google",
+  grok: "grok build xai",
+  kimi: "kimi code moonshot",
+  minimax: "minimax code mcode",
+  omp: "oh my pi omp",
   opencode: "opencode",
+  pi: "pi coding agent",
+  qwen: "qwen code alibaba",
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -536,7 +545,7 @@ export function parseUsageAggregate(raw: unknown): AuditUsageAggregate | null {
 }
 
 export function parseCliId(v: unknown): CliDriverId | null {
-  return v === "claude" || v === "antigravity" || v === "codex" || v === "opencode" ? v : null;
+  return isCliDriverId(v) ? v : null;
 }
 
 /** The usage fields of an `audit.stats` / `audit.usageStats` result (absent fields → null / undefined, never 0). */

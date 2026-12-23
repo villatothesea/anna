@@ -271,6 +271,12 @@ export const RPC_PERMISSION_MATRIX: Record<RpcMethodName, RpcMethodPolicy> = {
   "memory.addProject": writeOp("memory:write"),
   "memory.updateProject": writeOp("memory:write"),
   "memory.deleteProject": writeOp("memory:write"),
+  "memory.v2List": readAll("memory:read"),
+  "memory.v2Recall": readAll("memory:read"),
+  "memory.v2Store": writeOp("memory:write"),
+  "memory.v2Update": writeOp("memory:write"),
+  "memory.v2Forget": writeOp("memory:write"),
+  "memory.v2Consolidate": writeOp("memory:write"),
 
   // ---- fs.* ----
   "fs.listDrives": readHuman("fs:read"),
@@ -304,6 +310,8 @@ export const RPC_PERMISSION_MATRIX: Record<RpcMethodName, RpcMethodPolicy> = {
   "theme.openDir": localExec("host:open_path"),
   "settings.get": readHuman("settings:read"),
   "settings.update": adminOp("settings:admin"),
+  "orchestration.listCooldowns": readHuman("settings:read"),
+  "orchestration.clearCooldowns": adminOp("settings:admin"),
   "roleProfile.list": readAll("role_profile:read"),
   "roleProfile.create": adminOp("role_profile:admin"),
   "roleProfile.update": adminOp("role_profile:admin"),
@@ -357,6 +365,11 @@ export const RPC_PERMISSION_MATRIX: Record<RpcMethodName, RpcMethodPolicy> = {
   // ---- taskCard.* & release.* ----
   "taskCard.list": readAll("task_card:read"),
   "taskCard.get": readAll("task_card:read"),
+  "taskCard.createTodo": writeOp("task_card:write"),
+  "taskCard.updateTodo": writeOp("task_card:write"),
+  "taskCard.discardTodo": writeOp("task_card:write"),
+  "taskCard.startTodo": writeOp("task_card:write"),
+  "taskCard.startTodos": writeOp("task_card:write"),
   "taskCard.archiveExempt": writeOp("task_card:write"),
   "taskCard.exempt": writeOp("task_card:write"),
   "taskCard.confirmDelivery": writeOp("task_card:write"),

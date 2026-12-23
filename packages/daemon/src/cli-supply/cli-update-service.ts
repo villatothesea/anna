@@ -1,30 +1,34 @@
-import type {
-  CliDriverId,
-  CliSupplyItemDTO,
-  CliUpdateInfoDTO,
-  CliUpdateStatus,
+import {
+  CLI_DRIVER_IDS,
+  type CliDriverId,
+  type CliSupplyItemDTO,
+  type CliUpdateInfoDTO,
+  type CliUpdateStatus,
 } from "@anna/shared";
 import type { EventJournal } from "../db/event-journal.ts";
 import { Win32ProcessTreeGuard } from "../harness/win32-job.ts";
 import { WINDOWS_BASE_AGENT_ENV } from "../worktree/git.ts";
 import { type CliSupplyRegistry, resolveWindowsCliExecutable } from "./registry.ts";
 
-export const ALL_CLI_DRIVERS: readonly CliDriverId[] = [
-  "claude",
-  "antigravity",
-  "codex",
-  "opencode",
-];
+export const ALL_CLI_DRIVERS: readonly CliDriverId[] = CLI_DRIVER_IDS;
 
 /**
  * Public npm package names for official CLI latest-version lookups.
- * `null` indicates an internal / non-npm CLI that degrades gracefully without error.
+ * `null` indicates a standalone / non-npm CLI that degrades gracefully without error.
  */
 export const CLI_NPM_PACKAGES: Readonly<Record<CliDriverId, string | null>> = {
-  claude: "@anthropic-ai/claude-code",
   antigravity: null,
+  claude: "@anthropic-ai/claude-code",
   codex: "@openai/codex",
+  devin: "devin",
+  gemini: "@google/gemini-cli",
+  grok: null,
+  kimi: "@moonshot-ai/kimi-code",
+  minimax: "@minimax-ai/code",
+  omp: "@oh-my-pi/pi-coding-agent",
   opencode: "opencode-ai",
+  pi: "@earendil-works/pi-coding-agent",
+  qwen: "@qwen-code/qwen-code",
 };
 
 const DEFAULT_FETCH_TIMEOUT_MS = 5_000;
@@ -212,6 +216,64 @@ export function resolveCliUpdateCommand(
       return {
         command: "agy update",
         argv: [executablePath || Bun.which("agy") || "agy", "update"],
+      };
+    case "grok":
+      return {
+        command: "grok update",
+        argv: [executablePath || Bun.which("grok") || "grok", "update"],
+      };
+    case "devin":
+      if (executablePath && !isNpmLikeExecutablePath(executablePath)) {
+        return {
+          command: "devin update",
+          argv: [executablePath, "update"],
+        };
+      }
+      return {
+        command: "npm install -g devin@latest",
+        argv: [npmBin, "install", "-g", "devin@latest"],
+      };
+    case "omp":
+      if (executablePath && !isNpmLikeExecutablePath(executablePath)) {
+        return {
+          command: "omp update",
+          argv: [executablePath, "update"],
+        };
+      }
+      return {
+        command: "bun install -g @oh-my-pi/pi-coding-agent@latest",
+        argv: [Bun.which("bun") ?? "bun", "install", "-g", "@oh-my-pi/pi-coding-agent@latest"],
+      };
+    case "pi":
+      return {
+        command: "pi update self",
+        argv: [executablePath || Bun.which("pi") || "pi", "update", "self"],
+      };
+    case "gemini":
+      return {
+        command: "npm install -g @google/gemini-cli@latest",
+        argv: [npmBin, "install", "-g", "@google/gemini-cli@latest"],
+      };
+    case "qwen":
+      return {
+        command: "npm install -g @qwen-code/qwen-code@latest",
+        argv: [npmBin, "install", "-g", "@qwen-code/qwen-code@latest"],
+      };
+    case "kimi":
+      return {
+        command: "npm install -g @moonshot-ai/kimi-code@latest",
+        argv: [npmBin, "install", "-g", "@moonshot-ai/kimi-code@latest"],
+      };
+    case "minimax":
+      if (executablePath && !isNpmLikeExecutablePath(executablePath)) {
+        return {
+          command: "mcode update",
+          argv: [executablePath, "update"],
+        };
+      }
+      return {
+        command: "npm install -g @minimax-ai/code@latest",
+        argv: [npmBin, "install", "-g", "@minimax-ai/code@latest"],
       };
   }
 }

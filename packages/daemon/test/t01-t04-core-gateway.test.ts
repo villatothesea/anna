@@ -115,7 +115,7 @@ describe("T01-T04: Gateway Auth, seq_id Replay, Projects/Logo, Local CLI Supply 
 
       // Check system.status & system.setTheme
       const status = await client2.call("system.status", {});
-      expect(status.mcpToolsCount).toBe(39); // Two-tier ANNA direct-control + sub-agent MCP tools (incl. deliverables, scratchpad & anna_list_profiles)
+      expect(status.mcpToolsCount).toBe(42); // Two-tier ANNA direct-control + sub-agent MCP tools (incl. deliverables, scratchpad, anna_list_profiles, anna_forward_message & anna_memory)
       expect(status.osPlatform).toBe(hello1.osPlatform);
       expect(status.osRelease).toBe(hello1.osRelease);
       expect(status.osArch).toBe(hello1.osArch);

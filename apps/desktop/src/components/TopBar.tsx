@@ -13,6 +13,7 @@ import {
   FONT_MONO,
   floatingSurfaceStyle,
   FONT_SANS,
+  hexToRgba,
   LAYOUT_SPACE,
   resolveProjectAccent,
   SHELL_METRICS,
@@ -25,7 +26,9 @@ import {
 import { statusBadgeBoxStyle, statusBadgeTextStyle } from "./Badge";
 import { structuralActionButtonStyle } from "./Button";
 import { DevModeBadge } from "./DevModeBadge";
+import { AnnaSpinner } from "./AnnaSpinner";
 import { SolarIcon } from "./Icons";
+import { resolveSideCollapseA11yKey, resolveSidePillSummary } from "./SideChatPane";
 import type { PluginManager } from "../plugins/host/manager";
 import { PluginIcon, pluginDisplayName } from "../plugins/host/PluginPanelHost";
 
@@ -558,7 +561,7 @@ export function TopBarGlobalControls(props: TopBarGlobalControlsProps) {
   const updateMenuOpen = signal(false);
   const showUpdateEntry = () => {
     const st = store.updateStatus();
-    if (!st?.supported) return false;
+    if (!st?.supported || st.source === "github") return false;
     return Boolean(st.available || st.queuedUntilIdle || st.updating || store.updateTriggering());
   };
 
@@ -1698,6 +1701,13 @@ export function TopBar(props: TopBarProps) {
     });
   });
 
+  const sidePillSummary = () =>
+    resolveSidePillSummary(
+      store.allSideThreads(),
+      store.focusedSideThread(),
+      store.locale(),
+    );
+
   const stageAnchorTooltip = () => (
     <Tooltip
       placement="bottom"
@@ -2091,6 +2101,164 @@ export function TopBar(props: TopBarProps) {
               }}
             </Each>
           </View>
+        </If>
+
+        {/* 2c. Cross-Page Collapsed SideChat Navigation Pill (mounted strictly when >=1 live `/side` thread exists;
+            click pill body to expand/collapse RightPane SideChat from any page without destroying; click `×` to burn-destroy). */}
+        <If when={sidePillSummary()}>
+          {(pillAcc) => (
+            <View
+              testID="topbar-sidechat-nav-wrap"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                height: 30,
+                borderRadius: props.palette().radius.md,
+                backgroundColor: store.sideChatOpen()
+                  ? props.palette().bgFloatingPane
+                  : pillAcc().tone === "error"
+                    ? props.palette().redTint
+                    : props.palette().bgSurface,
+                borderWidth: 1,
+                borderColor: store.sideChatOpen()
+                  ? props.palette().lineStrong
+                  : pillAcc().tone === "error"
+                    ? hexToRgba(props.palette().red, 0.35)
+                    : pillAcc().tone === "streaming"
+                      ? props.palette().lineStrong
+                      : props.palette().lineDefault,
+                boxShadow: store.sideChatOpen()
+                  ? props.palette().shadowCard
+                  : undefined,
+                flexShrink: 0,
+              }}
+            >
+              <View
+                role="button"
+                testID="topbar-sidechat-nav-pill"
+                accessibilityLabel={
+                  store.sideChatOpen()
+                    ? t(store.locale(), resolveSideCollapseA11yKey(store.allSideThreads()))
+                    : t(store.locale(), "sideThread.pillExpandA11y")
+                }
+                accessibilityState={{ selected: store.sideChatOpen() }}
+                tooltip={iconTooltip(() =>
+                  store.sideChatOpen()
+                    ? t(store.locale(), resolveSideCollapseA11yKey(store.allSideThreads()))
+                    : t(store.locale(), "sideThread.pillExpandA11y"),
+                )}
+                onPress={() => void store.toggleSideChatPane()}
+                hoverStyle={{ backgroundColor: props.palette().bgHover }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  height: "100%",
+                  paddingLeft: 9,
+                  paddingRight: 7,
+                  borderRadius: Math.max(0, props.palette().radius.md - 1),
+                  cursor: "pointer",
+                }}
+              >
+                <If
+                  when={pillAcc().tone === "streaming"}
+                  else={
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: props.palette().radius.pill,
+                        backgroundColor:
+                          pillAcc().tone === "error"
+                            ? props.palette().red
+                            : pillAcc().tone === "replied"
+                              ? props.palette().green
+                              : props.palette().textFaint,
+                        flexShrink: 0,
+                      }}
+                    />
+                  }
+                >
+                  <AnnaSpinner size={11} active={() => Boolean(sidePillSummary())} />
+                </If>
+                <Text
+                  testID="topbar-sidechat-nav-label"
+                  style={{
+                    fontFamily: FONT_SANS,
+                    fontSize: fs(11.5),
+                    fontWeight: store.sideChatOpen() ? "600" : "500",
+                    color:
+                      pillAcc().tone === "error"
+                        ? props.palette().redText
+                        : store.sideChatOpen()
+                          ? props.palette().textPrimary
+                          : props.palette().textSecondary,
+                    maxWidth: 168,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {pillAcc().label}
+                </Text>
+                <If when={pillAcc().count > 1}>
+                  <View
+                    style={{
+                      paddingHorizontal: 5,
+                      paddingVertical: 1,
+                      borderRadius: props.palette().radius.pill,
+                      backgroundColor: hexToRgba(
+                        props.palette().textPrimary,
+                        props.palette().mode === "dark" ? 0.1 : 0.065,
+                      ),
+                    }}
+                  >
+                    <Text
+                      testID="topbar-sidechat-nav-count"
+                      style={{
+                        fontFamily: FONT_MONO,
+                        fontSize: fs(10),
+                        fontWeight: "600",
+                        color: props.palette().textSecondary,
+                        fontVariant: ["tabular-nums"],
+                      }}
+                    >
+                      ×{pillAcc().count}
+                    </Text>
+                  </View>
+                </If>
+              </View>
+
+              <View
+                style={{
+                  width: 1,
+                  height: 14,
+                  backgroundColor: props.palette().lineSubtle,
+                  flexShrink: 0,
+                }}
+              />
+
+              <View
+                role="button"
+                testID="topbar-sidechat-nav-close"
+                accessibilityLabel={t(store.locale(), "sideThread.closeAndDestroyA11y")}
+                tooltip={iconTooltip(() => t(store.locale(), "sideThread.closeAndDestroyA11y"))}
+                onPress={() => void store.closeAndDestroySideChat()}
+                hoverStyle={{ backgroundColor: props.palette().redTint }}
+                style={{
+                  ...HOVER_TRANSITION,
+                  width: 24,
+                  height: 24,
+                  marginHorizontal: 2,
+                  borderRadius: props.palette().radius.sm,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                }}
+              >
+                <SolarIcon name="close" size={11} color={props.palette().textMuted} />
+              </View>
+            </View>
+          )}
         </If>
 
         {/* 3. Local Disk File Tree Toggle (Crisp 18px Solar File-Tree Icon) */}

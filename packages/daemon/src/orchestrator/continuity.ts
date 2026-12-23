@@ -7,14 +7,15 @@
  *   The orchestrator passes it as `newSessionPreamble` only when continuity is at risk; drivers inject it
  *   ONLY when they actually start a new session (never on a successful resume / warm reuse).
  */
-import type {
-  CliDriverId,
-  IsolationMode,
-  MessageDTO,
-  MessageSenderKind,
-  PendingCliHandoffDTO,
-  SessionCheckpointDTO,
-  TaskChecklistItem,
+import {
+  CLI_PROVIDER_DISPLAY_NAMES,
+  type CliDriverId,
+  type IsolationMode,
+  type MessageDTO,
+  type MessageSenderKind,
+  type PendingCliHandoffDTO,
+  type SessionCheckpointDTO,
+  type TaskChecklistItem,
 } from "@anna/shared";
 import type { McpSessionLease } from "../harness/driver.interface.ts";
 import type { McpGateway } from "../mcp/mcp-gateway.ts";
@@ -205,12 +206,7 @@ export interface WorkerHandoffContext {
   checklist?: TaskChecklistItem[];
 }
 
-const CLI_DISPLAY_LABELS: Record<CliDriverId, string> = {
-  claude: "Claude Code",
-  antigravity: "Antigravity",
-  codex: "Codex",
-  opencode: "OpenCode",
-};
+const CLI_DISPLAY_LABELS: Readonly<Record<CliDriverId, string>> = CLI_PROVIDER_DISPLAY_NAMES;
 
 function isSwitchDividerMessage(msg: MessageDTO): boolean {
   return Boolean(msg.meta && msg.meta.kind === "cli_switch_divider");

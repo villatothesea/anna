@@ -20,6 +20,7 @@ import type {
   BotKind,
   CalendarTodoItemDTO as CalendarTodoItem,
   ChatDeliveryMode,
+  ChatQueueDeferReason,
   ChatRailPosition,
   ChatRoutedFrom,
   CliDriverId,
@@ -30,6 +31,7 @@ import type {
   CliPricingTableDTO as CliPricingTable,
   CliUpdateInfoDTO as CliUpdateInfo,
   CliUpdateStatus,
+  CliWorkModeOptionDTO as CliWorkModeOption,
   CloseWindowAction,
   ContextWindow,
   DeliverableDTO as DeliverableItem,
@@ -44,8 +46,15 @@ import type {
   ExternalMcpServerDTO,
   ExternalMcpTransport,
   FileClickAction,
+  ForwardedFromMetaDTO as ForwardedFromMeta,
   FsOpenPathMode,
   IsolationMode,
+  MemoryConsolidateActionDTO,
+  MemoryConsolidateResultDTO,
+  MemoryDomain,
+  MemoryLayer,
+  MemoryNodeDTO,
+  MemoryRecallHitDTO,
   ParsedExternalMcpServerInput,
   PendingCliHandoffDTO as PendingCliHandoff,
   PlanStatus,
@@ -64,6 +73,8 @@ import type {
   ScheduleTriggerKind,
   SkillItemDTO as SkillItem,
   SkillSource,
+  SystemUpdateSource,
+  SystemUpdateStatusDTO as SystemUpdateStatus,
   TaskCardDTO as TaskCardRecord,
   TaskCardItemDTO as TaskCardItem,
   TaskCardKind,
@@ -72,6 +83,11 @@ import type {
   TaskChecklistItem,
   TaskChecklistStatus,
   ThinkingLevel,
+} from "../../../../packages/shared/src/domain";
+export {
+  resolveCliWorkModes,
+  resolveDefaultCliWorkMode,
+  type CliWorkModeOptionDTO,
 } from "../../../../packages/shared/src/domain";
 import {
   DEFAULT_FASTSH_PRESET,
@@ -144,8 +160,10 @@ import {
   resolveRoleIdAlias,
   resolveRoleToolPolicy,
   sanitizeProjectRoleOverrides,
+  sanitizeRoleAllowedPaths,
   type EffectiveProjectRoleDTO,
   type MergePolicy,
+  type ModelCooldownEntryDTO,
   type OrchestrationSettingsDTO,
   type OrchestrationSettingsPatchDTO,
   type ProjectRoleOverrideDTO,
@@ -238,11 +256,13 @@ export {
   resolveRoleIdAlias,
   resolveRoleToolPolicy,
   sanitizeProjectRoleOverrides,
+  sanitizeRoleAllowedPaths,
 };
 export type {
   BotToolPolicyInput,
   EffectiveProjectRoleDTO,
   MergePolicy,
+  ModelCooldownEntryDTO,
   OrchestrationSettingsDTO,
   OrchestrationSettingsPatchDTO,
   ProjectRoleOverrideDTO,
@@ -291,6 +311,7 @@ export type {
   ExternalMcpScope,
   ExternalMcpServerDTO,
   ExternalMcpTransport,
+  ForwardedFromMeta,
   FastshBinarySource,
   FastshBuiltinPresetId,
   FastshConfig,
@@ -348,6 +369,8 @@ export type {
   ScheduleTriggerKind,
   SkillItem,
   SkillSource,
+  SystemUpdateSource,
+  SystemUpdateStatus,
   TaskCardItem,
   TaskCardKind,
   TaskCardLivePhase,
@@ -426,20 +449,6 @@ export interface DispatchCardMeta {
   branch?: string;
 }
 
-export interface SystemUpdateStatus {
-  supported: boolean;
-  available: boolean;
-  updating?: boolean;
-  upgradeMode?: "ui_only" | "full_stack";
-  queuedUntilIdle?: boolean;
-  activeTurnCount?: number;
-  currentCommit: string | null;
-  latestCommit: string | null;
-  latestSubject: string | null;
-  sourceRepoPath: string | null;
-  installDir: string | null;
-}
-
 export interface ModelSpec {
   id: string;
   label: string;
@@ -477,11 +486,14 @@ export interface CliProviderConfig {
   defaultThinking: ThinkingLevel;
   defaultContext: ContextWindow;
   defaultFast: boolean;
+  defaultModeId?: string | null;
+  modes?: CliWorkModeOption[];
   models: ModelSpec[];
   accounts: CliAccountSlot[];
   officialUrl?: string;
   installCommand?: string | null;
   installMethod?: CliInstallMethod | null;
+  installHint?: string | null;
 }
 
 export interface ProjectCodeFile {
@@ -593,6 +605,7 @@ export interface ModelSelection {
   thinking: ThinkingLevel;
   context: ContextWindow;
   fast: boolean;
+  workMode?: string | null;
 }
 
 export interface AnnaSettings {
@@ -747,7 +760,9 @@ export type RightPaneViewState =
   /** Horizontal Version Watermark & Cross-Channel Release Matrix pushed horizontally from Briefing V2 (C-210). */
   | { kind: "release_matrix"; projectId: string; initialChannel?: string | null }
   /** Right-panel plugin host: `pluginId: null` shows the plugin launcher. */
-  | { kind: "plugin"; pluginId: string | null };
+  | { kind: "plugin"; pluginId: string | null }
+  /** Ephemeral `/side` pure-chat panel docked in RightPane (C-248: full Composer + cross-page collapse nav + burn-on-close). */
+  | { kind: "side_chat" };
 
 export type {
   SkillBindingsDTO,
@@ -933,6 +948,8 @@ export interface ChatMessage {
   cliSwitchMeta?: CliSwitchDividerMeta;
   /** Structured CLI failure metadata (`meta.kind === "cli_error"`). */
   cliErrorMeta?: CliErrorMeta;
+  /** C-266 Zero-copy forwarded Worker message provenance (`meta.forwardedFrom`). */
+  forwardedFrom?: ForwardedFromMeta;
 }
 
 /** One live tool-call step accumulated during the active streaming turn in ChatView. */
@@ -961,8 +978,21 @@ export interface ChatQueueItem {
   attachments?: ChatAttachment[];
   mentions?: string[];
   mode: ChatDeliveryMode;
+  prioritized?: boolean;
   routedFrom?: ChatRoutedFrom | null;
   createdAt: number;
+}
+
+export interface ConversationSteerMode {
+  mode: "interrupt_steer" | "priority_next";
+  reason: ChatQueueDeferReason | null;
+}
+
+export interface QueueActionNotice {
+  conversationKey: string;
+  reason: ChatQueueDeferReason;
+  message: string;
+  at: number;
 }
 
 /**
@@ -970,9 +1000,16 @@ export interface ChatQueueItem {
  * `direct` = `>` / `》` direct mail, `followup` = 追问 from a briefing card (with its context).
  */
 export interface AnnaRouteTarget {
-  kind: "direct" | "followup";
+  kind: "direct" | "followup" | "subagent";
   projectId: string;
   botName: string;
+  /** Present when `kind === "subagent"`: non-switching direct `@C-xxx` Worker dispatch (0 ANNA tokens). */
+  subAgentId?: string;
+  workerCode?: string;
+  cardId?: string;
+  cardCode?: string;
+  cardTitle?: string;
+  mode?: "steer" | "rework";
   context?: { title: string; time: string; summary: string };
 }
 
@@ -980,6 +1017,8 @@ export interface AnnaRouteTarget {
 export interface AnnaRouteReceipt {
   id: string;
   botName: string;
+  kind?: "anna" | "subagent";
+  cardCode?: string;
   status: "sent" | "failed";
   at: number;
 }
@@ -991,6 +1030,15 @@ export interface MemoryDecisionRecord {
   time: string;
   fresh?: boolean;
 }
+
+export type {
+  MemoryConsolidateActionDTO,
+  MemoryConsolidateResultDTO,
+  MemoryDomain,
+  MemoryLayer,
+  MemoryNodeDTO,
+  MemoryRecallHitDTO,
+};
 
 export interface MemoryEntryItem {
   id: string;
@@ -1141,6 +1189,7 @@ export interface SubAgent {
   thinking: ThinkingLevel;
   context: ContextWindow;
   fast: boolean;
+  workMode?: string | null;
   status: AgentStatus;
   takeover: boolean;
   merged: boolean;
@@ -1248,6 +1297,7 @@ export interface GlobalOrchestratorState {
   thinking: ThinkingLevel;
   context: ContextWindow;
   fast: boolean;
+  workMode?: string | null;
   systemPrompt: string;
   customAvatarUrl?: string | null;
   memoryVersion: number;

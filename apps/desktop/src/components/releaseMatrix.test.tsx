@@ -1,4 +1,9 @@
 import { expect, open, test } from "nsh/test";
+import {
+  formatCompactChannelShortLabel,
+  resolveChannelVersionPlan,
+  summarizePendingReleaseCardDetails,
+} from "../../../../packages/shared/src/release-channels";
 import type { Project, ReleasePreviewRecord, ReleaseRecord, TaskCardRecord } from "../client/types";
 import { en, zh } from "../i18n";
 import {
@@ -8,9 +13,12 @@ import {
 import {
   buildProjectReleaseMatrix,
   defaultSelectedMatrixChannelIds,
+  isMatrixCellActionable,
+  resolveMatrixCellPresentation,
   resolveMatrixCellState,
   resolveMatrixColumnWidth,
   resolveMatrixWatermarkBadge,
+  shouldUseCompactMatrixCell,
 } from "./ReleaseMatrixPane";
 import { RIGHT_PANE_VIEW_ORDER } from "./RightPane";
 
@@ -92,10 +100,68 @@ test("C-210 · pure helpers cover outer 1-line summaries, 4-state matrix cells, 
   expect(viewIds.indexOf("release_timeline")).toBe(viewIds.indexOf("overview") + 1);
   expect(viewIds.indexOf("release_matrix")).toBe(viewIds.indexOf("release_timeline") + 1);
 
-  // 2. Column width scales smoothly with channel count
+  // 2. Column width scales smoothly with channel count & switches to compact symbols at 3+ channels (C-254)
   expect(resolveMatrixColumnWidth(2)).toBe(84);
   expect(resolveMatrixColumnWidth(3)).toBe(68);
   expect(resolveMatrixColumnWidth(4)).toBe(56);
+  expect(shouldUseCompactMatrixCell(2)).toBe(false);
+  expect(shouldUseCompactMatrixCell(3)).toBe(true);
+  expect(shouldUseCompactMatrixCell(4)).toBe(true);
+  expect(resolveMatrixCellPresentation("pending", true, "en", "Desktop")).toEqual({
+    text: "",
+    label: "Pending",
+    indicator: "dot",
+    tooltip: "Desktop · Pending",
+  });
+  expect(resolveMatrixCellPresentation("included", true, "en", "Android APK")).toEqual({
+    text: "",
+    label: "Included",
+    indicator: "check",
+    tooltip: "Android APK · Included",
+  });
+  expect(resolveMatrixCellPresentation("exempt", true, "zh", "iOS")).toEqual({
+    text: "",
+    label: "免发",
+    indicator: "minus",
+    tooltip: "iOS · 免发",
+  });
+  expect(resolveMatrixCellPresentation("na", true, "en", "Web")).toEqual({
+    text: "",
+    label: "N/A",
+    indicator: "dash",
+    tooltip: "Web · N/A",
+  });
+  expect(resolveMatrixCellPresentation("pending", false, "en", "Desktop")).toEqual({
+    text: "Pending",
+    label: "Pending",
+    indicator: "dot",
+    tooltip: "Desktop · Pending",
+  });
+  expect(resolveMatrixCellPresentation("included", false, "zh", "PC 便携版")).toEqual({
+    text: "已含",
+    label: "已含",
+    indicator: "check",
+    tooltip: "PC 便携版 · 已含",
+  });
+  expect(zh["releaseMatrix.cellNa"]).toBe("不涉及");
+  expect(en["releaseMatrix.cellNa"]).toBe("N/A");
+  expect(isMatrixCellActionable("pending")).toBe(true);
+  expect(isMatrixCellActionable("packaging")).toBe(true);
+  expect(isMatrixCellActionable("included")).toBe(false);
+  expect(resolveMatrixCellPresentation("packaging", true, "zh", "Desktop")).toEqual({
+    text: "",
+    label: "打包中",
+    indicator: "pulse",
+    tooltip: "Desktop · 打包中",
+  });
+  expect(resolveMatrixCellPresentation("packaging", false, "en", "Desktop")).toEqual({
+    text: "Packaging",
+    label: "Packaging",
+    indicator: "pulse",
+    tooltip: "Desktop · Packaging",
+  });
+  expect(zh["releaseMatrix.cellPackaging"]).toBe("打包中");
+  expect(en["releaseMatrix.cellPackaging"]).toBe("Packaging");
 
   // 3. Outer 1-line summary formatting
   expect(
@@ -493,18 +559,22 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
     },
   });
 
-  // === 1. Verify Outer Briefing V2 is STRICTLY 1 line (~36px) with zero version/channel pill pileup ===
+  // === 1. C-292: Outer Briefing V2 pending release card exposes version, diff commits & channel pills; right side keeps only timeline icon ===
   await app.waitUntil(() => app.layout(`id:briefing-v2-pending-release-project-${projId}`) !== null);
   const outerRow = app.layout(`id:briefing-v2-pending-release-project-${projId}`)!;
-  expect(outerRow.height).toBeLessThanOrEqual(40);
+  expect(outerRow.height).toBeLessThanOrEqual(80);
   expect(app.layout(`id:briefing-v2-pending-meta-row-${projId}`)).toBeNull();
   expect(app.layout(`id:briefing-v2-ch-watermarks-${projId}`)).toBeNull();
   expect(app.layout(`id:briefing-v2-pending-proj-body-${projId}`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-confirm-release-${projId}`)).toBeNull();
   expect(app.layout(`id:briefing-v2-version-timeline-btn-${projId}`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-confirm-release-${projId}`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-channels-${projId}`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-ch-${projId}-desktop`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-ch-${projId}-macos`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-ch-${projId}-mobile-ota`)).not.toBeNull();
 
   const outerTexts = app.texts().join("\n");
-  expect(outerTexts).toContain("2/3 端待发 · 2 项");
+  expect(outerTexts).toContain("v0.1.8");
   expect(outerTexts).toContain("暂无待发 (1)");
 
   // Expand `暂无待发 (1)` drawer -> synced row is also strictly 1 line with Timeline + Release buttons
@@ -515,8 +585,8 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
   expect(app.layout(`id:briefing-v2-synced-release-btn-${syncedProjId}`)).not.toBeNull();
   expect(app.texts().join("\n")).toContain("✓ 2 端同步");
 
-  // === 2. Click 「去发版」 -> Exclusive horizontal slide-in ReleaseMatrixPane ===
-  await app.press(`id:briefing-v2-confirm-release-${projId}`);
+  // === 2. Click pending release row body -> Exclusive horizontal slide-in ReleaseMatrixPane ===
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
   await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
 
   expect(app.layout("id:right-back-overview-btn")).not.toBeNull();
@@ -540,11 +610,15 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
   expect(matrixTexts).toContain("→ v0.1.9");
   expect(matrixTexts).toContain("C-205");
   expect(matrixTexts).toContain("C-204");
-  // All 4 cell states present on screen
-  expect(matrixTexts).toContain("● 待发");
-  expect(matrixTexts).toContain("✓ 已含");
-  expect(matrixTexts).toContain("⊘ 免发");
-  expect(matrixTexts).toContain("—");
+  // Visual legend & all 4 cell states present on screen (vector dots / Solar icons + clean labels, zero raw Unicode glyphs)
+  expect(app.layout("id:release-matrix-legend")).not.toBeNull();
+  expect(matrixTexts).toContain("待发");
+  expect(matrixTexts).toContain("已含");
+  expect(matrixTexts).toContain("免发");
+  expect(matrixTexts).toContain("不涉及");
+  expect(matrixTexts).not.toContain("● 待发");
+  expect(matrixTexts).not.toContain("✓ 已含");
+  expect(matrixTexts).not.toContain("⊘ 免发");
 
   // === 3. Filter / Highlight by clicking column header & 「仅看该端待发」 ===
   await app.press("id:release-matrix-col-header-macos");
@@ -558,8 +632,11 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
   expect(app.layout("id:release-matrix-row-C-204")).not.toBeNull();
 
   // Expand C-205 row detail -> aligned with ReleaseTimelinePane (goal, Markdown feedback, commits, changed files count + View Diff + Exempt)
+  expect(app.accessibility("id:release-matrix-card-toggle-C-205")?.expanded).toBe(false);
+  expect(app.layout("id:release-matrix-card-chevron-C-205")).not.toBeNull();
   await app.press("id:release-matrix-card-toggle-C-205");
   await app.waitUntil(() => app.layout("id:release-matrix-card-detail-C-205") !== null);
+  expect(app.accessibility("id:release-matrix-card-toggle-C-205")?.expanded).toBe(true);
   expect(app.layout("id:release-matrix-card-goal-C-205")).not.toBeNull();
   expect(app.layout("id:release-matrix-card-feedback-C-205")).not.toBeNull();
   expect(app.layout("id:release-matrix-card-commit-C-205-147570e")).not.toBeNull();
@@ -571,6 +648,11 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
   expect(detailTexts).toContain("feat(desktop): add horizontal release matrix pane");
   expect(detailTexts).toContain("涉及 2 个文件");
   expect(detailTexts).toContain("ReleaseMatrixPane.tsx");
+
+  // Collapse C-205 smoothly via LazyCollapsible -> unmounts detail when collapsed
+  await app.press("id:release-matrix-card-toggle-C-205");
+  await app.waitUntil(() => app.layout("id:release-matrix-card-detail-C-205") === null);
+  expect(app.accessibility("id:release-matrix-card-toggle-C-205")?.expanded).toBe(false);
 
   // === 4. Mode A confirmation flow -> triggers real `release.confirm` ===
   // Uncheck macos so only desktop is selected
@@ -597,4 +679,318 @@ test("C-210 · Headless E2E: Ultra-clean 1-line outer Briefing rows, horizontal 
 
   await app.press("id:right-back-overview-btn");
   await app.waitUntil(() => app.layout("id:briefing-v2-board") !== null);
+});
+
+test("C-256 · packaging channel watermark synchronizes matching pending matrix cells to blue packaging state", () => {
+  const cardInScope = makeCard({
+    id: "tc_pack_1",
+    code: "C-256",
+    affectedChannels: ["desktop", "macos"],
+    releasedChannels: [],
+  });
+  const cardOutOfScope = makeCard({
+    id: "tc_pack_2",
+    code: "C-257",
+    affectedChannels: ["desktop", "macos"],
+    releasedChannels: [],
+  });
+
+  const project = {
+    id: "proj-anna-rm",
+    name: "ANNA",
+    path: "E:\\Repo",
+    defaultBranch: "main",
+    integrationBranch: "main",
+    releaseProfiles: [
+      {
+        id: "desktop",
+        name: "Desktop",
+        mode: "script" as const,
+        kind: "release" as const,
+        packageCmd: "bun run pkg:win",
+      },
+      {
+        id: "macos",
+        name: "macOS",
+        mode: "script" as const,
+        kind: "release" as const,
+        packageCmd: "bun run pkg:mac",
+      },
+    ],
+    releaseSync: {
+      headCommit: "147570e",
+      hasManifest: true,
+      sniffAvailable: false,
+      channels: [
+        {
+          id: "desktop",
+          name: "Desktop",
+          mode: "script" as const,
+          source: "declared" as const,
+          version: "0.1.8",
+          lastReleaseCode: "R-042",
+          lastReleaseCommit: "8c3f19a",
+          lastReleasedAt: 1000,
+          behindCards: 2,
+          behindCommits: 2,
+          untrackedAffectingCommits: 0,
+          state: "packaging" as const,
+        },
+        {
+          id: "macos",
+          name: "macOS",
+          mode: "script" as const,
+          source: "declared" as const,
+          version: "0.1.8",
+          lastReleaseCode: "R-042",
+          lastReleaseCommit: "8c3f19a",
+          lastReleasedAt: 1000,
+          behindCards: 2,
+          behindCommits: 2,
+          untrackedAffectingCommits: 0,
+          state: "packaging" as const,
+        },
+      ],
+    },
+  } as unknown as Project;
+
+  const activeDesktopPackaging = makeRelease({
+    id: "rel_pack_desktop",
+    profileId: "desktop",
+    profileName: "Desktop",
+    channels: ["desktop"],
+    status: "packaging",
+    cardIds: ["tc_pack_1"],
+    untrackedCommits: [],
+    releasedAt: null,
+  });
+
+  const model = buildProjectReleaseMatrix({
+    project,
+    cards: [cardInScope, cardOutOfScope],
+    releases: [activeDesktopPackaging],
+    locale: "zh",
+  });
+
+  expect(model.channels.find((c) => c.id === "desktop")?.watermark).toBe("packaging");
+  expect(model.channels.find((c) => c.id === "macos")?.watermark).toBe("packaging");
+
+  const rowIn = model.cardRows.find((r) => r.code === "C-256")!;
+  const rowOut = model.cardRows.find((r) => r.code === "C-257")!;
+  // Explicit cardIds on desktop: only C-256 promotes to "packaging"; C-257 remains "pending".
+  expect(rowIn.cells.desktop).toBe("packaging");
+  expect(rowOut.cells.desktop).toBe("pending");
+  // macOS is packaging via sync.state without explicit cardIds -> all pending cells promote to "packaging".
+  expect(rowIn.cells.macos).toBe("packaging");
+  expect(rowOut.cells.macos).toBe("packaging");
+});
+
+test("C-259 · ReleaseMatrix packaging watermark renders PackagingPulseDot and respects reduced motion + zero clipping", async () => {
+  const { setGlobalUiAnimationsEnabled } = await import("../theme/motion");
+  const projId = "proj-c259-pack";
+  const now = Date.now();
+  setGlobalUiAnimationsEnabled(true);
+
+  const app = await open("../../App.demo.tsx", {
+    width: 1440,
+    height: 1000,
+    platform: "windows",
+    host: {
+      params: {},
+      handlers: { "anna.rpc": () => ({ ok: true }) },
+    },
+  });
+
+  await app.host.send("anna.event", {
+    seqId: 25901,
+    type: "project.created",
+    payload: {
+      project: {
+        id: projId,
+        name: "PulseDemo",
+        rootPath: "E:\\Work\\PulseDemo",
+        botKind: "dev",
+        isGitRepo: true,
+        integrationBranch: "main",
+        releaseProfiles: [
+          { id: "desktop", name: "Desktop", mode: "script", kind: "local", settlesCards: true },
+          { id: "web", name: "Web", mode: "script", kind: "public", settlesCards: true },
+        ],
+        releaseSync: {
+          headCommit: "abcdef123456",
+          hasManifest: true,
+          sniffAvailable: false,
+          channels: [
+            {
+              id: "desktop",
+              name: "Desktop",
+              mode: "script",
+              kind: "local",
+              source: "declared",
+              version: "1.0.0",
+              lastReleaseCode: "R-001",
+              lastReleaseCommit: "1111111",
+              lastReleasedAt: now - 3600_000,
+              behindCards: 1,
+              behindCommits: 1,
+              untrackedAffectingCommits: 0,
+              state: "packaging",
+            },
+            {
+              id: "web",
+              name: "Web",
+              mode: "script",
+              kind: "public",
+              source: "declared",
+              version: "1.0.0",
+              lastReleaseCode: "R-001",
+              lastReleaseCommit: "abcdef123456",
+              lastReleasedAt: now - 1800_000,
+              behindCards: 0,
+              behindCommits: 0,
+              untrackedAffectingCommits: 0,
+              state: "synced",
+            },
+          ],
+        },
+      },
+    },
+  });
+
+  await app.host.send("anna.event", {
+    seqId: 25902,
+    type: "taskCard.created",
+    payload: {
+      card: makeCard({
+        id: "tc_c259_1",
+        projectId: projId,
+        seq: 259,
+        code: "C-259",
+        title: "视觉语言一致性精修",
+        affectedChannels: ["desktop", "web"],
+        releasedChannels: ["web"],
+      }),
+    },
+  });
+
+  await app.waitUntil(() => app.layout(`id:briefing-v2-pending-release-project-${projId}`) !== null);
+  await app.press(`id:briefing-v2-pending-release-project-${projId}`);
+  await app.waitUntil(() => app.layout("id:release-matrix-pane") !== null);
+
+  // Watermark pulse dot renders and is actively pulsing when motion is enabled
+  const pulseBox = app.layout("id:release-matrix-watermark-pulse-desktop");
+  expect(pulseBox).not.toBeNull();
+  expect(pulseBox!.width).toBeGreaterThanOrEqual(8);
+  expect(app.accessibility("id:release-matrix-watermark-pulse-desktop")?.value).toBe("pulsing");
+
+  // Watermark pills stay cleanly inside their rows with zero clipping
+  const wmDesktop = app.layout("id:release-matrix-watermark-desktop")!;
+  const wmWeb = app.layout("id:release-matrix-watermark-web")!;
+  expect(wmDesktop.height).toBe(22);
+  expect(wmWeb.height).toBe(22);
+  expect(wmDesktop.width).toBeGreaterThan(40);
+  expect(wmWeb.width).toBeGreaterThan(40);
+
+  // Visual legend includes live packaging indicator alongside pending/included/exempt/na
+  const legendBox = app.layout("id:release-matrix-legend")!;
+  expect(legendBox.height).toBeGreaterThan(0);
+  const texts = app.texts().join("\n");
+  expect(texts).toContain("打包中");
+  expect(texts).toContain("已同步");
+  expect(texts).not.toContain("● 打包中");
+  expect(texts).not.toContain("✓ 已同步");
+
+  // Reduced-motion predicate cleanly disables motion when UI animations are turned off
+  const { isAppMotionReduced } = await import("../theme/motion");
+  setGlobalUiAnimationsEnabled(false);
+  expect(isAppMotionReduced()).toBe(true);
+  setGlobalUiAnimationsEnabled(true);
+  expect(isAppMotionReduced()).toBe(false);
+});
+
+test("C-292 · summarizePendingReleaseCardDetails exposes public version bump, diff commits & compact channel pills", () => {
+  expect(resolveChannelVersionPlan("0.1.00", { bump: "padded_patch", padWidth: 2 })).toEqual({
+    currentVersion: "0.1.00",
+    nextVersion: "0.1.01",
+    bump: "padded_patch",
+    willBump: true,
+  });
+  expect(formatCompactChannelShortLabel({ id: "public", name: "公开版" }, "zh")).toBe("公开");
+  expect(formatCompactChannelShortLabel({ id: "public", name: "公开版" }, "en")).toBe("Public");
+
+  const details = summarizePendingReleaseCardDetails(
+    2,
+    {
+      headCommit: "abcdef12",
+      hasManifest: true,
+      sniffAvailable: false,
+      channels: [
+        {
+          id: "desktop",
+          name: "桌面便携版",
+          mode: "script",
+          kind: "local",
+          source: "declared",
+          version: "0.1.00",
+          currentVersion: "0.1.00",
+          nextVersion: "0.1.00",
+          versionPolicy: { bump: "none" },
+          lastReleaseCode: "R-080",
+          lastReleaseCommit: "abcdef12",
+          lastReleasedAt: Date.now() - 60_000,
+          behindCards: 0,
+          behindCommits: 0,
+          untrackedAffectingCommits: 0,
+          state: "synced",
+        },
+        {
+          id: "public",
+          name: "公开版",
+          mode: "script",
+          kind: "public",
+          source: "declared",
+          version: "0.1.00",
+          currentVersion: "0.1.00",
+          nextVersion: "0.1.01",
+          versionPolicy: { bump: "padded_patch", padWidth: 2 },
+          lastReleaseCode: "R-075",
+          lastReleaseCommit: "11112222",
+          lastReleasedAt: Date.now() - 86_400_000,
+          behindCards: 2,
+          behindCommits: 7,
+          untrackedAffectingCommits: 0,
+          state: "behind",
+        },
+        {
+          id: "mobile-ota",
+          name: "手机热更包",
+          mode: "script",
+          kind: "local",
+          source: "declared",
+          version: "0.1.8",
+          currentVersion: "0.1.8",
+          nextVersion: "0.1.8",
+          lastReleaseCode: "R-079",
+          lastReleaseCommit: "abcdef12",
+          lastReleasedAt: Date.now() - 120_000,
+          behindCards: 0,
+          behindCommits: 0,
+          untrackedAffectingCommits: 0,
+          state: "synced",
+        },
+      ],
+    },
+    "zh",
+  );
+
+  expect(details.versionLabel).toBe("v0.1.00 → v0.1.01");
+  expect(details.diffCommits).toBe(7);
+  expect(details.pendingChannelCount).toBe(1);
+  expect(details.totalChannelCount).toBe(3);
+  expect(details.channelPills.map((p) => `${p.shortLabel} ${p.statusLabel}`)).toEqual([
+    "桌面 ✓",
+    "公开 待发",
+    "手机 ✓",
+  ]);
+  expect(details.channelPills.map((p) => p.tone)).toEqual(["green", "amber", "green"]);
 });

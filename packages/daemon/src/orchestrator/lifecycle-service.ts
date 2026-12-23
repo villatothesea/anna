@@ -6,11 +6,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type {
   AgentRole,
+  AgentTraceItemDTO,
   ChatChannel,
   CliDriverId,
   DiffAnnotationDTO,
   HandoffDeliveryCardMeta,
   IsolationMode,
+  JoinGroupSpecDTO,
   SubAgentDTO,
   TaskChecklistItem,
   ThinkingLevel,
@@ -71,6 +73,7 @@ function isQuotaForkHandoff(
 }
 import {
   createDirectBackup,
+  inspectDirectBackupChanges,
   removeDirectBackup,
   rollbackDirectBackup,
 } from "../worktree/direct-backup.ts";
@@ -98,6 +101,9 @@ import type { SkillsService } from "../cli-supply/skills-service.ts";
 import type { CargoCacheManager } from "../cargoCacheManager.ts";
 import type { CustomToolsService } from "../tools/custom-tools-service.ts";
 import type { DecisionGate } from "./decision-gate.ts";
+import type { JoinCoordinator } from "./join-coordinator.ts";
+import type { ModelCooldownLedger } from "./model-cooldown-ledger.ts";
+import { recordOrchV2Probe } from "../diagnostics/orch-v2-probe.ts";
 import { inspectProjectAnnaYaml, listRepoAnnaHookScripts } from "../worktree/anna-yaml.ts";
 import { sanitizeSubdomainLabel, type SubdomainProxyRegistry } from "../server/subdomain-proxy.ts";
 import { runDeliverablePrecheck } from "./deliverable-precheck.ts";
@@ -108,8 +114,75 @@ import {
   type ResolvedWorkerSpawnRouting,
 } from "./role-routing.ts";
 import { enforceConcurrencyGate } from "./orchestration-policy.ts";
-import { resolveUnifiedRoleOrProfile } from "./unified-role.ts";
+import { resolveSubAgentSecurityPolicy, resolveUnifiedRoleOrProfile } from "./unified-role.ts";
 import { MAX_CARD_SUMMARY_LENGTH, normalizeCardSummary, normalizeTaskIntentTitle } from "./task-title.ts";
+
+const DIR_CHANGE_CMD_RE = /^(?:cd|chdir|pushd|popd|set-location|sl|pwd|echo|export|set)$/i;
+const ENV_ASSIGN_TOKEN_RE = /^[A-Za-z_][A-Za-z0-9_]*=.*/;
+const SHELL_NOISE_TOKEN_RE = /^(?:&|call|cmd|\/c|powershell|pwsh|-command|-c|bash|sh)$/i;
+
+/**
+ * Extracts normalized verification command signatures from a shell command string by splitting
+ * chained clauses (`&&`, `||`, `;`, newlines), unwrapping subshell parens, skipping leading
+ * directory-change / env-assignment wrappers (`cd ... &&`, `Set-Location ... ;`, `FOO=bar`),
+ * and returning each meaningful command's core tokens (executable + up to 2 non-flag subtokens).
+ */
+export function extractVerificationCommandTokens(rawCmd: string): string[][] {
+  const cleaned = rawCmd.trim();
+  if (!cleaned) return [];
+  const clauses = cleaned
+    .split(/(?:&&|\|\||;|\r?\n)+/)
+    .map((c) => c.replace(/^[\s()]+|[\s()]+$/g, "").trim())
+    .filter(Boolean);
+
+  const signatures: string[][] = [];
+  for (const clause of clauses) {
+    const rawTokens = clause
+      .split(/\s+/)
+      .map((tok) => tok.replace(/^['"`(]+|['"`)]+$/g, "").trim())
+      .filter(Boolean);
+    let idx = 0;
+    while (idx < rawTokens.length) {
+      const tok = rawTokens[idx]!;
+      if (ENV_ASSIGN_TOKEN_RE.test(tok) || SHELL_NOISE_TOKEN_RE.test(tok)) {
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    const rest = rawTokens.slice(idx);
+    if (rest.length === 0) continue;
+    const head = rest[0]!.toLowerCase().replace(/^.*[/\\]/, "").replace(/\.exe$/i, "");
+    if (!head || DIR_CHANGE_CMD_RE.test(head)) continue;
+
+    const sig = [head];
+    for (let j = 1; j < rest.length && sig.length < 3; j += 1) {
+      const tok = rest[j]!.toLowerCase();
+      if (!tok || tok.startsWith("-")) continue;
+      // Ignore path-like file arguments after we already captured a subcommand (e.g. `bun test foo/bar.ts`)
+      if (sig.length >= 2 && (tok.includes("/") || tok.includes("\\") || tok.includes("."))) {
+        continue;
+      }
+      sig.push(tok);
+    }
+    signatures.push(sig);
+  }
+  return signatures;
+}
+
+/**
+ * Returns true when an `agent_traces` tool record matches at least one normalized verification
+ * command signature (all tokens of a signature appear in the trace haystack).
+ */
+export function traceMatchesVerifyCommand(
+  traceHaystack: string,
+  verifySignatures: readonly (readonly string[])[],
+): boolean {
+  const hay = traceHaystack.toLowerCase();
+  return verifySignatures.some(
+    (sig) => sig.length > 0 && sig.every((tok) => hay.includes(tok)),
+  );
+}
 
 /** Hard cap on idle `waiting` warm slots retained per role (or role-less bucket) within a project. */
 export const DEFAULT_MAX_WARM_SLOTS_PER_ROLE = 1;
@@ -151,6 +224,14 @@ export interface LifecycleServiceDeps {
   abortSubAgentTurn: (subAgentId: string, reason?: string) => Promise<boolean>;
   /** Lightweight probe reporting whether the Worker currently has a live executing CLI turn. */
   hasLiveTurn?: (subAgentId: string) => boolean;
+  /** Returns the active turnId for a Worker (used by ResultEnvelope trace evidence verification). */
+  getActiveTurnId?: (subAgentId: string) => string | undefined;
+  /** Orchestration V2: Persistent joinGroup wave barrier coordinator. */
+  joinCoordinator?: JoinCoordinator;
+  /** Orchestration V2: Runtime 429 cooldown ledger checked during spawn routing. */
+  modelCooldownLedger?: ModelCooldownLedger;
+  /** Feature flag controlling dev probe writes (`orch-v2-probe.jsonl`). */
+  probeEnabled?: boolean;
   /** Headless execution plan service (optional for standalone tests; used to unlock downstream steps on handoff). */
   planService?: PlanService;
   /** Controlled merge pipeline (optional; enables `LifecycleService.triggerMerge`). */
@@ -437,9 +518,11 @@ export class LifecycleService {
 
   /**
    * Headless worker handoff handler called by MCP `anna_submit_handoff`.
-   * Evaluates ScopeFence & diff stats, advances pending/running checklist items to `review`,
-   * transitions worker to `review`, persists the `HandoffDeliveryCard`, evaluates Arena if applicable,
-   * unlocks downstream dependent steps via `PlanService`, and releases direct-write mutex if applicable.
+   * Evaluates ScopeFence & diff stats, optionally enforces ResultEnvelope runtime evidence gates
+   * (`git diff` file reconciliation + `agent_traces` verification command audit), advances
+   * pending/running checklist items to `review`, transitions worker to `review`, persists the
+   * `HandoffDeliveryCard`, evaluates Arena if applicable, unlocks downstream dependent steps via
+   * `PlanService`, and releases direct-write mutex if applicable.
    * Completely decoupled from any Captain LLM turn execution.
    */
   public async submitWorkerHandoff(input: {
@@ -448,10 +531,20 @@ export class LifecycleService {
     changedFiles: string[];
     verifyCommandRan?: string;
     verifyPassed: boolean | null;
+    /** Optional structured evidence references (file:line or assertion outputs). */
+    evidenceRefs?: string[];
+    /** When true (default on MCP `anna_submit_handoff`), enforces runtime ResultEnvelope evidence checks. */
+    enforceEvidenceGate?: boolean;
     /** Phase 1 default stays `'project'` for dual-track compatibility; Phase 2 switches callers to `'anna'`. */
     handoffChannel?: "anna" | "project";
   }): Promise<{
     accepted: boolean;
+    rejected?: boolean;
+    rejectionCode?: string;
+    rejectionReason?: string;
+    evidenceViolations?: Array<{ code: string; message: string }>;
+    actualDiffFiles?: string[];
+    claimedChangedFiles?: string[];
     status: string;
     scopeViolations: string[];
     diffStats: { add: number; del: number };
@@ -477,10 +570,179 @@ export class LifecycleService {
       ? refreshRes.diff
       : {
           stats: { add: sa.diffAdd, del: sa.diffDel },
+          files: [] as Array<{ filePath: string }>,
           scopeViolations: [] as string[],
         };
     const cardNetStats = refreshRes?.cardStats ?? null;
     const hasViolations = diff.scopeViolations.length > 0;
+
+    // Orchestration V2: Runtime ResultEnvelope Evidence Verification Gate (worktree mode)
+    const normalizeRelFile = (p: string): string =>
+      p.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const actualDiffFiles = Array.from(
+      new Set((diff.files ?? []).map((f) => normalizeRelFile(f.filePath)).filter(Boolean)),
+    ).sort();
+    const claimedChangedFiles = Array.from(
+      new Set((input.changedFiles ?? []).map(normalizeRelFile).filter(Boolean)),
+    ).sort();
+
+    // Direct read-only outcome gate ("guard the outcome, don't kill read-only tools"):
+    // For `direct` Workers bound to a read-only role/profile (`allowWriteFiles === false`),
+    // verify zero workspace file changes against the pre-turn direct backup snapshot. If any file
+    // was modified, created, or deleted, auto-rollback immediately and reject the handoff.
+    const isReadOnlyWorker =
+      resolveSubAgentSecurityPolicy(this.deps.repos, sa)?.allowWriteFiles === false;
+    if (isolationMode === "direct" && isReadOnlyWorker && project && existsSync(project.rootPath)) {
+      const backupDir = this.deps.repos.subAgents.getDirectBackupPath(sa.id);
+      if (backupDir && existsSync(backupDir)) {
+        const directChanges = inspectDirectBackupChanges({
+          backupDir,
+          projectRoot: project.rootPath,
+        });
+        if (directChanges.dirty) {
+          let currentHeadCommit: string | null = null;
+          try {
+            currentHeadCommit = await getHeadCommit(project.rootPath);
+          } catch {
+            currentHeadCommit = null;
+          }
+          let rollbackNote = "";
+          try {
+            const rb = rollbackDirectBackup({
+              backupDir,
+              projectRoot: project.rootPath,
+              currentHeadCommit,
+            });
+            rollbackNote = `已自动回滚工作区（恢复 ${rb.restoredCount} 个文件，清理 ${rb.removedNewCount} 个新建文件）`;
+          } catch (err) {
+            rollbackNote = `自动回滚失败（${err instanceof Error ? err.message : String(err)}），请人工核查工作区`;
+          }
+          const dirtyList = directChanges.changedFiles.slice(0, 12).join(", ");
+          const moreSuffix =
+            directChanges.changedFiles.length > 12
+              ? ` 等共 ${directChanges.changedFiles.length} 个文件`
+              : "";
+          const rejectionReason = `只读角色（allowWriteFiles=false）在 direct 模式下改脏了工作区文件（${dirtyList}${moreSuffix}），${rollbackNote}；已拒收本次交接，请在保持零文件改动的前提下重新提交。`;
+          return {
+            accepted: false,
+            rejected: true,
+            rejectionCode: "readonly_workspace_dirty",
+            rejectionReason,
+            evidenceViolations: [
+              {
+                code: "readonly_workspace_dirty",
+                message: rejectionReason,
+              },
+            ],
+            actualDiffFiles: directChanges.changedFiles,
+            claimedChangedFiles,
+            status: sa.status,
+            scopeViolations: diff.scopeViolations,
+            diffStats: diff.stats,
+            unlockedStepIds: [],
+          };
+        }
+      }
+    }
+
+    if (input.enforceEvidenceGate === true && isolationMode === "worktree") {
+      const evidenceViolations: Array<{ code: string; message: string }> = [];
+      const actualSet = new Set(actualDiffFiles);
+      const claimedSet = new Set(claimedChangedFiles);
+      const phantomFiles = claimedChangedFiles.filter((f) => !actualSet.has(f));
+      const unlistedFiles = actualDiffFiles.filter((f) => !claimedSet.has(f));
+
+      if (phantomFiles.length > 0 || unlistedFiles.length > 0) {
+        const parts: string[] = [];
+        if (phantomFiles.length > 0) {
+          parts.push(`声明了工作区不存在改动的文件：${phantomFiles.join(", ")}`);
+        }
+        if (unlistedFiles.length > 0) {
+          parts.push(`遗漏了工作区实际改动文件：${unlistedFiles.join(", ")}`);
+        }
+        evidenceViolations.push({
+          code: "diff_mismatch",
+          message: `changedFiles 与真实 git diff 对账不一致（${parts.join("；")}）`,
+        });
+      }
+
+      if (effectiveVerifyPassed === true) {
+        const rawVerifyCmd = (input.verifyCommandRan ?? "").trim();
+        const extractedVerifyTokens = extractVerificationCommandTokens(rawVerifyCmd);
+        if (!rawVerifyCmd || extractedVerifyTokens.length === 0) {
+          evidenceViolations.push({
+            code: "missing_verify_command",
+            message:
+              "上报了 verifyPassed=true，但未提供有效的 verifyCommandRan 校验命令（请明确填写实际执行的校验命令，如 bun test / tsc --noEmit）",
+          });
+        } else {
+          const activeTurnId =
+            this.deps.getActiveTurnId?.(sa.id) ??
+            this.deps.repos.agentTraces.getLatestTurnIdForScope(sa.id);
+          const turnTraces: AgentTraceItemDTO[] = activeTurnId
+            ? this.deps.repos.agentTraces.listItemsByTurn(activeTurnId, 250)
+            : [];
+          const CMD_TOOL_RE =
+            /\b(?:run_command|run_batch|fastsh|bash|shell|exec|terminal|powershell|cmd|run|test|tsc|typecheck|bun|npm|cargo|pytest|vitest|jest|nsh)\b/i;
+          const NON_CMD_TOOL_RE =
+            /^(?:read_file|write_file|edit_file|list_dir|grep_search|find_by_name|anna_read_context|anna_post_update|anna_update_checklist|anna_submit_handoff|anna_ask_decision|anna_push_scratchpad|anna_read_thread|anna_memory)$/i;
+          const cmdTraces = turnTraces.filter((item) => {
+            if (item.kind !== "tool") return false;
+            const toolName = (item.toolName ?? "").trim();
+            if (toolName && NON_CMD_TOOL_RE.test(toolName)) return false;
+            const hay = `${toolName} ${item.title ?? ""} ${item.args ?? ""}`;
+            return CMD_TOOL_RE.test(hay);
+          });
+          const matchingCmdTraces = cmdTraces.filter((t) =>
+            traceMatchesVerifyCommand(
+              `${t.toolName ?? ""} ${t.title ?? ""} ${t.args ?? ""}`,
+              extractedVerifyTokens,
+            ),
+          );
+          if (matchingCmdTraces.length === 0) {
+            evidenceViolations.push({
+              code: "missing_verify_trace",
+              message: `上报了 verifyPassed=true（verifyCommandRan="${rawVerifyCmd}"），但本轮 agent_traces 中未检测到匹配的校验命令执行记录，请先实际运行该校验命令再提交交接`,
+            });
+          } else {
+            const latestMatched = matchingCmdTraces[matchingCmdTraces.length - 1]!;
+            const hasPassingMatch = matchingCmdTraces.some((t) => t.status !== "error");
+            if (!hasPassingMatch || latestMatched.status === "error") {
+              evidenceViolations.push({
+                code: "verify_trace_failed",
+                message:
+                  "本轮 agent_traces 中最近的校验命令执行状态为失败（error），禁止在校验未通过时上报 verifyPassed=true",
+              });
+            }
+          }
+        }
+      }
+
+      if (evidenceViolations.length > 0) {
+        const primaryCode = evidenceViolations[0]!.code;
+        recordOrchV2Probe(
+          {
+            event: "envelope_rejected",
+            envelope_reject_count: 1,
+            reason_code: primaryCode,
+          },
+          { enabled: this.deps.probeEnabled },
+        );
+        return {
+          accepted: false,
+          rejected: true,
+          rejectionCode: primaryCode,
+          rejectionReason: evidenceViolations.map((v) => v.message).join("；"),
+          evidenceViolations,
+          actualDiffFiles,
+          claimedChangedFiles,
+          status: sa.status,
+          scopeViolations: diff.scopeViolations,
+          diffStats: diff.stats,
+          unlockedStepIds: [],
+        };
+      }
+    }
     const isLiveTurn = this.deps.hasLiveTurn?.(sa.id) === true;
     // A-4: When called mid-turn while the Worker CLI is still finishing its turn, persist the
     // handoff payload & delivery card WITHOUT flipping status to `review` or waking ANNA yet.
@@ -710,6 +972,10 @@ export class LifecycleService {
     preResolvedRouting?: ResolvedWorkerSpawnRouting;
     /** Optional release ID (`R-xxx`) binding this Worker as a Release Agent (suppresses duplicate `C-xxx` cards). */
     activeReleaseId?: string | null;
+    /** Optional existing Todo `C-xxx` card ID to promote in place instead of allocating a new `C-xxx+1`. */
+    existingTaskCardId?: string | null;
+    /** Orchestration V2: Optional joinGroup wave barrier for single aggregated Auto-Wake. */
+    joinGroup?: JoinGroupSpecDTO | null;
     autoStart?: boolean;
   }): Promise<SubAgentDTO> {
     const project = this.deps.repos.projects.getById(input.projectId);
@@ -753,6 +1019,7 @@ export class LifecycleService {
         allowedPaths: input.allowedPaths,
         gitReady,
         cliSupply,
+        modelCooldownLedger: this.deps.modelCooldownLedger,
       });
 
     const isolationMode: IsolationMode = routing.isolationMode;
@@ -770,7 +1037,8 @@ export class LifecycleService {
     const isStandbySpawn =
       input.autoStart === false &&
       rawSpecMd.length === 0 &&
-      (input.dependsOn ?? []).length === 0;
+      (input.dependsOn ?? []).length === 0 &&
+      !input.existingTaskCardId;
     const taskSpecMd = isStandbySpawn ? "" : (input.specMd ?? input.taskTitle);
 
     // Unified OrchestrationPolicy concurrency hard gate (skipped only for standby waiting slots)
@@ -967,12 +1235,15 @@ export class LifecycleService {
       // Only take the pre-edit direct backup immediately when this sub-agent actually holds the
       // project direct-write mutex; queued or standby direct sub-agents defer backup until their
       // first turn actually starts (avoiding stale snapshots and keeping standby creation instant).
-      if (isolationMode === "direct" && !directWriteBlocked && !isStandbySpawn) {
+      const isReadOnlySpawn =
+        routing.role?.toolPolicy?.allowWriteFiles === false ||
+        resolvedProfile?.toolPolicy?.allowWriteFiles === false;
+      if (isolationMode === "direct" && !directWriteBlocked && (!isStandbySpawn || isReadOnlySpawn)) {
         const backup = createDirectBackup({
           annaHome: this.deps.paths.annaHome,
           subAgentId: id,
           projectRoot: project.rootPath,
-          allowedPaths,
+          allowedPaths: isReadOnlySpawn ? ["**"] : allowedPaths,
           headCommit: baseCommit || null,
         });
         directBackupPath = backup.backupDir;
@@ -1017,9 +1288,26 @@ export class LifecycleService {
           (resolvedProfile?.rolePrompt?.trim() ? resolvedProfile.rolePrompt.trim() : null),
         fallbackReason: routing.fallbackReason,
         activeReleaseId: input.activeReleaseId ?? null,
+        ...(input.joinGroup?.groupId?.trim() && this.deps.joinCoordinator
+          ? {
+              joinGroupId: input.joinGroup.groupId.trim(),
+              joinExpectedCount: Math.max(1, Math.floor(input.joinGroup.expectedCount || 1)),
+              joinPolicy: input.joinGroup.joinPolicy === "fail_fast" ? "fail_fast" : "all_settled",
+            }
+          : {}),
         status: isStandbySpawn ? "waiting" : "queued",
         rawLogPath,
       });
+
+      if (input.joinGroup?.groupId?.trim() && this.deps.joinCoordinator) {
+        this.deps.joinCoordinator.registerOrEnsureGroup({
+          groupId: input.joinGroup.groupId.trim(),
+          projectId: project.id,
+          expectedCount: input.joinGroup.expectedCount,
+          joinPolicy: input.joinGroup.joinPolicy,
+          forNewSpawn: true,
+        });
+      }
 
       this.deps.journal.append({
         type: "subagent.spawned",
@@ -1100,8 +1388,9 @@ export class LifecycleService {
       ? this.taskCards.onWorkerSpawned({
           project,
           subAgent,
-          standby: !input.autoStart && (subAgent.checklist?.length ?? 0) === 0,
+          standby: !input.autoStart && (subAgent.checklist?.length ?? 0) === 0 && !input.existingTaskCardId,
           cardBaseCommit: subAgent.headCommit ?? subAgent.baseCommit,
+          existingTaskCardId: input.existingTaskCardId ?? null,
         })
       : null;
 
@@ -2044,8 +2333,12 @@ export class LifecycleService {
       }
       return allChanged;
     });
+    const archivedIds = archived.filter((s) => s.archivedAt != null).map((s) => s.id);
+    for (const id of archivedIds) {
+      this.onWorkerAutoWakeInvalidated?.(id);
+    }
     return {
-      archivedIds: archived.filter((s) => s.archivedAt != null).map((s) => s.id),
+      archivedIds,
       archivedAt,
       subAgents: archived,
     };

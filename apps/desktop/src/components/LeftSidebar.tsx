@@ -1,11 +1,10 @@
 import { batch, cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, Overlay, PanResponder, platform, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import type { PressEvent, ViewRef } from "nsh";
-import { Dialog, Input, Tooltip } from "nsh/base";
+import { Input, Tooltip } from "nsh/base";
 import { LazyCollapsible, MeasuredReveal } from "./MeasuredReveal";
 import type { AnnaStore } from "../client/annaClient";
 import {
   normalizeRemotePeerDisplayPrefs,
-  type BotGroup,
   type BotKind,
   type CliDriverId,
   type LocalProviderUsage,
@@ -73,6 +72,7 @@ import {
   remainingFromUsed,
   RemainingBar,
   resolveCliAccountView,
+  resolveEmptyQuotaBarIconCli,
   resolveLatestQuotaCheckedAt,
   resolveQuotaRefreshForeground,
   type CliAccountView,
@@ -108,7 +108,6 @@ import {
   orderSidebarAgentsByTier,
   partitionSidebarAgentTiers,
   reconcileProjectOpenOverrides,
-  resolveAgentRole,
   resolveProjectExpandedState,
 } from "./sidebarAgentTiers";
 import { glideScroll } from "../theme/glideScroll";
@@ -344,8 +343,8 @@ export function isSubAgentAutoArchived(
 
 /**
  * Returns the exact list of sub-agents rendered under a project in the left sidebar,
- * excluding discarded and auto-archived/historical agents. Companions are pinned on top,
- * followed by active workers and then standby workers; each tier keeps live-priority order.
+ * excluding discarded and auto-archived/historical agents. Direct-mode agents stay pinned on top,
+ * followed by active agents and then standby agents; each tier keeps live-priority order.
  */
 export function getSidebarVisibleAgents(
   agents: readonly SubAgent[],
@@ -892,7 +891,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
     });
   });
 
-  // Companion / active-worker / standby-worker tiers per project; standby tier folds behind a toggle.
+  // Direct / active / standby tiers per project; standby tier folds behind a toggle.
   const standbyTierOpenOverride = signal<Record<string, boolean>>({});
   const projectAgentTiers = (p: Project) =>
     partitionSidebarAgentTiers(projectActiveAgents(p), (a) => store.isSubAgentActive(a), {
@@ -959,53 +958,6 @@ export function LeftSidebar(props: LeftSidebarProps) {
       runningStartedAtByAgentId: runningStartedAtByAgentId(),
     });
 
-  // Custom group management state (create / inline rename / delete confirmation)
-  const annaAddBtnRef = signal<ViewRef | null>(null);
-  const addMenuOpen = signal(false);
-  const creatingGroup = signal(false);
-  const newGroupDraft = signal("");
-  const renamingGroupId = signal<string | null>(null);
-  const renameGroupDraft = signal("");
-  const pendingDeleteGroup = signal<{ group: BotGroup; projectCount: number } | null>(null);
-  const ungroupedCollapsed = signal(false);
-
-  const isAnyGroupProjectExpanded = (projectsInGroup: readonly Project[]): boolean =>
-    projectsInGroup.some(
-      (p) => projectActiveAgents(p).length > 0 && isProjectExpanded(p),
-    );
-
-  const toggleGroupProjectsExpanded = (
-    group: BotGroup,
-    projectsInGroup: readonly Project[],
-  ) => {
-    closeContextMenu();
-    const shouldCollapse = !group.collapsed && isAnyGroupProjectExpanded(projectsInGroup);
-    if (group.collapsed && !shouldCollapse) {
-      store.toggleBotGroup(group.id);
-    }
-    projectOpenOverride.update((prev) => {
-      const next = { ...prev };
-      for (const p of projectsInGroup) {
-        next[p.id] = !shouldCollapse;
-      }
-      return next;
-    });
-  };
-
-  const requestDeleteGroup = (group: BotGroup, projectCount: number) => {
-    closeContextMenu();
-    addMenuOpen.set(false);
-    pendingDeleteGroup.set({ group, projectCount });
-  };
-
-  const confirmPendingDeleteGroup = () => {
-    const pending = pendingDeleteGroup();
-    if (!pending) return;
-    pendingDeleteGroup.set(null);
-    animateNextLayout(LAYOUT_FAST_TRANSITION);
-    store.deleteBotGroup(pending.group.id);
-  };
-
   // Agent ID copy feedback state (restrained inline badge, zero toast)
   const copiedAgentId = signal<string | null>(null);
   let copyAgentIdTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1032,100 +984,6 @@ export function LeftSidebar(props: LeftSidebarProps) {
       copyAgentIdTimer = null;
     }, 1800);
   };
-
-  const startCreateGroup = () => {
-    closeContextMenu();
-    renamingGroupId.set(null);
-    newGroupDraft.set("");
-    creatingGroup.set(true);
-  };
-
-  const cancelCreateGroup = () => {
-    creatingGroup.set(false);
-    newGroupDraft.set("");
-  };
-
-  const commitCreateGroup = () => {
-    const name = newGroupDraft().trim();
-    if (!name) {
-      cancelCreateGroup();
-      return;
-    }
-    animateNextLayout(LAYOUT_FAST_TRANSITION);
-    store.createBotGroup(name);
-    creatingGroup.set(false);
-    newGroupDraft.set("");
-  };
-
-  const startRenameGroup = (group: BotGroup) => {
-    closeContextMenu();
-    creatingGroup.set(false);
-    renamingGroupId.set(group.id);
-    renameGroupDraft.set(group.name);
-  };
-
-  const cancelRenameGroup = () => {
-    renamingGroupId.set(null);
-    renameGroupDraft.set("");
-  };
-
-  const commitRenameGroup = (groupId: string) => {
-    const name = renameGroupDraft().trim();
-    if (name) {
-      store.renameBotGroup(groupId, name);
-    }
-    renamingGroupId.set(null);
-    renameGroupDraft.set("");
-  };
-
-  const popupGroupMenu = (group: BotGroup, at?: { x: number; y: number }) => {
-    const loc = store.locale();
-    openContextMenu(
-      [
-        {
-          testID: `sidebar-group-menu-rename-${group.id}`,
-          label: t(loc, "sidebar.groupRename"),
-          icon: "file-text",
-          onSelect: () => startRenameGroup(group),
-        },
-        {
-          testID: `sidebar-group-menu-toggle-${group.id}`,
-          label: group.collapsed
-            ? t(loc, "sidebar.groupExpand")
-            : t(loc, "sidebar.groupCollapse"),
-          icon: group.collapsed ? "chevron-down" : "chevron-up",
-          onSelect: () => {
-            store.toggleBotGroup(group.id);
-          },
-        },
-        { type: "separator", id: `grp-sep-${group.id}` },
-        {
-          testID: `sidebar-group-menu-delete-${group.id}`,
-          label: t(loc, "sidebar.groupDelete"),
-          icon: "trash",
-          destructive: true,
-          onSelect: () => {
-            const count =
-              groupedPartition().groups.find((e) => e.group.id === group.id)?.projects.length ?? 0;
-            requestDeleteGroup(group, count);
-          },
-        },
-      ],
-      at,
-    );
-  };
-
-  effect(() => {
-    if (!creatingGroup() && !renamingGroupId()) return;
-    return keymap.bind(
-      "escape",
-      () => {
-        if (creatingGroup()) cancelCreateGroup();
-        if (renamingGroupId()) cancelRenameGroup();
-      },
-      { when: "always", overFocused: true },
-    );
-  });
 
   // Partitioned projects by user-created custom groups (DB data untouched) + flat list for ungrouped sidebar experiment
   const groupedPartition = computed(() =>
@@ -1447,8 +1305,6 @@ export function LeftSidebar(props: LeftSidebarProps) {
       store.reorderProjects(patch);
       if (cur.targetGroupId !== UNGROUPED_SECTION_ID) {
         store.setBotGroupCollapsed(cur.targetGroupId, false);
-      } else {
-        ungroupedCollapsed.set(false);
       }
     }
   };
@@ -2008,12 +1864,8 @@ export function LeftSidebar(props: LeftSidebarProps) {
         ?.models.find((m) => m.id === ag.modelId)?.label;
       return formatSubAgentModelMeta(ag, label);
     };
-    // Companions read as a conversation partner (sans name, chat mark, no model/tech row, no idle pill);
-    // standby workers collapse to a single compact row.
-    const isCompanion = () => resolveAgentRole(agent()) === "companion";
-    const isQuietStatus = () => statusKind() === "waiting" || statusKind() === "queued";
-    const isCompactStandby = () => !isCompanion() && statusKind() === "waiting";
-    const showStatusPill = () => !(isCompanion() && isQuietStatus());
+    // All Agents share one unified card visual; waiting/standby rows use the compact single-row layout.
+    const isCompactStandby = () => statusKind() === "waiting";
 
     const isDarkCutoutSelected = () =>
       props.palette().sidebarIsDark && props.palette().mode === "light" && isSelected();
@@ -2186,7 +2038,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
                 cursor: "pointer",
               }}
             >
-              {/* Row 1: Running spinner / companion chat mark + Agent Name + Right Status Pill */}
+              {/* Row 1: Running spinner / error dot + Agent Name + optional Direct badge + Right Status Pill */}
               <View
                 style={{
                   flexDirection: "row",
@@ -2199,29 +2051,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
                   <If
                     when={statusKind() === "running"}
                     else={
-                      <If
-                        when={statusKind() === "error"}
-                        else={
-                          <If when={isCompanion()}>
-                            <View
-                              testID={`sidebar-agent-companion-mark-${agent().id}`}
-                              style={{ flexShrink: 0, alignItems: "center", justifyContent: "center" }}
-                            >
-                              <SolarIcon
-                                name="chat"
-                                size={12}
-                                color={
-                                  isDarkCutoutSelected()
-                                    ? props.palette().textPrimary
-                                    : isRowHovered()
-                                      ? props.palette().sidebarTextPrimary
-                                      : props.palette().sidebarTextSecondary
-                                }
-                              />
-                            </View>
-                          </If>
-                        }
-                      >
+                      <If when={statusKind() === "error"}>
                         <View
                           testID={`sidebar-agent-error-dot-${agent().id}`}
                           style={{
@@ -2245,9 +2075,9 @@ export function LeftSidebar(props: LeftSidebarProps) {
                   <Text
                     testID={`sidebar-agent-name-${agent().id}`}
                     style={{
-                      fontFamily: isCompanion() ? FONT_SANS : FONT_MONO,
-                      fontSize: isCompanion() ? fs(12) : fs(11),
-                      fontWeight: isCompanion() ? "600" : isCompactStandby() ? "600" : "700",
+                      fontFamily: FONT_MONO,
+                      fontSize: fs(11),
+                      fontWeight: isCompactStandby() ? "600" : "700",
                       color: isDarkCutoutSelected()
                         ? props.palette().textPrimary
                         : isRowHovered()
@@ -2264,25 +2094,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
                     {agent().code}
                   </Text>
 
-                  <If when={isCompanion()}>
-                    <Text
-                      testID={`sidebar-agent-companion-badge-${agent().id}`}
-                      style={{
-                        fontFamily: FONT_SANS,
-                        fontSize: fs(10),
-                        fontWeight: "500",
-                        color: isDarkCutoutSelected()
-                          ? props.palette().textMuted
-                          : isRowHovered()
-                            ? props.palette().sidebarTextSecondary
-                            : props.palette().sidebarTextMuted,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {t(store.locale(), "sidebar.agentCompanionBadge")}
-                    </Text>
-                  </If>
-                  <If when={!isCompanion() && Boolean(agent().bypassOrchestrator)}>
+                  <If when={Boolean(agent().bypassOrchestrator)}>
                     <View
                       testID={`sidebar-agent-direct-badge-${agent().id}`}
                       style={{
@@ -2315,31 +2127,29 @@ export function LeftSidebar(props: LeftSidebarProps) {
                 <If
                   when={copiedAgentId() === agent().id}
                   else={
-                    <If when={showStatusPill()}>
-                      <View
-                        testID={`sidebar-agent-status-${agent().id}`}
+                    <View
+                      testID={`sidebar-agent-status-${agent().id}`}
+                      style={{
+                        paddingHorizontal: 6,
+                        paddingVertical: 1,
+                        borderRadius: props.palette().radius.pill,
+                        backgroundColor: statusVisual().pillBg,
+                        borderWidth: statusVisual().pillBorder !== "transparent" ? 1 : 0,
+                        borderColor: statusVisual().pillBorder,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Text
                         style={{
-                          paddingHorizontal: 6,
-                          paddingVertical: 1,
-                          borderRadius: props.palette().radius.pill,
-                          backgroundColor: statusVisual().pillBg,
-                          borderWidth: statusVisual().pillBorder !== "transparent" ? 1 : 0,
-                          borderColor: statusVisual().pillBorder,
-                          flexShrink: 0,
+                          fontFamily: FONT_MONO,
+                          fontSize: isCompactStandby() ? fs(10) : fs(10.5),
+                          fontWeight: "600",
+                          color: statusVisual().pillFg,
                         }}
                       >
-                        <Text
-                          style={{
-                            fontFamily: FONT_MONO,
-                            fontSize: isCompactStandby() ? fs(10) : fs(10.5),
-                            fontWeight: "600",
-                            color: statusVisual().pillFg,
-                          }}
-                        >
-                          {statusVisual().label}
-                        </Text>
-                      </View>
-                    </If>
+                        {statusVisual().label}
+                      </Text>
+                    </View>
                   }
                 >
                   <View
@@ -2366,8 +2176,8 @@ export function LeftSidebar(props: LeftSidebarProps) {
                 </If>
               </View>
 
-              {/* Row 2 (active workers only): CLI Logo + Model Name + Thinking Level (+ optional diff stat when enabled) */}
-              <If when={!isCompanion() && !isCompactStandby()}>
+              {/* Row 2 (non-standby active rows): CLI Logo + Model Name + Thinking Level (+ optional diff stat when enabled) */}
+              <If when={!isCompactStandby()}>
                 <View
                   testID={`sidebar-agent-model-row-${agent().id}`}
                   style={{
@@ -2563,9 +2373,9 @@ export function LeftSidebar(props: LeftSidebarProps) {
   };
 
   /**
-   * Project body agent list in role tiers: companions pinned on top, active workers directly below,
-   * then standby workers (compact; folded behind a one-click `N 个空闲待命` toggle whenever >=1
-   * standby worker shares the project with companions / active workers).
+   * Project body agent list in priority tiers: direct agents pinned on top, active agents directly below,
+   * then standby agents (compact; folded behind a one-click `N 个空闲待命` toggle whenever >=1
+   * standby agent shares the project with direct / active agents).
    */
   const renderProjectAgentTiers = (projAccessor: () => Project) => {
     const proj = () => projAccessor();
@@ -3504,11 +3314,9 @@ export function LeftSidebar(props: LeftSidebarProps) {
                 </View>
 
                 <View
-                  ref={(el) => annaAddBtnRef.set(el)}
                   role="button"
                   testID="sidebar-new-project"
                   accessibilityLabel={t(store.locale(), "v2.addProjectTooltip")}
-                  accessibilityState={{ expanded: addMenuOpen() }}
                   tooltip={
                     <Tooltip
                       placement="bottom"
@@ -3534,7 +3342,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
                   }
                   onPress={() => {
                     closeContextMenu();
-                    addMenuOpen.update((v) => !v);
+                    props.onOpenNewProject();
                   }}
                   onMouseEnter={() => plusHovered.set(true)}
                   onMouseLeave={() => plusHovered.set(false)}
@@ -4140,6 +3948,12 @@ export function LeftSidebar(props: LeftSidebarProps) {
             enabled: isCliInstalled("antigravity"),
           });
         const allQuotasHiddenByUser = () => !hasAnySignedInQuota() && hasAnyUnfilteredQuota();
+        const readyProviders = () => store.enabledProviders();
+        const emptyQuotaIconCli = () =>
+          resolveEmptyQuotaBarIconCli({
+            annaCliId: store.globalState().cliId,
+            readyProviders: readyProviders(),
+          });
         const activeQuotaCli = (): CliDriverId | null => {
           const list = safeQuotaProviders();
           if (list.length === 0) return null;
@@ -4161,8 +3975,26 @@ export function LeftSidebar(props: LeftSidebarProps) {
               when={allQuotasHiddenByUser()}
               else={
                 <View style={{ flexDirection: "row", alignItems: "center", gap: LAYOUT_SPACE.inlineGroup, flex: 1, minWidth: 0 }}>
-                  <ProviderLogo id="claude" size={14} />
+                  <If
+                    when={emptyQuotaIconCli()}
+                    else={
+                      <View testID="sidebar-quota-empty-terminal-icon">
+                        <SolarIcon
+                          name="terminal"
+                          size={13}
+                          color={props.palette().sidebarTextMuted}
+                        />
+                      </View>
+                    }
+                  >
+                    {(iconCli) => (
+                      <View testID={`sidebar-quota-empty-logo-${iconCli()}`}>
+                        <ProviderLogo id={iconCli()} size={14} />
+                      </View>
+                    )}
+                  </If>
                   <Text
+                    testID="sidebar-quota-ready-count-label"
                     style={{
                       fontFamily: FONT_MONO,
                       fontSize: fs(11),
@@ -4170,7 +4002,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
                       numberOfLines: 1,
                     }}
                   >
-                    {t(store.locale(), "quota.cliReadyCount", { count: store.enabledProviders().length })}
+                    {t(store.locale(), "quota.cliReadyCount", { count: readyProviders().length })}
                   </Text>
                 </View>
               }
@@ -4720,17 +4552,81 @@ export function LeftSidebar(props: LeftSidebarProps) {
                     <If
                       when={allQuotasHiddenByUser()}
                       else={
-                        <View
-                          testID="quota-empty-signed-in"
-                          style={{
-                            paddingVertical: SPACE[2],
-                            alignItems: "center",
-                          }}
+                        <If
+                          when={readyProviders().length > 0}
+                          else={
+                            <View
+                              testID="quota-empty-signed-in"
+                              style={{
+                                paddingVertical: SPACE[2],
+                                alignItems: "center",
+                              }}
+                            >
+                              <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: quotaSurfacePalette().textMuted }}>
+                                {t(store.locale(), "quota.emptySignedIn")}
+                              </Text>
+                            </View>
+                          }
                         >
-                          <Text style={{ fontFamily: FONT_SANS, fontSize: fs(12), color: quotaSurfacePalette().textMuted }}>
-                            {t(store.locale(), "quota.emptySignedIn")}
-                          </Text>
-                        </View>
+                          <View
+                            testID="quota-ready-no-window"
+                            style={{
+                              flexDirection: "column",
+                              gap: SPACE[2],
+                            }}
+                          >
+                            <Each of={readyProviders()} key={(p) => p.id}>
+                              {(prov) => {
+                                const tier = () => cliTierOf(resolveCliAccountView(prov()));
+                                return (
+                                  <View
+                                    testID={`quota-ready-item-${prov().id}`}
+                                    style={{
+                                      flexDirection: "row",
+                                      alignItems: "center",
+                                      justifyContent: "space-between",
+                                      gap: SPACE[2],
+                                    }}
+                                  >
+                                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                                      <ProviderLogo id={prov().id} size={13} />
+                                      <Text
+                                        style={{
+                                          fontFamily: FONT_SANS,
+                                          fontSize: fs(11.5),
+                                          color: quotaSurfacePalette().textPrimary,
+                                          numberOfLines: 1,
+                                        }}
+                                      >
+                                        {prov().name}
+                                      </Text>
+                                    </View>
+                                    <Text
+                                      style={{
+                                        fontFamily: FONT_MONO,
+                                        fontSize: fs(10.5),
+                                        color: quotaSurfacePalette().textMuted,
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {tier() ?? t(store.locale(), "quota.cliReadyBadge")}
+                                    </Text>
+                                  </View>
+                                );
+                              }}
+                            </Each>
+                            <Text
+                              testID="quota-ready-no-window-hint"
+                              style={{
+                                fontFamily: FONT_MONO,
+                                fontSize: fs(10.5),
+                                color: quotaSurfacePalette().textMuted,
+                              }}
+                            >
+                              {t(store.locale(), "quota.readyNoQuotaWindow")}
+                            </Text>
+                          </View>
+                        </If>
                       }
                     >
                       <View
@@ -4773,7 +4669,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
                   </If>
 
                   {/* Bottom-most Global Timestamp + Global Refresh Row (single row: `22:25:46  ↻ 刷新`) */}
-                  <If when={hasAnySignedInQuota()}>
+                  <If when={hasAnySignedInQuota() || readyProviders().length > 0}>
                     <View
                       testID="quota-global-footer"
                       style={{
@@ -4945,229 +4841,6 @@ export function LeftSidebar(props: LeftSidebarProps) {
           </View>
         );
       })()}
-
-      {/* ANNA Card '+' Anchored Dropdown Menu (New Project + New Group) */}
-      <If when={addMenuOpen()}>
-        <Overlay
-          anchor={annaAddBtnRef()}
-          placement="bottom"
-          align="end"
-          offset={6}
-          onPressOutside={() => addMenuOpen.set(false)}
-          onCancel={() => addMenuOpen.set(false)}
-        >
-          <View
-            testID="sidebar-add-menu"
-            style={{
-              ...floatingSurfaceStyle(props.palette()),
-              minWidth: 152,
-              borderRadius: props.palette().radius.md,
-              paddingVertical: 0,
-              paddingHorizontal: 0,
-              gap: 0,
-            }}
-          >
-            <View
-              role="button"
-              testID="sidebar-add-menu-new-project"
-              onPress={() => {
-                addMenuOpen.set(false);
-                props.onOpenNewProject();
-              }}
-              hoverStyle={{ backgroundColor: props.palette().bgHover }}
-              style={{
-                ...HOVER_TRANSITION,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: SPACE[2],
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderTopLeftRadius: Math.max(0, props.palette().radius.md - 1),
-                borderTopRightRadius: Math.max(0, props.palette().radius.md - 1),
-                cursor: "pointer",
-              }}
-            >
-              <SolarIcon name="folder" size={14} color={props.palette().textPrimary} />
-              <Text
-                style={{
-                  fontFamily: FONT_SANS,
-                  fontSize: fs(12),
-                  fontWeight: "500",
-                  color: props.palette().textPrimary,
-                }}
-              >
-                {t(store.locale(), "v2.addMenuNewProject")}
-              </Text>
-            </View>
-
-            <View
-              role="button"
-              testID="sidebar-add-menu-new-group"
-              onPress={() => {
-                addMenuOpen.set(false);
-                startCreateGroup();
-              }}
-              hoverStyle={{ backgroundColor: props.palette().bgHover }}
-              style={{
-                ...HOVER_TRANSITION,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: SPACE[2],
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderBottomLeftRadius: Math.max(0, props.palette().radius.md - 1),
-                borderBottomRightRadius: Math.max(0, props.palette().radius.md - 1),
-                cursor: "pointer",
-              }}
-            >
-              <SolarIcon name="folder-tree" size={14} color={props.palette().textPrimary} />
-              <Text
-                style={{
-                  fontFamily: FONT_SANS,
-                  fontSize: fs(12),
-                  fontWeight: "500",
-                  color: props.palette().textPrimary,
-                }}
-              >
-                {t(store.locale(), "v2.addMenuNewGroup")}
-              </Text>
-            </View>
-          </View>
-        </Overlay>
-      </If>
-
-      {/* Delete Group Confirmation Dialog (safely moves contained projects to bottom Ungrouped) */}
-      <If when={pendingDeleteGroup() !== null}>
-        {() => {
-          const pending = () => pendingDeleteGroup()!;
-          return (
-            <Dialog
-              animation="fade"
-              onCancel={() => pendingDeleteGroup.set(null)}
-              backdropStyle={{ backgroundColor: props.palette().bgBackdrop }}
-              style={{
-                position: "absolute",
-                top: 0,
-                right: 0,
-                bottom: 0,
-                left: 0,
-                width: "100%",
-                height: "100%",
-                alignItems: "center",
-                justifyContent: "center",
-                padding: SPACE[4],
-              }}
-            >
-              <View
-                testID="sidebar-delete-group-dialog"
-                style={{
-                  ...floatingSurfaceStyle(props.palette()),
-                  width: 340,
-                  maxWidth: "100%",
-                  borderRadius: props.palette().radius.lg,
-                  padding: SPACE[4],
-                  gap: SPACE[3],
-                }}
-              >
-                <View style={{ gap: SPACE[1] }}>
-                  <Text
-                    style={{
-                      fontFamily: FONT_SANS,
-                      fontSize: fs(14),
-                      fontWeight: "700",
-                      color: props.palette().textPrimary,
-                    }}
-                  >
-                    {t(store.locale(), "sidebar.groupDeleteConfirmTitle", {
-                      name: pending().group.name,
-                    })}
-                  </Text>
-                  <Text
-                    style={{
-                      fontFamily: FONT_SANS,
-                      fontSize: fs(12),
-                      lineHeight: lh(18),
-                      color: props.palette().textSecondary,
-                    }}
-                  >
-                    {pending().projectCount > 0
-                      ? t(store.locale(), "sidebar.groupDeleteConfirmDesc", {
-                          count: pending().projectCount,
-                        })
-                      : t(store.locale(), "sidebar.groupDeleteConfirmEmptyDesc")}
-                  </Text>
-                </View>
-
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "flex-end",
-                    gap: SPACE[2],
-                  }}
-                >
-                  <View
-                    role="button"
-                    testID="sidebar-delete-group-cancel"
-                    onPress={() => pendingDeleteGroup.set(null)}
-                    hoverStyle={{ backgroundColor: props.palette().bgHover }}
-                    style={{
-                      ...HOVER_TRANSITION,
-                      height: 30,
-                      paddingHorizontal: SPACE[3],
-                      borderRadius: props.palette().radius.sm,
-                      borderWidth: 1,
-                      borderColor: props.palette().lineDefault,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontFamily: FONT_SANS,
-                        fontSize: fs(12),
-                        fontWeight: "500",
-                        color: props.palette().textSecondary,
-                      }}
-                    >
-                      {t(store.locale(), "common.cancel")}
-                    </Text>
-                  </View>
-
-                  <View
-                    role="button"
-                    testID="sidebar-delete-group-confirm"
-                    onPress={confirmPendingDeleteGroup}
-                    hoverStyle={{ opacity: 0.9 }}
-                    style={{
-                      ...HOVER_TRANSITION,
-                      height: 30,
-                      paddingHorizontal: SPACE[3],
-                      borderRadius: props.palette().radius.sm,
-                      backgroundColor: props.palette().red,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontFamily: FONT_SANS,
-                        fontSize: fs(12),
-                        fontWeight: "600",
-                        color: "#FFFFFF",
-                      }}
-                    >
-                      {t(store.locale(), "sidebar.groupDeleteConfirmBtn")}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            </Dialog>
-          );
-        }}
-      </If>
     </View>
   );
 }

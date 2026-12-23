@@ -12,19 +12,28 @@ import {
   type RpcPrincipal,
   type VisualPinCommentDTO,
   type VisualPinCommentInput,
+  type VisualReviewBrowserMode,
   type VisualReviewDiscoveredTargetDTO,
   type VisualReviewDiscoveredTargetKind,
+  type VisualReviewNshMode,
   type VisualReviewSessionDTO,
   type VisualReviewSubmissionDTO,
   type VisualReviewTargetKind,
 } from "@anna/shared";
 import type { EventJournal } from "../db/event-journal.ts";
+import type { ProcessTreeRegistry } from "../harness/win32-job.ts";
 import { parseConversationKey } from "../orchestrator/chat-queue.ts";
 import { uuidv7 } from "../utils/id.ts";
 import {
   launchVisualReviewBrowserApp,
   type VisualReviewBrowserLauncher,
 } from "./visual-review-browser.ts";
+import {
+  allocateFreeLoopbackPort,
+  launchNshHotPreview,
+  readNshManifestInfo,
+  type VisualReviewNshLauncher,
+} from "./visual-review-nsh.ts";
 import {
   buildVisualReviewOverlayScript,
   injectVisualReviewOverlayIntoHtml,
@@ -109,7 +118,12 @@ export interface VisualReviewDispatchResult {
 
 export interface VisualReviewServiceOptions {
   browserLauncher?: VisualReviewBrowserLauncher;
+  nshLauncher?: VisualReviewNshLauncher;
   getGatewayPort?: () => number;
+  discoverLiveUrlsForProject?: (
+    projectId: string,
+    excludePorts: ReadonlySet<number>,
+  ) => Promise<VisualReviewDiscoveredTargetDTO[]> | VisualReviewDiscoveredTargetDTO[];
 }
 
 export interface VisualReviewProjectInfo {
@@ -128,6 +142,7 @@ export interface VisualReviewTaskCardInfo {
 
 export interface VisualReviewServiceDeps extends VisualReviewServiceOptions {
   journal: EventJournal;
+  processRegistry?: ProcessTreeRegistry;
   dispatchToConversation?: (input: VisualReviewDispatchInput) => Promise<VisualReviewDispatchResult>;
   resolveSubAgentProjectId?: (subAgentId: string) => string | null;
   resolveProject?: (projectIdOrRef: string) => VisualReviewProjectInfo | null;
@@ -151,6 +166,16 @@ interface VisualReviewSessionRecord {
   targetOrigin: string | null;
   targetDir: string | null;
   realTargetDir: string | null;
+  targetNshDir: string | null;
+  realTargetNshDir: string | null;
+  nshMode: VisualReviewNshMode | null;
+  nshEntry: string | null;
+  nshPort: number | null;
+  nshPid: number | null;
+  nshRunning: boolean;
+  nshCommand: string | null;
+  nshLastError: string | null;
+  nshStop: (() => void | Promise<void>) | null;
   normalizedTarget: string;
   proxyUrl: string;
   proxyPort: number;
@@ -335,8 +360,10 @@ function classifyDiscoveredTarget(
 
 function scoreDiscoveredTarget(relativePath: string, kind: VisualReviewDiscoveredTargetKind): number {
   const lower = relativePath.toLowerCase();
-  if (kind === "nsh_web") return 0;
-  if (lower === "apps/website" || lower === "website") return 1;
+  if (kind === "live_url") return 0;
+  if (kind === "nsh_app") return 1;
+  if (kind === "nsh_web") return 2;
+  if (lower === "apps/website" || lower === "website") return 3;
   if (
     lower === "dist" ||
     lower.startsWith("dist/") ||
@@ -344,10 +371,10 @@ function scoreDiscoveredTarget(relativePath: string, kind: VisualReviewDiscovere
     lower === "build" ||
     lower === "out"
   ) {
-    return 2;
+    return 4;
   }
-  if (lower.startsWith("apps/") || lower === "public" || lower === ".") return 3;
-  return 4;
+  if (lower.startsWith("apps/") || lower === "public" || lower === ".") return 5;
+  return 6;
 }
 
 export interface DiscoverVisualReviewTargetsOptions {
@@ -415,7 +442,7 @@ export function discoverVisualReviewTargets(
         ) {
           const st = statSync(realIndex);
           if (st.isFile()) {
-            const dirKey = canonicalFsKey(node.realDir);
+            const dirKey = `html:${canonicalFsKey(node.realDir)}`;
             if (!foundRealDirs.has(dirKey)) {
               foundRealDirs.add(dirKey);
               const kind = classifyDiscoveredTarget(node.relativePath, entries);
@@ -432,6 +459,7 @@ export function discoverVisualReviewTargets(
                   relativePath: node.relativePath,
                   dirPath: node.realDir,
                   kind,
+                  launchMode: "browser_proxy",
                   suggestedTitle: rawTitle.slice(0, VISUAL_REVIEW_LIMITS.maxTitleChars),
                   updatedAt: Math.round(st.mtimeMs),
                 },
@@ -443,6 +471,55 @@ export function discoverVisualReviewTargets(
         }
       } catch {
         // Broken symlink or unreadable index.html: skip safely
+      }
+    }
+
+    const nshManifestEntry = entries.find((e) => e.name.toLowerCase() === "nsh.json");
+    if (nshManifestEntry) {
+      const manifestPath = join(node.realDir, nshManifestEntry.name);
+      try {
+        const realManifest = realpathSync(manifestPath);
+        if (
+          isPathInsideRoot(realRoot, realManifest) &&
+          isPathInsideRoot(node.realDir, realManifest)
+        ) {
+          const st = statSync(realManifest);
+          if (st.isFile()) {
+            const dirKey = `nsh:${canonicalFsKey(node.realDir)}`;
+            if (!foundRealDirs.has(dirKey)) {
+              foundRealDirs.add(dirKey);
+              const manifestInfo = readNshManifestInfo(node.realDir);
+              const label =
+                node.relativePath === "."
+                  ? manifestInfo.name || projectName || basename(realRoot) || "."
+                  : node.relativePath;
+              const displayTarget =
+                manifestInfo.name && node.relativePath !== "."
+                  ? `${manifestInfo.name} (${node.relativePath})`
+                  : manifestInfo.name || (node.relativePath === "." ? "NSH 热预览" : node.relativePath);
+              const rawTitle = projectName
+                ? `${projectName} · ${displayTarget}`
+                : `NSH 热预览 · ${displayTarget}`;
+              candidates.push({
+                dto: {
+                  label,
+                  relativePath: node.relativePath,
+                  dirPath: node.realDir,
+                  kind: "nsh_app",
+                  launchMode: "nsh_hot",
+                  entryFile: manifestInfo.entry,
+                  nshAppName: manifestInfo.name,
+                  suggestedTitle: rawTitle.slice(0, VISUAL_REVIEW_LIMITS.maxTitleChars),
+                  updatedAt: Math.round(st.mtimeMs),
+                },
+                depth: node.depth,
+                score: scoreDiscoveredTarget(node.relativePath, "nsh_app"),
+              });
+            }
+          }
+        }
+      } catch {
+        // Broken symlink or unreadable nsh.json: skip safely
       }
     }
 
@@ -635,10 +712,12 @@ export class VisualReviewService {
   private readonly deps: VisualReviewServiceDeps;
   private readonly sessions = new Map<string, VisualReviewSessionRecord>();
   private readonly browserLauncher: VisualReviewBrowserLauncher;
+  private readonly nshLauncher: VisualReviewNshLauncher;
 
   constructor(deps: VisualReviewServiceDeps) {
     this.deps = deps;
     this.browserLauncher = deps.browserLauncher ?? launchVisualReviewBrowserApp;
+    this.nshLauncher = deps.nshLauncher ?? launchNshHotPreview;
   }
 
   private toDto(rec: VisualReviewSessionRecord): VisualReviewSessionDTO {
@@ -655,6 +734,14 @@ export class VisualReviewService {
       targetKind: rec.targetKind,
       targetUrl: rec.targetUrl,
       targetDir: rec.targetDir,
+      ...(rec.targetNshDir !== null ? { targetNshDir: rec.targetNshDir } : {}),
+      ...(rec.nshMode !== null ? { nshMode: rec.nshMode } : {}),
+      ...(rec.nshEntry !== null ? { nshEntry: rec.nshEntry } : {}),
+      ...(rec.nshPort !== null ? { nshPort: rec.nshPort } : {}),
+      ...(rec.nshPid !== null ? { nshPid: rec.nshPid } : {}),
+      ...(rec.targetKind === "nsh" ? { nshRunning: rec.nshRunning } : {}),
+      ...(rec.nshCommand !== null ? { nshCommand: rec.nshCommand } : {}),
+      ...(rec.nshLastError !== null ? { nshLastError: rec.nshLastError } : {}),
       proxyUrl: rec.proxyUrl,
       proxyPort: rec.proxyPort,
       status: rec.status,
@@ -727,9 +814,46 @@ export class VisualReviewService {
     return null;
   }
 
-  public open(input: {
+  private async startNshHotProcess(rec: VisualReviewSessionRecord): Promise<void> {
+    if (rec.targetKind !== "nsh" || !rec.realTargetNshDir || !rec.nshPort || !rec.nshMode) return;
+    if (rec.nshRunning) return;
+    rec.nshLastError = null;
+    const launchRes = await this.nshLauncher({
+      sessionId: rec.id,
+      dirPath: rec.realTargetNshDir,
+      entryFile: rec.nshEntry,
+      port: rec.nshPort,
+      mode: rec.nshMode,
+      processRegistry: this.deps.processRegistry,
+      onExit: ({ exitCode, stderrTail }) => {
+        rec.nshRunning = false;
+        rec.nshPid = null;
+        rec.nshStop = null;
+        if (rec.status === "active") {
+          rec.nshLastError =
+            stderrTail ||
+            (exitCode !== null && exitCode !== 0
+              ? `nsh dev exited with code ${exitCode}`
+              : null);
+          rec.updatedAt = Date.now();
+          this.emitSessionUpdated(rec);
+        }
+      },
+    });
+    rec.nshRunning = launchRes.launched;
+    rec.nshPid = launchRes.pid;
+    rec.nshCommand = launchRes.command;
+    rec.nshStop = launchRes.launched ? launchRes.stop : null;
+    rec.nshLastError = launchRes.launched ? null : (launchRes.reason ?? null);
+  }
+
+  public async open(input: {
     targetUrl?: string;
     targetDir?: string;
+    targetNshDir?: string;
+    nshEntry?: string;
+    nshMode?: VisualReviewNshMode;
+    browserMode?: VisualReviewBrowserMode;
     conversationKey?: string;
     projectId?: string;
     projectName?: string;
@@ -741,7 +865,7 @@ export class VisualReviewService {
     openWindow?: boolean;
     openBrowserApp?: boolean;
     autoSendToConversation?: boolean;
-  }): { session: VisualReviewSessionDTO; reused: boolean } {
+  }): Promise<{ session: VisualReviewSessionDTO; reused: boolean }> {
     const rawConversationKey = input.conversationKey?.trim();
     const conversationKey = rawConversationKey || "anna:global";
     const parsedKey = parseConversationKey(conversationKey);
@@ -807,6 +931,10 @@ export class VisualReviewService {
     let targetOrigin: string | null = null;
     let targetDir: string | null = null;
     let realTargetDir: string | null = null;
+    let targetNshDir: string | null = null;
+    let realTargetNshDir: string | null = null;
+    let nshMode: VisualReviewNshMode | null = null;
+    let nshEntry: string | null = null;
     let normalizedTarget: string;
     let defaultTitle: string;
 
@@ -825,10 +953,35 @@ export class VisualReviewService {
       realTargetDir = dirInfo.realDir;
       normalizedTarget = canonicalFsKey(dirInfo.realDir);
       defaultTitle = `预览 ${basename(dirInfo.resolvedDir) || dirInfo.resolvedDir}`;
+    } else if (input.targetNshDir) {
+      const dirInfo = validateVisualReviewTargetDir(input.targetNshDir);
+      const manifest = readNshManifestInfo(dirInfo.realDir);
+      const requestedEntry = input.nshEntry?.trim() || manifest.entry || null;
+      if (requestedEntry) {
+        if (requestedEntry.includes("\0") || requestedEntry.includes("..")) {
+          throw new AnnaRpcError("INVALID_PARAMS", "Invalid nshEntry path", JSON_RPC_ERRORS.INVALID_PARAMS);
+        }
+        const resolvedEntry = resolve(dirInfo.realDir, requestedEntry);
+        if (!isPathInsideRoot(dirInfo.realDir, resolvedEntry)) {
+          throw new AnnaRpcError(
+            "INVALID_PARAMS",
+            "nshEntry escapes targetNshDir",
+            JSON_RPC_ERRORS.INVALID_PARAMS,
+          );
+        }
+      }
+      targetKind = "nsh";
+      targetNshDir = dirInfo.resolvedDir;
+      realTargetNshDir = dirInfo.realDir;
+      nshMode = input.nshMode === "web" ? "web" : "native";
+      nshEntry = requestedEntry;
+      normalizedTarget = `${nshMode}:${canonicalFsKey(dirInfo.realDir)}${nshEntry ? `:${nshEntry.toLowerCase()}` : ""}`;
+      const appLabel = manifest.name || basename(dirInfo.resolvedDir) || dirInfo.resolvedDir;
+      defaultTitle = nshMode === "web" ? `NSH Web 热预览 · ${appLabel}` : `NSH 热预览 · ${appLabel}`;
     } else {
       throw new AnnaRpcError(
         "INVALID_PARAMS",
-        "Either targetUrl or targetDir must be provided",
+        "One of targetUrl, targetDir, or targetNshDir must be provided",
         JSON_RPC_ERRORS.INVALID_PARAMS,
       );
     }
@@ -839,8 +992,9 @@ export class VisualReviewService {
         : input.openBrowserApp !== undefined
           ? input.openBrowserApp
           : true;
+    const browserLaunchOpts = input.browserMode ? { mode: input.browserMode } : undefined;
 
-    // Idempotent reuse: same (projectId, taskCardId, targetKind, normalizedTarget) reuses live proxy port
+    // Idempotent reuse: same (projectId, taskCardId, targetKind, normalizedTarget) reuses live session & port
     const existing = this.findReusableSession({
       projectId,
       taskCardId,
@@ -861,8 +1015,17 @@ export class VisualReviewService {
       if (input.autoSendToConversation !== undefined) {
         existing.autoSendToConversation = Boolean(input.autoSendToConversation);
       }
-      if (shouldOpenWindow) {
-        const launched = this.browserLauncher(existing.proxyUrl);
+      if (existing.targetKind === "nsh") {
+        if (shouldOpenWindow && !existing.nshRunning) {
+          await this.startNshHotProcess(existing);
+        }
+        if (shouldOpenWindow && existing.nshMode === "web") {
+          const launched = this.browserLauncher(existing.proxyUrl, browserLaunchOpts);
+          existing.browserAppLaunched = launched.launched;
+          existing.browserCommand = launched.command;
+        }
+      } else if (shouldOpenWindow) {
+        const launched = this.browserLauncher(existing.proxyUrl, browserLaunchOpts);
         existing.browserAppLaunched = launched.launched;
         existing.browserCommand = launched.command;
       }
@@ -884,6 +1047,11 @@ export class VisualReviewService {
     const sessionToken = randomBytes(24).toString("hex");
     const title = (input.title?.trim() || defaultTitle).slice(0, VISUAL_REVIEW_LIMITS.maxTitleChars);
     const autoSendToConversation = Boolean(input.autoSendToConversation);
+    const allocatedNshPort = targetKind === "nsh" ? allocateFreeLoopbackPort() : null;
+    if (targetKind === "nsh" && nshMode === "web" && allocatedNshPort) {
+      targetOrigin = `http://127.0.0.1:${allocatedNshPort}`;
+      targetUrl = `${targetOrigin}/`;
+    }
 
     const rec: VisualReviewSessionRecord = {
       id,
@@ -901,6 +1069,16 @@ export class VisualReviewService {
       targetOrigin,
       targetDir,
       realTargetDir,
+      targetNshDir,
+      realTargetNshDir,
+      nshMode,
+      nshEntry,
+      nshPort: allocatedNshPort,
+      nshPid: null,
+      nshRunning: false,
+      nshCommand: null,
+      nshLastError: null,
+      nshStop: null,
       normalizedTarget,
       proxyUrl: "",
       proxyPort: 0,
@@ -915,28 +1093,40 @@ export class VisualReviewService {
       server: null,
     };
 
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (req, srv) => this.handleProxyRequest(rec, req, srv),
-    });
+    if (targetKind === "nsh" && nshMode === "native") {
+      rec.proxyPort = allocatedNshPort ?? 0;
+      rec.proxyUrl = `http://127.0.0.1:${rec.proxyPort}/`;
+      if (shouldOpenWindow) {
+        await this.startNshHotProcess(rec);
+      }
+    } else {
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (req, srv) => this.handleProxyRequest(rec, req, srv),
+      });
 
-    const proxyPort = server.port ?? 0;
-    const initialPath =
-      targetKind === "url" && targetUrl
-        ? (() => {
-            const u = new URL(targetUrl);
-            return `${u.pathname}${u.search}${u.hash}`;
-          })()
-        : "/";
-    rec.server = server;
-    rec.proxyPort = proxyPort;
-    rec.proxyUrl = `http://127.0.0.1:${proxyPort}${initialPath.startsWith("/") ? initialPath : `/${initialPath}`}`;
+      const proxyPort = server.port ?? 0;
+      const initialPath =
+        targetKind === "url" && targetUrl
+          ? (() => {
+              const u = new URL(targetUrl);
+              return `${u.pathname}${u.search}${u.hash}`;
+            })()
+          : "/";
+      rec.server = server;
+      rec.proxyPort = proxyPort;
+      rec.proxyUrl = `http://127.0.0.1:${proxyPort}${initialPath.startsWith("/") ? initialPath : `/${initialPath}`}`;
 
-    if (shouldOpenWindow) {
-      const launched = this.browserLauncher(rec.proxyUrl);
-      rec.browserAppLaunched = launched.launched;
-      rec.browserCommand = launched.command;
+      if (targetKind === "nsh" && nshMode === "web") {
+        await this.startNshHotProcess(rec);
+      }
+
+      if (shouldOpenWindow) {
+        const launched = this.browserLauncher(rec.proxyUrl, browserLaunchOpts);
+        rec.browserAppLaunched = launched.launched;
+        rec.browserCommand = launched.command;
+      }
     }
 
     this.sessions.set(id, rec);
@@ -985,12 +1175,12 @@ export class VisualReviewService {
     return { sessions: out };
   }
 
-  public discoverTargets(projectId: string): {
+  public async discoverTargets(projectId: string): Promise<{
     projectId: string;
     projectName: string | null;
     rootPath: string;
     targets: VisualReviewDiscoveredTargetDTO[];
-  } {
+  }> {
     const ref = projectId.trim();
     if (!ref) {
       throw new AnnaRpcError("INVALID_PARAMS", "projectId is required", JSON_RPC_ERRORS.INVALID_PARAMS);
@@ -1003,14 +1193,40 @@ export class VisualReviewService {
         JSON_RPC_ERRORS.NOT_FOUND,
       );
     }
-    const targets = discoverVisualReviewTargets(proj.rootPath, {
+
+    const excludePorts = new Set<number>();
+    const gwPort = this.deps.getGatewayPort?.() ?? 0;
+    if (gwPort > 0) excludePorts.add(gwPort);
+    for (const sess of this.sessions.values()) {
+      if (sess.status !== "active") continue;
+      if (sess.proxyPort > 0) excludePorts.add(sess.proxyPort);
+      if (sess.nshPort && sess.nshPort > 0) excludePorts.add(sess.nshPort);
+    }
+
+    let liveTargets: VisualReviewDiscoveredTargetDTO[] = [];
+    if (this.deps.discoverLiveUrlsForProject) {
+      try {
+        const res = await Promise.race([
+          Promise.resolve(this.deps.discoverLiveUrlsForProject(proj.id, excludePorts)),
+          new Promise<VisualReviewDiscoveredTargetDTO[]>((resolve) => setTimeout(() => resolve([]), 2500)),
+        ]);
+        if (Array.isArray(res)) {
+          liveTargets = res;
+        }
+      } catch {
+        // Non-fatal: continue with filesystem discovery even if live port inspection fails
+      }
+    }
+
+    const fsTargets = discoverVisualReviewTargets(proj.rootPath, {
       projectName: proj.name,
     });
+    const combined = [...liveTargets, ...fsTargets].slice(0, VISUAL_REVIEW_LIMITS.maxDiscoverResults);
     return {
       projectId: proj.id,
       projectName: proj.name,
       rootPath: proj.rootPath,
-      targets,
+      targets: combined,
     };
   }
 
@@ -1055,7 +1271,11 @@ export class VisualReviewService {
     const pageUrl = input.pageUrl?.trim() || pins[0]?.pageUrl || null;
     const note = input.note?.trim() || null;
     const targetLabel =
-      rec.targetKind === "url" ? (rec.targetUrl ?? rec.proxyUrl) : (rec.targetDir ?? "");
+      rec.targetKind === "url"
+        ? (rec.targetUrl ?? rec.proxyUrl)
+        : rec.targetKind === "nsh"
+          ? (rec.targetNshDir ?? rec.proxyUrl)
+          : (rec.targetDir ?? "");
     const summaryMd = formatVisualReviewSummaryMd({
       title: rec.title,
       projectName: rec.projectName,
@@ -1064,6 +1284,7 @@ export class VisualReviewService {
       targetKind: rec.targetKind,
       targetUrl: rec.targetUrl,
       targetDir: rec.targetDir,
+      targetNshDir: rec.targetNshDir,
       pageUrl,
       pins,
       note,
@@ -1092,6 +1313,7 @@ export class VisualReviewService {
       submissionId: uuidv7("vrsub"),
       sessionId: rec.id,
       conversationKey: rec.conversationKey,
+      title: rec.title,
       projectId: rec.projectId,
       projectName: rec.projectName,
       taskCardId: rec.taskCardId,
@@ -1101,6 +1323,7 @@ export class VisualReviewService {
       targetLabel,
       targetUrl: rec.targetUrl,
       targetDir: rec.targetDir,
+      targetNshDir: rec.targetNshDir,
       pageUrl,
       pins,
       summaryMd,
@@ -1145,6 +1368,17 @@ export class VisualReviewService {
       }
       rec.server = null;
     }
+    if (rec.nshStop) {
+      const stopFn = rec.nshStop;
+      rec.nshStop = null;
+      try {
+        void Promise.resolve(stopFn()).catch(() => {});
+      } catch {
+        // ignore process stop errors
+      }
+    }
+    rec.nshRunning = false;
+    rec.nshPid = null;
     rec.status = "closed";
     rec.updatedAt = Date.now();
     if (wasActive) {
@@ -1164,6 +1398,17 @@ export class VisualReviewService {
         }
         rec.server = null;
       }
+      if (rec.nshStop) {
+        const stopFn = rec.nshStop;
+        rec.nshStop = null;
+        try {
+          void Promise.resolve(stopFn()).catch(() => {});
+        } catch {
+          // ignore shutdown errors
+        }
+      }
+      rec.nshRunning = false;
+      rec.nshPid = null;
       if (rec.status === "active") {
         rec.status = "closed";
         rec.updatedAt = Date.now();
@@ -1219,8 +1464,11 @@ export class VisualReviewService {
       return this.handleStaticDirRequest(rec, req, rawPathname);
     }
 
-    // 3. Reverse proxy mode for local Web URL
-    if (rec.targetKind === "url" && rec.targetOrigin) {
+    // 3. Reverse proxy mode for local Web URL or NSH Web hot-reload dev server
+    if (
+      (rec.targetKind === "url" || (rec.targetKind === "nsh" && rec.nshMode === "web")) &&
+      rec.targetOrigin
+    ) {
       return this.handleReverseProxyRequest(rec, req, url);
     }
 

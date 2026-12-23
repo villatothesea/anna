@@ -31,6 +31,7 @@ const MOBILE_MAX_RELEASE_SUMMARY_CHARS = 300;
 const MOBILE_MAX_RELEASE_UNTRACKED_COMMITS = 10;
 
 const MOBILE_PRIORITY_CARD_STATUSES = new Set<TaskCardStatus>([
+  "todo",
   "running",
   "blocked",
   "waiting",

@@ -194,8 +194,8 @@ test("C-219: Existing persisted user preferences are never overwritten by new fr
   }
 });
 
-test("C-219: About tab constants enforce version 0.1.00, 15-item real-dependency A-Z notices excluding inspiration-only projects, and bilingual sort note", () => {
-  expect(ANNA_DESKTOP_VERSION).toBe("0.1.00");
+test("C-219: About tab constants enforce version 0.1.01, 15-item real-dependency A-Z notices excluding inspiration-only projects, and bilingual sort note", () => {
+  expect(ANNA_DESKTOP_VERSION).toBe("0.1.01");
   expect(OPEN_SOURCE_NOTICES.length).toBe(15);
 
   // Verify required entries & strict case-insensitive A-Z ordering
@@ -228,7 +228,7 @@ test("C-219: About tab constants enforce version 0.1.00, 15-item real-dependency
   expect(t("en", "settings.aboutNoticesSortNote")).toBe("Listed alphabetically by project name (A–Z)");
 });
 
-test("C-219 UI E2E: Fresh-install workspace renders English/Light/Stone/12px/+0/Steer/Card defaults, honest empty states, v0.1.00, and A-Z About notices", async () => {
+test("C-219 UI E2E: Fresh-install workspace renders English/Light/Stone/12px/+0/Steer/Card defaults, honest empty states, v0.1.01, and A-Z About notices", async () => {
   const app = await open("./freshInstallDefaults.fixture.tsx", {
     width: 1440,
     height: 900,
@@ -236,12 +236,12 @@ test("C-219 UI E2E: Fresh-install workspace renders English/Light/Stone/12px/+0/
     host: RPC_HOST,
   });
 
-  // 1. Clean honest empty workspace on fresh install (zero fake demo projects or pre-filled user name defaults)
+  // 1. Clean honest empty workspace on fresh install (zero fake demo projects or VILLA defaults)
   const initialTexts = app.texts().join("\n");
   expect(initialTexts).not.toContain("App-Core");
   expect(initialTexts).not.toContain("API-Service");
   expect(initialTexts).not.toContain("Win-Node-Ops");
-  expect(initialTexts).not.toContain("Alex");
+  expect(initialTexts).not.toContain("VILLA");
 
   // 2. Open Settings -> Workspace & Guardrails and verify every default control state in English
   await app.press("id:topbar-settings-btn");
@@ -251,7 +251,7 @@ test("C-219 UI E2E: Fresh-install workspace renders English/Light/Stone/12px/+0/
   expect(workspaceTexts).toContain("Workspace");
   expect(workspaceTexts).toContain("Stone");
   expect(workspaceTexts).toContain("12px");
-  expect(workspaceTexts).not.toContain("Alex");
+  expect(workspaceTexts).not.toContain("VILLA");
 
   expect(app.accessibility("id:settings-mode-light")?.selected).toBe(true);
   expect(app.accessibility("id:settings-preset-stone")?.selected).toBe(true);
@@ -271,7 +271,7 @@ test("C-219 UI E2E: Fresh-install workspace renders English/Light/Stone/12px/+0/
   // 3. Open Settings -> About and verify v0.1.00 + A-Z open-source list + huacnlee/cargo + sort note
   await app.press("id:settings-tab-about");
   const aboutEnTexts = app.texts().join("\n");
-  expect(aboutEnTexts).toContain("v0.1.00");
+  expect(aboutEnTexts).toContain("v0.1.01");
   expect(aboutEnTexts).toContain("Listed alphabetically by project name (A–Z)");
   expect(aboutEnTexts).toContain("huacnlee/cargo");
   expect(aboutEnTexts).toContain("Solar Icons");
@@ -292,7 +292,7 @@ test("C-219 UI E2E: Fresh-install workspace renders English/Light/Stone/12px/+0/
   await app.press("id:topbar-locale-toggle");
   await app.press("id:topbar-lang-zh");
   const aboutZhTexts = app.texts().join("\n");
-  expect(aboutZhTexts).toContain("v0.1.00");
+  expect(aboutZhTexts).toContain("v0.1.01");
   expect(aboutZhTexts).toContain("按项目名称首字母顺序排列（A–Z）");
   expect(aboutZhTexts).toContain("huacnlee/cargo");
 });

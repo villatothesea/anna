@@ -30,6 +30,7 @@ interface SessionPromptState {
   sysHash: string | null;
   stateHash: string | null;
   memoryDeltaHash: string | null;
+  memoryPackHash: string | null;
 }
 
 /** Remembers what stable / volatile context each (scope, session) has already received. */
@@ -46,13 +47,20 @@ export class SessionPromptTracker {
 
   public record(scope: string, sessionId: string, patch: Partial<SessionPromptState>): void {
     const k = this.key(scope, sessionId);
-    const cur = this.map.get(k) ?? { sysHash: null, stateHash: null, memoryDeltaHash: null };
+    const cur = this.map.get(k) ?? {
+      sysHash: null,
+      stateHash: null,
+      memoryDeltaHash: null,
+      memoryPackHash: null,
+    };
     this.map.delete(k); // re-insert → LRU order
     this.map.set(k, {
       sysHash: patch.sysHash !== undefined ? patch.sysHash : cur.sysHash,
       stateHash: patch.stateHash !== undefined ? patch.stateHash : cur.stateHash,
       memoryDeltaHash:
         patch.memoryDeltaHash !== undefined ? patch.memoryDeltaHash : cur.memoryDeltaHash,
+      memoryPackHash:
+        patch.memoryPackHash !== undefined ? patch.memoryPackHash : cur.memoryPackHash,
     });
     while (this.map.size > MAX_TRACKED_SESSIONS) {
       const oldest = this.map.keys().next().value;
@@ -79,11 +87,12 @@ export function formatStateUpdate(state: string): string {
 
 export interface ComposedTurnInput {
   text: string;
-  /** Whether the stable system prompt / preamble / state / memory delta went into this text. */
+  /** Whether the stable system prompt / preamble / state / memory delta / memory pack went into this text. */
   includedSystemPrompt: boolean;
   includedPreamble: boolean;
   includedState: boolean;
   includedMemoryDelta: boolean;
+  includedMemoryPack: boolean;
   /** Call after a successful turn with the session id the agent actually used. */
   commit: (sessionId: string | null) => void;
 }
@@ -102,9 +111,15 @@ export function composeTurnInput(
   const sys = req.systemPrompt?.trim() ? req.systemPrompt : "";
   const state = req.stateUpdate?.trim() ? req.stateUpdate : "";
   const memDelta = req.memoryDelta?.trim() ? req.memoryDelta : "";
+  // On fresh-session fallback (e.g., stale CLI resume failed), restore `freshSessionMemoryPack`
+  // even if the pre-attempt resume pass had deduplicated `req.memoryPack` away.
+  const memPack = opts.newSession
+    ? (req.memoryPack?.trim() || req.freshSessionMemoryPack?.trim() || "")
+    : (req.memoryPack?.trim() || "");
   const sysHash = sys ? shortHash(sys) : null;
   const stateHash = state ? shortHash(state) : null;
   const memDeltaHash = memDelta ? shortHash(memDelta) : null;
+  const memPackHash = memPack ? shortHash(memPack) : null;
   const known = !opts.newSession && opts.resumeSessionId ? sessionPromptTracker.get(scope, opts.resumeSessionId) : null;
 
   const parts: string[] = [];
@@ -112,6 +127,7 @@ export function composeTurnInput(
   let includedPreamble = false;
   let includedState = false;
   let includedMemoryDelta = false;
+  let includedMemoryPack = false;
 
   if (opts.newSession) {
     if (opts.inlineSystemPrompt && sys) {
@@ -136,6 +152,11 @@ export function composeTurnInput(
     includedMemoryDelta = true;
   }
 
+  if (memPack && (opts.newSession || !known || known.memoryPackHash !== memPackHash)) {
+    parts.push(memPack);
+    includedMemoryPack = true;
+  }
+
   if (state && (opts.newSession || !known || known.stateHash !== stateHash)) {
     parts.push(formatStateUpdate(state));
     includedState = true;
@@ -147,12 +168,14 @@ export function composeTurnInput(
     includedPreamble,
     includedState,
     includedMemoryDelta,
+    includedMemoryPack,
     commit: (sessionId) => {
       if (!sessionId) return;
       sessionPromptTracker.record(scope, sessionId, {
         ...(sysHash !== null && (opts.newSession || includedSystemPrompt || !known?.sysHash) ? { sysHash } : {}),
         ...(includedState ? { stateHash } : {}),
         ...(includedMemoryDelta ? { memoryDeltaHash: memDeltaHash } : {}),
+        ...(includedMemoryPack ? { memoryPackHash: memPackHash } : {}),
       });
     },
   };

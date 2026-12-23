@@ -1,4 +1,5 @@
 import { openUrl, Text, View } from "nsh";
+import { CLI_OFFICIAL_URLS } from "../../../../packages/shared/src/domain";
 import type { AnnaStore } from "../client/annaClient";
 import type { CliDriverId, CliProviderConfig } from "../client/types";
 import { t } from "../i18n";
@@ -7,12 +8,7 @@ import { FONT_MONO, FONT_SANS, fs, lh, type NordPalette } from "../theme/nord";
 import { structuralActionButtonStyle } from "./Button";
 import { SolarIcon } from "./Icons";
 
-const FALLBACK_OFFICIAL_URLS: Readonly<Record<CliDriverId, string>> = {
-  antigravity: "https://antigravity.google/download",
-  claude: "https://docs.anthropic.com/en/docs/claude-code",
-  codex: "https://github.com/openai/codex",
-  opencode: "https://opencode.ai",
-};
+const FALLBACK_OFFICIAL_URLS: Readonly<Record<CliDriverId, string>> = CLI_OFFICIAL_URLS;
 
 export function isProviderUninstalled(prov: CliProviderConfig): boolean {
   if (prov.version === "detecting...") return false;
@@ -137,6 +133,20 @@ export function ProviderInstallBox(props: ProviderInstallBoxProps) {
                 }}
               >
                 {`${t(store.locale(), "settings.providersInstallCmdLabel")}: ${installCmd()}`}
+              </Text>
+            </If>
+            <If when={uninstalled() && Boolean(prov().installHint?.trim())}>
+              <Text
+                testID={`provider-install-hint-${prov().id}`}
+                style={{
+                  fontFamily: FONT_SANS,
+                  fontSize: fs(10.5),
+                  lineHeight: lh(14),
+                  color: props.palette().textMuted,
+                  numberOfLines: 2,
+                }}
+              >
+                {prov().installHint ?? ""}
               </Text>
             </If>
             <If when={Boolean(progress()?.outputTail || progress()?.message) && progress()?.status !== "error"}>

@@ -1,17 +1,20 @@
 /**
- * Headless E2E UI fixture for the Composer-anchored ephemeral `/side` floating drawer (`C-194`).
- * Mounts the real `ChatView` with a deterministic in-memory `AnnaClient` implementing the full
- * `sideThread.list/create/send/cancel/close` RPC contract and transient `sideThread.updated`,
- * `sideThread.delta`, and `sideThread.closed` events without opening any OS window.
+ * Headless E2E UI fixture for RightPane SideChat (`C-248`):
+ * Mounts the real integrated `TopBar` + `CenterStage` (`ChatView` + tabs) + `RightPane`
+ * (`SideChatPane` + `Overview` + `Files` + `Settings`) with a deterministic in-memory
+ * `AnnaClient` implementing the full `sideThread.list/create/send/cancel/close` RPC contract
+ * and transient `sideThread.updated`, `sideThread.delta`, and `sideThread.closed` events.
  */
 import { host, mount, signal, Text, View } from "nsh";
 import { createAnnaStore } from "../client/annaClient";
 import type { SideMessageDTO, SideThreadDTO } from "../client/sideThreadStore";
 import type { AnnaClient, DaemonConnectionState } from "../client/types";
 import { NORD_DARK, NORD_LIGHT, type ThemeMode } from "../theme/nord";
-import { ChatView } from "./ChatView";
+import { CenterStage } from "./CenterStage";
+import { RightPane } from "./RightPane";
+import { TopBar } from "./TopBar";
 
-export default function SideThreadDrawerFixture() {
+export default function SideChatPaneFixture() {
   let serverListener: ((ev: unknown) => void) | undefined;
   let threadSeq = 1;
   let msgSeq = 1;
@@ -58,7 +61,7 @@ export default function SideThreadDrawerFixture() {
           daemonVersion: "2.0.0",
           pid: 1,
           port: 49998,
-          instanceId: "inst-side-drawer",
+          instanceId: "inst-side-pane",
           currentSeqId: 100,
           syncMode: "full_snapshot",
           snapshot: {
@@ -132,8 +135,8 @@ export default function SideThreadDrawerFixture() {
           status: "idle",
           activeTurnId: null,
           lastError: null,
-          cliDriver: "antigravity",
-          modelId: "gemini-4-neon",
+          cliDriver: (p.cliDriver as SideThreadDTO["cliDriver"]) ?? "antigravity",
+          modelId: typeof p.modelId === "string" ? p.modelId : "gemini-4-neon",
           messages: [],
           createdAt: now,
           updatedAt: now,
@@ -239,10 +242,11 @@ export default function SideThreadDrawerFixture() {
   };
 
   const store = createAnnaStore({ demoMode: false, client: fakeClient });
+  store.setLocale("zh");
   void store.connectDaemon();
 
-  const emitDeltaForActive = (chunk: string) => {
-    const cur = store.activeSideThread();
+  const emitDeltaForFocused = (chunk: string) => {
+    const cur = store.focusedSideThread();
     if (!cur) return;
     emitTransient("sideThread.delta", {
       threadId: cur.id,
@@ -253,8 +257,8 @@ export default function SideThreadDrawerFixture() {
     });
   };
 
-  const emitFinishForActive = (finalMd: string) => {
-    const cur = store.activeSideThread();
+  const emitFinishForFocused = (finalMd: string) => {
+    const cur = store.focusedSideThread();
     if (!cur) return;
     const rec = threads.get(cur.id);
     if (!rec) return;
@@ -280,7 +284,7 @@ export default function SideThreadDrawerFixture() {
         backgroundColor: palette().bgBase,
       }}
     >
-      {/* Hidden/compact test control bar to drive server events, locale & conversation switch */}
+      {/* Compact deterministic test control strip */}
       <View
         style={{
           flexDirection: "row",
@@ -295,7 +299,7 @@ export default function SideThreadDrawerFixture() {
         <View
           role="button"
           testID="fix-emit-delta-1"
-          onPress={() => emitDeltaForActive("Raft 通过**任期（Term）**")}
+          onPress={() => emitDeltaForFocused("Raft 通过**任期（Term）**")}
           style={{ paddingHorizontal: 6, paddingVertical: 2 }}
         >
           <Text style={{ fontSize: 10, color: palette().textMuted }}>delta1</Text>
@@ -303,7 +307,7 @@ export default function SideThreadDrawerFixture() {
         <View
           role="button"
           testID="fix-emit-delta-2"
-          onPress={() => emitDeltaForActive("与多数派投票完成选主。")}
+          onPress={() => emitDeltaForFocused("与多数派投票完成选主。")}
           style={{ paddingHorizontal: 6, paddingVertical: 2 }}
         >
           <Text style={{ fontSize: 10, color: palette().textMuted }}>delta2</Text>
@@ -312,13 +316,36 @@ export default function SideThreadDrawerFixture() {
           role="button"
           testID="fix-emit-finish"
           onPress={() =>
-            emitFinishForActive(
+            emitFinishForFocused(
               "结论：**Raft** 通过随机选举超时与多数派投票保证单一 Leader。",
             )
           }
           style={{ paddingHorizontal: 6, paddingVertical: 2 }}
         >
           <Text style={{ fontSize: 10, color: palette().textMuted }}>finish</Text>
+        </View>
+        <View
+          role="button"
+          testID="fix-stage-side-att"
+          onPress={() => {
+            const cur = store.focusedSideThread();
+            if (!cur) return;
+            store.stageSideThreadPayload(cur.id, {
+              attachments: [
+                {
+                  id: "att-side-1",
+                  name: "design-spec.md",
+                  kind: "markdown",
+                  mimeType: "text/markdown",
+                  path: "E:\\Demo\\design-spec.md",
+                  sizeBytes: 2048,
+                },
+              ],
+            });
+          }}
+          style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+        >
+          <Text style={{ fontSize: 10, color: palette().textMuted }}>att</Text>
         </View>
         <View
           role="button"
@@ -354,17 +381,32 @@ export default function SideThreadDrawerFixture() {
         </View>
       </View>
 
-      <View style={{ flex: 1, minHeight: 0 }}>
-        <ChatView
-          store={store}
-          palette={palette}
-          themeMode={themeMode}
-          isVisible={() => true}
-          levelSlideDurationMs={0}
-        />
+      {/* TopBar (always visible across every page -> hosts Cross-Page SideChat Nav Pill) */}
+      <TopBar
+        store={store}
+        palette={palette}
+        themeMode={themeMode}
+        onToggleTheme={() => themeMode.update((m) => (m === "dark" ? "light" : "dark"))}
+        onToggleSettings={() => store.toggleSettingsPane()}
+      />
+
+      {/* CenterStage + RightPane Split Layout */}
+      <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
+        <View style={{ flex: 1, minWidth: 420, minHeight: 0 }}>
+          <CenterStage store={store} palette={palette} themeMode={themeMode} />
+        </View>
+        <View style={{ width: 520, flexShrink: 0, minHeight: 0, padding: 8 }}>
+          <RightPane
+            store={store}
+            palette={palette}
+            themeMode={themeMode}
+            onSetTheme={(m) => themeMode.set(m)}
+            onRequestMerge={() => {}}
+          />
+        </View>
       </View>
     </View>
   );
 }
 
-mount(() => <SideThreadDrawerFixture />);
+mount(() => <SideChatPaneFixture />);

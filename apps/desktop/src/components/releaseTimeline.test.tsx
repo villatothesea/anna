@@ -554,12 +554,10 @@ test("C-192 · Level-1 version overview, horizontal push-screen Project Version 
   expect(app.layout(`id:briefing-v2-ch-watermark-${projA}-desktop`)).toBeNull();
   expect(app.layout(`id:briefing-v2-ch-watermark-${projA}-mobile-ota`)).toBeNull();
   expect(app.layout(`id:briefing-v2-version-timeline-btn-${projA}`)).not.toBeNull();
-  expect(app.layout(`id:briefing-v2-confirm-release-${projA}`)).not.toBeNull();
+  expect(app.layout(`id:briefing-v2-confirm-release-${projA}`)).toBeNull();
+  expect(app.layout(`id:briefing-v2-pending-channels-${projA}`)).not.toBeNull();
 
-  const level1Texts = app.texts().join("\n");
-  expect(level1Texts).toContain("1/2 端待发 · 2 项");
-
-  // === Click 「时间线 ›」 -> Horizontal Push-Screen into Full-Page Project Version Timeline ===
+  // === Click icon-only Timeline button -> Horizontal Push-Screen into Full-Page Project Version Timeline ===
   await app.press(`id:briefing-v2-version-timeline-btn-${projA}`);
   await app.waitUntil(() => app.layout("id:release-timeline-pane") !== null);
 

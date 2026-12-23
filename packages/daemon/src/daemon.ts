@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { arch as hostOsArch, platform as hostOsPlatform, release as hostOsRelease } from "node:os";
 import { join, resolve } from "node:path";
 import type {
+  AnnaFeatureFlags,
   CliDriverId,
   DaemonDiscoveryInfo,
   DaemonWorkerBriefDTO,
@@ -15,17 +16,27 @@ import type {
 import {
   ANNA_DAEMON_VERSION,
   AnnaRpcError,
+  buildMemoryNodeUri,
   clampSidechatContext,
+  extractMemoryNodeSlug,
   getSerializableRbacMatrix,
+  isCliDriverId,
+  isCliProviderDisabled,
   JSON_RPC_ERRORS,
+  MEMORY_L0_MAX_ITEMS,
+  resolveAnnaFeatureFlags,
   resolveEffectiveProjectRoles,
 } from "@anna/shared";
 import {
   ensureAnnaDirectories,
+  isAutomatedTestRuntime,
+  isSameAnnaHomePath,
   resolveAnnaPaths,
+  resolveDefaultHostAnnaHome,
   writeEndpointCmdScript,
   type AnnaPaths,
 } from "./config/paths.ts";
+import { inspectActiveForeignInstanceLock } from "./lifecycle/instance-lock.ts";
 import { validateProjectLogoPath } from "./config/logo-detector.ts";
 import { isProjectGitReady } from "./worktree/manager.ts";
 import { EventJournal } from "./db/event-journal.ts";
@@ -48,6 +59,10 @@ import { DeliverableService } from "./orchestrator/deliverable-service.ts";
 import { TaskCardService } from "./orchestrator/task-card-service.ts";
 import { buildReleaseAgentPrompt, ReleaseService } from "./orchestrator/release-service.ts";
 import { ScratchpadService } from "./orchestrator/scratchpad-service.ts";
+import { JoinCoordinator } from "./orchestrator/join-coordinator.ts";
+import { MemoryV2Service } from "./orchestrator/memory-v2-service.ts";
+import { ModelCooldownLedger } from "./orchestrator/model-cooldown-ledger.ts";
+import { setDefaultOrchV2ProbeLogsDir } from "./diagnostics/orch-v2-probe.ts";
 import { ThemeService } from "./orchestrator/theme-service.ts";
 import { WebLinkTitleService } from "./orchestrator/web-link-title-service.ts";
 import { shouldSlimHelloSnapshot, slimWorkspaceSnapshotForMobile } from "./remote/mobile-snapshot.ts";
@@ -58,7 +73,8 @@ import {
   CustomToolsService,
   type CustomToolsServiceOptions,
 } from "./tools/custom-tools-service.ts";
-import { DriverFactory } from "./harness/driver-factory.ts";
+import { assertCliProviderEnabled, DriverFactory } from "./harness/driver-factory.ts";
+import { validateModelInCatalog, type ModelCatalogChoiceEntry } from "./harness/model-selection.ts";
 import { PtyHub } from "./harness/pty-hub.ts";
 import { ProcessTreeRegistry } from "./harness/win32-job.ts";
 import { McpGateway } from "./mcp/mcp-gateway.ts";
@@ -72,7 +88,10 @@ import { CommandBus } from "./orchestrator/command-bus.ts";
 import { DecisionGate } from "./orchestrator/decision-gate.ts";
 import { HookService } from "./orchestrator/hook-service.ts";
 import { hydrateMessageAttachments } from "./orchestrator/attachment-helpers.ts";
-import { AttachmentTransferService } from "./orchestrator/attachment-transfer.ts";
+import {
+  AttachmentTransferService,
+  resolveUploadTransportFromPrincipal,
+} from "./orchestrator/attachment-transfer.ts";
 import { LifecycleService } from "./orchestrator/lifecycle-service.ts";
 import { PluginAgentService } from "./orchestrator/plugin-agent-service.ts";
 import { SideThreadService } from "./orchestrator/side-thread-service.ts";
@@ -90,7 +109,11 @@ import {
   type StartupRecoveryOptions,
   type StartupRecoveryReport,
 } from "./orchestrator/startup-recovery.ts";
-import { UpdateService, type UpgradeSpawnExecutor } from "./orchestrator/update-service.ts";
+import {
+  UpdateService,
+  type UpdateFetchFn,
+  type UpgradeSpawnExecutor,
+} from "./orchestrator/update-service.ts";
 import { settleRunningChecklistOnWorkerExit } from "./orchestrator/task-checklist.ts";
 import { conversationKeyFor, parseConversationKey } from "./orchestrator/chat-queue.ts";
 import { FrameCoalescer } from "./server/frame-coalescer.ts";
@@ -143,7 +166,8 @@ import {
 import { roleProfileToAgentProfileDTO } from "@anna/shared";
 
 export interface AnnaDaemonOptions {
-  annaHome?: string;
+  /** Required explicit ANNA_HOME directory (never implicitly falls back to host ~/.anna). */
+  annaHome: string;
   host?: string;
   port?: number;
   authToken?: string;
@@ -153,6 +177,7 @@ export interface AnnaDaemonOptions {
   buildMetaPath?: string | null;
   prebuiltDir?: string | null;
   spawnUpgrade?: UpgradeSpawnExecutor;
+  updateFetch?: UpdateFetchFn;
   networkRecoveryOptions?: NetworkRecoveryOptions;
   startupRecoveryOptions?: StartupRecoveryOptions;
   readClipboardImage?: () => Promise<ClipboardImageReadResult>;
@@ -215,10 +240,20 @@ export interface AnnaDaemonOptions {
   cliInstallOptions?: Partial<CliInstallServiceOptions>;
   /** Optional overrides for VisualReviewService (e.g. injectable browser launcher in tests). */
   visualReviewOptions?: VisualReviewServiceOptions;
+  /** Optional explicit V2 feature flag overrides (defaults depend on local vs ANNA_PUBLIC_RELEASE=1). */
+  featureFlags?: Partial<AnnaFeatureFlags>;
+  /** Optional injectable PID liveness check for deterministic `annad.lock` guard tests. */
+  isLockPidAlive?: (pid: number) => boolean;
+  /** Optional injectable clock for deterministic `annad.lock` guard tests. */
+  lockNow?: () => number;
 }
 
-/** Longest `system.hello` waits on the cold-boot CLI account probe before answering anyway. */
-export const HELLO_ACCOUNT_PROBE_BUDGET_MS = 2_500;
+/**
+ * Longest `system.hello` waits on the cold-boot CLI account probe before answering anyway.
+ * Set to 0ms so `system.hello` never blocks first paint on CLI subprocesses; probe results
+ * stream asynchronously via `cli.accountUpdated`.
+ */
+export const HELLO_ACCOUNT_PROBE_BUDGET_MS = 0;
 
 /** Resolves when `p` settles or after `ms`, whichever is first (never rejects). */
 export async function waitAtMost(p: Promise<unknown>, ms: number): Promise<"settled" | "timeout"> {
@@ -241,6 +276,7 @@ export async function waitAtMost(p: Promise<unknown>, ms: number): Promise<"sett
 export class AnnaDaemon {
   public readonly paths: AnnaPaths;
   public readonly version: string;
+  public readonly featureFlags: AnnaFeatureFlags;
   public readonly authToken: string;
   public readonly startedAt: number;
   private disposeTierListener: (() => void) | null = null;
@@ -265,6 +301,9 @@ export class AnnaDaemon {
   public readonly taskCardService: TaskCardService;
   public readonly releaseService: ReleaseService;
   public readonly scratchpadService: ScratchpadService;
+  public readonly joinCoordinator: JoinCoordinator;
+  public readonly modelCooldownLedger: ModelCooldownLedger;
+  public readonly memoryV2Service: MemoryV2Service;
   /** External user-editable color token JSON themes (`~/.anna/themes/*.json`) + live watcher. */
   public readonly themeService: ThemeService;
   public readonly driverFactory: DriverFactory;
@@ -330,11 +369,38 @@ export class AnnaDaemon {
   private hotRestartInFlight = false;
   private shutdownAllInFlight = false;
   private bootTrimTimer: ReturnType<typeof setTimeout> | null = null;
+  private bootBackfillTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTrimTimer: ReturnType<typeof setTimeout> | null = null;
   private releaseArchiveTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(options?: AnnaDaemonOptions) {
-    this.paths = resolveAnnaPaths(options?.annaHome);
+  constructor(options: AnnaDaemonOptions) {
+    const explicitAnnaHome =
+      typeof options?.annaHome === "string" ? options.annaHome.trim() : "";
+    if (!explicitAnnaHome) {
+      throw new Error(
+        "[AnnaDaemon] Refusing to instantiate without an explicit non-empty `options.annaHome` (implicit fallback to host production ANNA_HOME is forbidden).",
+      );
+    }
+    const resolvedPaths = resolveAnnaPaths(explicitAnnaHome);
+    if (
+      isAutomatedTestRuntime() &&
+      isSameAnnaHomePath(resolvedPaths.annaHome, resolveDefaultHostAnnaHome())
+    ) {
+      throw new Error(
+        `[AnnaDaemon] Refusing to open host production ANNA_HOME "${resolvedPaths.annaHome}" inside an automated test runtime. Pass an isolated temp directory in options.annaHome.`,
+      );
+    }
+    const foreignLockHolder = inspectActiveForeignInstanceLock({
+      lockPath: resolvedPaths.instanceLockPath,
+      isPidAlive: options.isLockPidAlive,
+      now: options.lockNow,
+    });
+    if (foreignLockHolder) {
+      throw new Error(
+        `[AnnaDaemon] Refusing to instantiate against locked ANNA_HOME "${resolvedPaths.annaHome}": "${resolvedPaths.instanceLockPath}" is actively held by live pid=${foreignLockHolder.pid} (state=${foreignLockHolder.state}).`,
+      );
+    }
+    this.paths = resolvedPaths;
     ensureAnnaDirectories(this.paths);
     this.version = options?.version ?? ANNA_DAEMON_VERSION;
     this.authToken = options?.authToken ?? randomBytes(32).toString("hex");
@@ -350,10 +416,56 @@ export class AnnaDaemon {
     this.onShutdownAllHook = options?.onShutdownAll;
 
     this.sqlite = new AnnaSqlite(this.paths.dbPath);
+    let buildMetaPublic = false;
+    try {
+      const metaCandidates: string[] = [];
+      const addMetaCandidate = (p: string | null | undefined) => {
+        const clean = p?.trim();
+        if (clean && !metaCandidates.includes(clean)) metaCandidates.push(clean);
+      };
+      addMetaCandidate(options?.buildMetaPath);
+      addMetaCandidate(process.env.ANNA_BUILD_META);
+      addMetaCandidate(process.env.ANNA_BUILD_META_PATH);
+      if (process.argv[1]) {
+        const scriptDir = resolve(process.argv[1], "..");
+        addMetaCandidate(join(scriptDir, "build-meta.json"));
+        addMetaCandidate(resolve(scriptDir, "..", "build-meta.json"));
+      }
+      const execDir = resolve(process.execPath, "..");
+      addMetaCandidate(join(execDir, "build-meta.json"));
+      addMetaCandidate(resolve(execDir, "..", "build-meta.json"));
+
+      for (const candidateMetaPath of metaCandidates) {
+        if (!existsSync(candidateMetaPath)) continue;
+        const parsedMeta = JSON.parse(readFileSync(candidateMetaPath, "utf8")) as {
+          releaseChannel?: unknown;
+        };
+        if (parsedMeta?.releaseChannel === "public" || parsedMeta?.releaseChannel === "local") {
+          buildMetaPublic = parsedMeta.releaseChannel === "public";
+          break;
+        }
+      }
+    } catch {
+      buildMetaPublic = false;
+    }
+    this.featureFlags = resolveAnnaFeatureFlags({
+      env: process.env,
+      buildMetaPublic,
+      overrides: options?.featureFlags,
+    });
+    setDefaultOrchV2ProbeLogsDir(this.paths.logsDir);
     const crashSnapshot = this.sqlite.reconcileCrashOrphans();
     this.repos = createRepositories(this.sqlite);
+    this.joinCoordinator = new JoinCoordinator(this.sqlite);
+    this.modelCooldownLedger = new ModelCooldownLedger();
+    this.memoryV2Service = new MemoryV2Service(this.repos.memoryV2, this.repos, {
+      probeEnabled: this.featureFlags.v2Probe,
+    });
+    if (this.featureFlags.v2Memory) {
+      this.memoryV2Service.migrateLegacyGlobalMemoryAndBookmarks();
+    }
     this.repos.messages.setUploadsDir(this.paths.uploadsDir);
-    this.mcpGateway = new McpGateway();
+    this.mcpGateway = new McpGateway({ featureFlags: this.featureFlags });
     this.journal = new EventJournal(this.sqlite);
     this.traceService = new AgentTraceService(this.journal, this.repos.agentTraces);
     this.cliRegistry = new CliSupplyRegistry(this.paths.runtimeDir);
@@ -361,6 +473,13 @@ export class AnnaDaemon {
     // Every stored-account change (boot probe, login, logout, switch) reaches connected clients live.
     this.cliAccountService.setOnAccountsChanged((driver, accounts) => {
       this.journal.append({ type: "cli.accountUpdated", payload: { driver, accounts } });
+    });
+    // P0 #4b: Switching / re-logging CLI account clears that driver's stale 429 cooldown entries immediately.
+    this.cliAccountService.setOnAuthSessionChanged((driver) => {
+      const cleared = this.modelCooldownLedger.clear(driver);
+      if (cleared > 0) {
+        this.broadcastModelCooldowns();
+      }
     });
 
     this.processRegistry = new ProcessTreeRegistry();
@@ -374,7 +493,11 @@ export class AnnaDaemon {
         return await this.commandBus.reconcileSkillsCatalogHash(hash, opts);
       },
     });
-    this.bookmarkService = new BookmarkService({ bookmarks: this.repos.bookmarks, journal: this.journal });
+    this.bookmarkService = new BookmarkService({
+      bookmarks: this.repos.bookmarks,
+      journal: this.journal,
+      memoryV2: this.featureFlags.v2Memory ? this.memoryV2Service : undefined,
+    });
     this.deliverableService = new DeliverableService({
       deliverables: this.repos.deliverables,
       projects: this.repos.projects,
@@ -395,6 +518,7 @@ export class AnnaDaemon {
         void this.updateService.checkStatus(true).catch(() => {});
       },
       onProjectUpdated: (projRec) => this.projectService.toProjectSummary(projRec),
+      probeEnabled: this.featureFlags.v2Probe,
     });
     this.scratchpadService = new ScratchpadService({
       journal: this.journal,
@@ -418,7 +542,10 @@ export class AnnaDaemon {
       toolsDir: options?.customToolsOptions?.toolsDir ?? this.paths.toolsDir,
     });
     this.externalMcpService = new ExternalMcpService(this.repos.externalMcpServers, this.journal);
-    this.driverFactory = new DriverFactory(this.cliRegistry);
+    this.driverFactory = new DriverFactory(this.cliRegistry, {
+      isCliDisabled: (cli) =>
+        isCliProviderDisabled(cli, this.repos.settings.getFullSettings().providerConfigs),
+    });
     this.cliUsageService = new CliUsageService({
       cliRegistry: this.cliRegistry,
       settingsRepo: this.repos.settings,
@@ -452,6 +579,8 @@ export class AnnaDaemon {
       buildMetaPath: options?.buildMetaPath,
       prebuiltDir: options?.prebuiltDir,
       spawnUpgrade: options?.spawnUpgrade,
+      currentVersion: this.version,
+      fetchFn: options?.updateFetch,
       getActiveTurnCount: () =>
         Math.max(
           this.commandBus?.countActiveTurns() ?? 0,
@@ -463,7 +592,13 @@ export class AnnaDaemon {
     });
     this.gcReaper = new GcReaper(this.repos, {
       annaHome: this.paths.annaHome,
+      dataDir: this.paths.dataDir,
       logsDir: this.paths.logsDir,
+      archiveDir: this.paths.archiveDir,
+      sqlite: this.sqlite,
+      isIdle: () =>
+        (this.commandBus?.countActiveTurns() ?? 0) === 0 &&
+        (this.traceService?.runningTurns().length ?? 0) === 0,
     });
 
     const urlProvider = {
@@ -555,6 +690,10 @@ export class AnnaDaemon {
       cargoCacheManager: this.cargoCacheManager,
       customToolsService: this.customToolsService,
       getVisualReviewService: () => this.visualReviewService,
+      joinCoordinator: this.featureFlags.v2Orchestration ? this.joinCoordinator : undefined,
+      modelCooldownLedger: this.featureFlags.v2Orchestration ? this.modelCooldownLedger : undefined,
+      memoryV2Service: this.featureFlags.v2Memory ? this.memoryV2Service : undefined,
+      featureFlags: this.featureFlags,
     });
 
     this.fastshManager.setWorkerReloadHooks({
@@ -610,6 +749,10 @@ export class AnnaDaemon {
       runSubAgentTurn: (input) => this.commandBus.runSubAgentTurn(input),
       abortSubAgentTurn: (id, reason) => this.commandBus.abortSubAgentTurn(id, reason),
       hasLiveTurn: (id) => this.commandBus.hasLiveSubAgentTurn(id),
+      getActiveTurnId: (id) => this.commandBus.getActiveSubAgentTurnId(id),
+      joinCoordinator: this.featureFlags.v2Orchestration ? this.joinCoordinator : undefined,
+      modelCooldownLedger: this.featureFlags.v2Orchestration ? this.modelCooldownLedger : undefined,
+      probeEnabled: this.featureFlags.v2Probe,
       resolveCliSupply: async () => {
         const items = await this.cliRegistry.list(false);
         return items.map((item) => ({
@@ -662,7 +805,72 @@ export class AnnaDaemon {
 
     this.visualReviewService = new VisualReviewService({
       journal: this.journal,
+      processRegistry: this.processRegistry,
       getGatewayPort: () => this.gateway?.port ?? 0,
+      discoverLiveUrlsForProject: async (projectId, excludePorts) => {
+        const proj = this.repos.projects.getById(projectId);
+        const projName = proj?.name ?? null;
+        const now = Date.now();
+        const results: import("@anna/shared").VisualReviewDiscoveredTargetDTO[] = [];
+        const seenPorts = new Set<number>(excludePorts);
+
+        // 1. Subdomain proxy routes explicitly registered for this project
+        for (const route of this.proxyRegistry.list({ projectId })) {
+          if (seenPorts.has(route.targetPort)) continue;
+          seenPorts.add(route.targetPort);
+          const url = `http://127.0.0.1:${route.targetPort}/`;
+          const svcLabel = route.serviceName || route.subdomain || `127.0.0.1:${route.targetPort}`;
+          results.push({
+            label: `${svcLabel} (:${route.targetPort})`,
+            relativePath: `127.0.0.1:${route.targetPort}`,
+            dirPath: "",
+            kind: "live_url",
+            launchMode: "browser_proxy",
+            targetUrl: url,
+            port: route.targetPort,
+            processName: route.serviceName ?? null,
+            subAgentCode: route.subAgentCode ?? null,
+            suggestedTitle: projName ? `${projName} · ${svcLabel}` : `预览 ${svcLabel}`,
+            updatedAt: route.createdAt || now,
+          });
+        }
+
+        // 2. Live OS TCP listening ports attributed to this project or its workers (skip in test env unless explicitly injected)
+        if (process.env.NODE_ENV !== "test" && !process.env.BUN_TEST) {
+          try {
+            const { ports } = await this.portInspector.listListeningPorts({ projectId });
+            for (const p of ports) {
+              if (p.projectId !== projectId) continue;
+              if (seenPorts.has(p.port)) continue;
+              if (p.ownerKind === "annad" || p.ownerKind === "external") continue;
+              seenPorts.add(p.port);
+              const url = `http://127.0.0.1:${p.port}/`;
+              const procLabel = p.subAgentCode
+                ? `${p.subAgentCode} · ${p.processName}`
+                : p.processName;
+              results.push({
+                label: `${procLabel} (:${p.port})`,
+                relativePath: `127.0.0.1:${p.port}`,
+                dirPath: "",
+                kind: "live_url",
+                launchMode: "browser_proxy",
+                targetUrl: url,
+                port: p.port,
+                processName: p.processName,
+                subAgentCode: p.subAgentCode ?? null,
+                suggestedTitle: projName
+                  ? `${projName} · :${p.port}`
+                  : `预览 127.0.0.1:${p.port}`,
+                updatedAt: now,
+              });
+            }
+          } catch {
+            // Non-fatal: fallback cleanly to subdomain routes + filesystem discovery
+          }
+        }
+
+        return results;
+      },
       resolveSubAgentProjectId: (subAgentId) =>
         this.repos.subAgents.getById(subAgentId)?.projectId ?? null,
       resolveProject: (projectRef) => {
@@ -768,11 +976,15 @@ export class AnnaDaemon {
       registerAbortController: (k, c) => this.commandBus.registerAbortController(k, c),
       clearAbortController: (k, c) => this.commandBus.clearAbortController(k, c),
       markTurnReplying: (k, c) => this.commandBus.markTurnReplying(k, c),
+      clearTurnReplying: (k, c) => this.commandBus.clearTurnReplying(k, c),
       markTurnSettling: (k, c) => this.commandBus.markTurnSettling(k, c),
       registerForceCancel: (k, fn) => this.commandBus.registerForceCancel(k, fn),
       traces: this.traceService,
       networkRecovery: this.networkRecovery,
       customToolsService: this.customToolsService,
+      memoryV2Service: this.featureFlags.v2Memory ? this.memoryV2Service : undefined,
+      modelCooldownLedger: this.featureFlags.v2Orchestration ? this.modelCooldownLedger : undefined,
+      featureFlags: this.featureFlags,
     });
 
     this.schedulerService = new SchedulerService({
@@ -1140,13 +1352,16 @@ export class AnnaDaemon {
     if (this.started) {
       return this.getDiscoveryInfo();
     }
-    this.projectService.backfillMissingLogos({ includeArchived: true });
-    this.lifecycleService.backfillArchivedMergedChecklists();
+    if (!this.startBackgroundTimers) {
+      // Test / deterministic mode: run boot backfills synchronously so callers see settled state immediately.
+      this.projectService.backfillMissingLogos({ includeArchived: true });
+      this.lifecycleService.backfillArchivedMergedChecklists();
+      this.releaseService.backfillChannelWatermarksOnBoot();
+      this.releaseService.archiveExpiredReleases();
+    }
     this.taskCardService.backfillActiveWorkersOnBoot();
     this.taskCardService.reconcileZombieCardsOnBoot();
-    this.releaseService.backfillChannelWatermarksOnBoot();
     this.releaseService.reconcileStalePackagingReleasesOnBoot();
-    this.releaseService.archiveExpiredReleases();
     this.themeService.initialize();
     this.themeService.startWatching();
     this.gateway.start();
@@ -1306,8 +1521,23 @@ export class AnnaDaemon {
     // Pre-warm local CLI supply & real model catalog in background so first system.hello is instant
     if (this.startBackgroundTimers) {
       void this.cliRegistry.list(false).catch(() => {});
+      // Defer multi-repo sync git backfill (rev-list / logo scan / release archive) out of pre-listen boot path
+      this.bootBackfillTimer = setTimeout(() => {
+        this.bootBackfillTimer = null;
+        if (!this.started) return;
+        try {
+          this.projectService.backfillMissingLogos({ includeArchived: true });
+          this.lifecycleService.backfillArchivedMergedChecklists();
+          this.releaseService.backfillChannelWatermarksOnBoot();
+          this.releaseService.archiveExpiredReleases();
+        } catch {
+          // best-effort deferred boot backfill
+        }
+      }, 3_000);
+      this.bootBackfillTimer.unref?.();
       // Delayed silent non-blocking check so Settings immediately displays available CLI updates
       this.cliUpdateService.scheduleStartupCheck(8_000);
+      // Defer WAL checkpoint truncate & memory trim well past first-screen cold boot (15s vs 2s)
       this.bootTrimTimer = setTimeout(() => {
         this.bootTrimTimer = null;
         if (!this.started) return;
@@ -1316,13 +1546,18 @@ export class AnnaDaemon {
           this.repos.messages.offloadLegacyInlineAttachments(this.paths.uploadsDir, 100);
           this.repos.messages.stripLegacyMetaTraceBatch(200);
           this.sqlite.checkpointTruncate();
-          this.sqlite.incrementalVacuum(256);
+          if (
+            (this.commandBus?.countActiveTurns() ?? 0) === 0 &&
+            (this.traceService?.runningTurns().length ?? 0) === 0
+          ) {
+            this.sqlite.runIdleVacuumMaintenance({ isIdle: true });
+          }
           this.sqlite.shrinkMemory();
         } catch {
           // best-effort boot housekeeping
         }
         trimDaemonMemory();
-      }, 2_000);
+      }, 15_000);
       this.bootTrimTimer.unref?.();
     }
     // Startup auto-recovery: runs asynchronously without blocking daemon startup.
@@ -1675,6 +1910,18 @@ export class AnnaDaemon {
     };
   }
 
+  private broadcastModelCooldowns(): void {
+    this.journal.broadcast({
+      seqId: 0,
+      transient: true,
+      ts: Date.now(),
+      type: "orchestration.cooldownUpdated",
+      payload: {
+        cooldowns: this.featureFlags.v2Orchestration ? this.modelCooldownLedger.listActive() : [],
+      },
+    });
+  }
+
   private scheduleIdleMemoryTrim(): void {
     if (!this.started || !this.startBackgroundTimers) return;
     if (this.idleTrimTimer) {
@@ -1691,7 +1938,7 @@ export class AnnaDaemon {
       }
       this.repos.messages.stripLegacyMetaTraceBatch(200);
       this.sqlite.checkpointTruncate();
-      this.sqlite.incrementalVacuum(256);
+      this.sqlite.incrementalVacuum(200);
       this.sqlite.shrinkMemory();
       trimDaemonMemory();
     }, 60_000);
@@ -1706,6 +1953,10 @@ export class AnnaDaemon {
       this.disposeWaveJournalBridge = null;
     }
     this.eventLoopLagRing.stop();
+    if (this.bootBackfillTimer) {
+      clearTimeout(this.bootBackfillTimer);
+      this.bootBackfillTimer = null;
+    }
     if (this.bootTrimTimer) {
       clearTimeout(this.bootTrimTimer);
       this.bootTrimTimer = null;
@@ -1755,6 +2006,7 @@ export class AnnaDaemon {
     // Warm ACP agents (session pool): graceful close + JobObject reap before the global kill sweep.
     await this.driverFactory.shutdown();
     await this.processRegistry.killAll();
+    await this.releaseService.waitForAllBackgroundScriptReleases();
     this.disposeTierListener?.();
     this.disposeTierListener = null;
     this.remotePeerManager.stop();
@@ -1936,10 +2188,12 @@ export class AnnaDaemon {
             ...(activeStreams.length > 0 ? { activeStreams } : {}),
           };
         }
-        // Cold-boot CLI account probes spawn every CLI and can take tens of seconds: never let them
-        // hold the handshake past the client's hello timeout (that made a healthy daemon look
-        // offline and fed the self-heal loop). Late results arrive as `cli.accountUpdated` events.
-        await waitAtMost(this.cliAccountService.ensureInitialProbed(), HELLO_ACCOUNT_PROBE_BUDGET_MS);
+        // Zero-CLI-blocking `system.hello`: fire cold-boot CLI account & supply probes in background
+        // (late results arrive live via `cli.accountUpdated`) so initial handshake responds immediately.
+        void this.cliAccountService.ensureInitialProbed().catch(() => {});
+        if (this.startBackgroundTimers && !this.cliRegistry.getCached()) {
+          void this.cliRegistry.list(false).catch(() => {});
+        }
         const fullSnapshot = await this.annaService.buildWorkspaceSnapshot();
         // Mobile / relay remotes get a slim snapshot: the full one (~2 MB) exceeds the relay's 1 MiB frame cap.
         const snapshot = shouldSlimHelloSnapshot({ clientName: params.clientName, clientId: ctx?.clientId })
@@ -2054,10 +2308,24 @@ export class AnnaDaemon {
         if (params.scope === "global_default") {
           this.repos.settings.setDefaultCliDriver(params.cli);
         } else if (params.scope === "anna") {
+          const curSettings = this.repos.settings.getFullSettings();
+          assertCliProviderEnabled(params.cli, curSettings.providerConfigs);
+          const validatedChoice = params.modelId?.trim()
+            ? validateModelInCatalog(
+                params.cli,
+                params.modelId,
+                params.thinking,
+                this.resolveKnownModelsForCliSync(params.cli, curSettings.modelCatalog),
+              )
+            : {};
           this.repos.settings.setAnnaCliDriver(params.cli);
           const annaPatch: Record<string, unknown> = { cli: params.cli };
-          if (params.modelId) annaPatch.modelId = params.modelId;
-          if (params.thinking) annaPatch.thinking = params.thinking;
+          if (validatedChoice.modelId ?? params.modelId) {
+            annaPatch.modelId = validatedChoice.modelId ?? params.modelId;
+          }
+          if (validatedChoice.thinking ?? params.thinking) {
+            annaPatch.thinking = validatedChoice.thinking ?? params.thinking;
+          }
           if (params.contextWindow ?? params.context) {
             annaPatch.contextWindow = params.contextWindow ?? params.context;
           }
@@ -2444,6 +2712,9 @@ export class AnnaDaemon {
             content: safeContent,
             source: "founder",
           });
+          if (this.featureFlags.v2Memory) {
+            this.memoryV2Service.syncLegacyGlobalMemoryUpsert(item);
+          }
           this.journal.append({
             type: "memory.globalUpdated",
             payload: { version, item },
@@ -2471,6 +2742,9 @@ export class AnnaDaemon {
           if (!item) {
             throw new AnnaRpcError("NOT_FOUND", `Global memory item not found: ${params.id}`, JSON_RPC_ERRORS.NOT_FOUND);
           }
+          if (this.featureFlags.v2Memory) {
+            this.memoryV2Service.syncLegacyGlobalMemoryUpsert(item);
+          }
           const version = this.repos.settings.incrementGlobalMemoryVersion();
           this.journal.append({
             type: "memory.globalUpdated",
@@ -2485,6 +2759,9 @@ export class AnnaDaemon {
           const ok = this.repos.memory.deactivateGlobal(params.id);
           if (!ok) {
             throw new AnnaRpcError("NOT_FOUND", `Global memory item not found: ${params.id}`, JSON_RPC_ERRORS.NOT_FOUND);
+          }
+          if (this.featureFlags.v2Memory) {
+            this.memoryV2Service.syncLegacyGlobalMemoryDeactivate(params.id);
           }
           const version = this.repos.settings.incrementGlobalMemoryVersion();
           this.journal.append({
@@ -2562,6 +2839,216 @@ export class AnnaDaemon {
           return { version };
         }),
 
+      // ---- Memory V2 (L0–L3 Four-Layer Tree + 0-LLM Consolidate) ----
+      "memory.v2List": (params) => {
+        if (!this.featureFlags.v2Memory) {
+          return {
+            nodes: [],
+            total: 0,
+            l0Count: 0,
+            l0Max: MEMORY_L0_MAX_ITEMS,
+            v2Enabled: false,
+          };
+        }
+        const res = this.memoryV2Service.list({ kind: "anna" }, {
+          scope: params.scope,
+          layer: params.layer,
+          domain: params.domain,
+          projectId: params.projectId,
+          includeInactive: params.includeInactive,
+          limit: params.limit,
+        });
+        return {
+          ...res,
+          l0Count: this.repos.memoryV2.countActiveL0(),
+          l0Max: MEMORY_L0_MAX_ITEMS,
+          v2Enabled: true,
+        };
+      },
+
+      "memory.v2Recall": (params) => {
+        if (!this.featureFlags.v2Memory) {
+          return { hits: [], query: params.query, total: 0 };
+        }
+        return this.memoryV2Service.recall({ kind: "anna" }, {
+          query: params.query,
+          scope: params.scope,
+          layer: params.layer,
+          domain: params.domain,
+          topK: params.topK,
+          includeInactive: params.includeInactive,
+        });
+      },
+
+      "memory.v2Store": (params, ctx) => {
+        if (!this.featureFlags.v2Memory) {
+          throw new AnnaRpcError("FORBIDDEN", "Memory V2 is disabled (v2Memory=false).", JSON_RPC_ERRORS.FORBIDDEN);
+        }
+        const strictGuard = this.repos.settings.getFullSettings().strictMemoryInjectionGuard !== false;
+        const allowUnguardedLocal = !strictGuard && ctx.principal?.role === "local_owner";
+        let storeContent = params.content;
+        let storeTitle = params.title;
+        let storeSummary = params.summary;
+        if (allowUnguardedLocal) {
+          const contentScan = scanGlobalMemoryContent(params.content);
+          if (!contentScan.safe) {
+            console.warn(
+              `[Security] strictMemoryInjectionGuard=false: local_owner stored Memory V2 node with flagged patterns (${contentScan.threatCodes.join(",")})`,
+            );
+          }
+          storeContent = contentScan.sanitized;
+          if (typeof storeTitle === "string" && storeTitle.trim()) {
+            storeTitle = scanGlobalMemoryContent(storeTitle).sanitized;
+          }
+          if (typeof storeSummary === "string" && storeSummary.trim()) {
+            storeSummary = scanGlobalMemoryContent(storeSummary).sanitized;
+          }
+        }
+        const layer = params.layer ?? "l1";
+        const project = params.projectId ? this.repos.projects.getById(params.projectId) : null;
+        const resolvedUri =
+          params.uri?.trim() ||
+          buildMemoryNodeUri({
+            layer,
+            domain: params.domain ?? "general",
+            projectSlug: project?.slug ?? params.projectId ?? "default",
+            poolKind: params.poolKind ?? "learnings",
+            slug: storeTitle?.trim() || `mem-${Date.now().toString(36)}`,
+          });
+        const res = this.memoryV2Service.store(
+          { kind: "anna" },
+          {
+            uri: resolvedUri,
+            content: storeContent,
+            title: storeTitle,
+            summary: storeSummary,
+            category: params.category,
+            domain: params.domain ?? undefined,
+            projectId: layer === "l2" ? (params.projectId ?? null) : null,
+            tags: params.tags,
+            ttlSeconds: params.ttlSeconds,
+            expiresAt: params.expiresAt,
+            supersedesUri: params.supersedesUri,
+            skipSecurityScan: allowUnguardedLocal,
+          },
+        );
+        const l0Count = this.repos.memoryV2.countActiveL0();
+        this.journal.append({
+          type: "memory.v2Updated",
+          payload: { action: "store", node: res.node, l0Count },
+        });
+        return { ...res, l0Count, l0Max: MEMORY_L0_MAX_ITEMS };
+      },
+
+      "memory.v2Update": (params, ctx) => {
+        if (!this.featureFlags.v2Memory) {
+          throw new AnnaRpcError("FORBIDDEN", "Memory V2 is disabled (v2Memory=false).", JSON_RPC_ERRORS.FORBIDDEN);
+        }
+        const existing = this.repos.memoryV2.getById(params.id);
+        if (!existing) {
+          throw new AnnaRpcError("NOT_FOUND", `Memory node not found: ${params.id}`, JSON_RPC_ERRORS.NOT_FOUND);
+        }
+        const strictGuard = this.repos.settings.getFullSettings().strictMemoryInjectionGuard !== false;
+        const allowUnguardedLocal = !strictGuard && ctx.principal?.role === "local_owner";
+        let updateContent = params.content;
+        let updateTitle = params.title;
+        let updateSummary = params.summary;
+        if (allowUnguardedLocal) {
+          if (typeof updateContent === "string") {
+            const contentScan = scanGlobalMemoryContent(updateContent);
+            if (!contentScan.safe) {
+              console.warn(
+                `[Security] strictMemoryInjectionGuard=false: local_owner updated Memory V2 node (${params.id}) with flagged patterns (${contentScan.threatCodes.join(",")})`,
+              );
+            }
+            updateContent = contentScan.sanitized;
+          }
+          if (typeof updateTitle === "string" && updateTitle.trim()) {
+            updateTitle = scanGlobalMemoryContent(updateTitle).sanitized;
+          }
+          if (typeof updateSummary === "string" && updateSummary.trim()) {
+            updateSummary = scanGlobalMemoryContent(updateSummary).sanitized;
+          }
+        }
+        let targetUri = params.uri?.trim();
+        const targetLayer = params.layer ?? existing.layer;
+        if (
+          !targetUri &&
+          (params.layer !== undefined ||
+            params.domain !== undefined ||
+            params.projectId !== undefined ||
+            params.poolKind !== undefined)
+        ) {
+          const projectId = params.projectId !== undefined ? params.projectId : existing.projectId;
+          const project = projectId ? this.repos.projects.getById(projectId) : null;
+          targetUri = buildMemoryNodeUri({
+            layer: targetLayer,
+            domain: params.domain !== undefined ? params.domain : existing.domain ?? "general",
+            projectSlug: project?.slug ?? projectId ?? "default",
+            poolKind:
+              params.poolKind ??
+              (existing.uri.startsWith("brain://pool/bookmarks/") ? "bookmarks" : "learnings"),
+            slug: extractMemoryNodeSlug(existing.uri) || existing.id,
+            fallbackId: existing.id,
+          });
+        }
+        const res = this.memoryV2Service.updateNode(
+          { kind: "anna" },
+          {
+            id: params.id,
+            uri: targetUri,
+            title: updateTitle,
+            content: updateContent,
+            summary: updateSummary,
+            category: params.category,
+            domain: params.domain,
+            projectId: targetLayer === "l2" ? params.projectId : null,
+            tags: params.tags,
+            skipSecurityScan: allowUnguardedLocal,
+          },
+        );
+        const l0Count = this.repos.memoryV2.countActiveL0();
+        this.journal.append({
+          type: "memory.v2Updated",
+          payload: { action: "update", node: res.node, l0Count },
+        });
+        return { ...res, l0Count, l0Max: MEMORY_L0_MAX_ITEMS };
+      },
+
+      "memory.v2Forget": (params) => {
+        if (!this.featureFlags.v2Memory) {
+          throw new AnnaRpcError("FORBIDDEN", "Memory V2 is disabled (v2Memory=false).", JSON_RPC_ERRORS.FORBIDDEN);
+        }
+        const res = this.memoryV2Service.forget({ kind: "anna" }, { id: params.id, uri: params.uri });
+        const l0Count = this.repos.memoryV2.countActiveL0();
+        if (res.forgotten && res.id) {
+          this.journal.append({
+            type: "memory.v2Updated",
+            payload: { action: "forget", deletedId: res.id, l0Count },
+          });
+        }
+        return { ...res, l0Count, l0Max: MEMORY_L0_MAX_ITEMS };
+      },
+
+      "memory.v2Consolidate": (params) => {
+        if (!this.featureFlags.v2Memory) {
+          throw new AnnaRpcError("FORBIDDEN", "Memory V2 is disabled (v2Memory=false).", JSON_RPC_ERRORS.FORBIDDEN);
+        }
+        const res = this.memoryV2Service.consolidate({ kind: "anna" }, {
+          scope: params.scope,
+          dryRun: params.dryRun,
+          similarityThreshold: params.similarityThreshold,
+        });
+        const l0Count = this.repos.memoryV2.countActiveL0();
+        if (!res.dryRun) {
+          this.journal.append({
+            type: "memory.v2Updated",
+            payload: { action: "consolidate", l0Count },
+          });
+        }
+        return { ...res, l0Count, l0Max: MEMORY_L0_MAX_ITEMS };
+      },
+
       // ---- Worktree & Local Disk File Tree Read-Only Panel ----
       "worktree.listFiles": (params) =>
         this.fsService.listWorktreeFiles(params.subAgentId, params.relPath),
@@ -2637,7 +3124,10 @@ export class AnnaDaemon {
               authToken: this.authToken,
             }),
 
-      "attachment.upload": (params) => this.attachmentTransfer.uploadChunk(params),
+      "attachment.upload": (params, ctx) =>
+        this.attachmentTransfer.uploadChunk(params, {
+          transport: resolveUploadTransportFromPrincipal(ctx.principal),
+        }),
       "attachment.read": (params) => this.attachmentTransfer.readChunk(params),
 
       // ---- Mobile update: same payload as GET /api/mobile/version + relay-safe bundle chunks ----
@@ -2674,12 +3164,62 @@ export class AnnaDaemon {
             JSON_RPC_ERRORS.FORBIDDEN,
           );
         }
-        const settings = this.repos.settings.updateFullSettings(params);
+        const curSettings = this.repos.settings.getFullSettings();
+        const requestedAnnaCli = params.annaBotSettings?.cli ?? params.annaCliDriver;
+        if (requestedAnnaCli !== undefined) {
+          const curProviderConfigs = curSettings.providerConfigs ?? {};
+          const mergedProviderConfigs = params.providerConfigs
+            ? {
+                ...curProviderConfigs,
+                ...Object.fromEntries(
+                  Object.entries(params.providerConfigs).map(([k, v]) => [
+                    k,
+                    { ...(curProviderConfigs[k as CliDriverId] ?? {}), ...v },
+                  ]),
+                ),
+              }
+            : curProviderConfigs;
+          assertCliProviderEnabled(requestedAnnaCli, mergedProviderConfigs);
+        }
+        const effectiveAnnaCli = requestedAnnaCli ?? curSettings.annaCliDriver;
+        let effectiveParams = params;
+        if (params.annaBotSettings?.modelId?.trim()) {
+          const knownModels = this.resolveKnownModelsForCliSync(
+            effectiveAnnaCli,
+            params.modelCatalog ?? curSettings.modelCatalog,
+          );
+          const validated = validateModelInCatalog(
+            effectiveAnnaCli,
+            params.annaBotSettings.modelId,
+            params.annaBotSettings.thinking,
+            knownModels,
+          );
+          effectiveParams = {
+            ...params,
+            annaBotSettings: {
+              ...params.annaBotSettings,
+              ...(validated.modelId ? { modelId: validated.modelId } : {}),
+              ...(validated.thinking ? { thinking: validated.thinking } : {}),
+            },
+          };
+        }
+        const settings = this.repos.settings.updateFullSettings(effectiveParams);
         this.journal.append({ type: "settings.updated", payload: { settings } });
         if (params.releaseAutoArchiveHours !== undefined) {
           this.releaseService.archiveExpiredReleases();
         }
         return { settings };
+      },
+
+      "orchestration.listCooldowns": () => ({
+        cooldowns: this.featureFlags.v2Orchestration ? this.modelCooldownLedger.listActive() : [],
+      }),
+
+      "orchestration.clearCooldowns": (params) => {
+        const cleared = this.modelCooldownLedger.clear(params.cli, params.modelId);
+        const cooldowns = this.featureFlags.v2Orchestration ? this.modelCooldownLedger.listActive() : [];
+        this.broadcastModelCooldowns();
+        return { cleared, cooldowns };
       },
 
       "roleProfile.list": () => ({
@@ -2873,14 +3413,7 @@ export class AnnaDaemon {
           ...(typeof p.accentIndex === "number" ? { accentIndex: p.accentIndex } : {}),
           ...(p.logoMode === "auto" || p.logoMode === "monogram" ? { logoMode: p.logoMode } : {}),
         };
-        const nextCli =
-          modelObj &&
-          (modelObj.cli === "claude" ||
-            modelObj.cli === "antigravity" ||
-            modelObj.cli === "codex" ||
-            modelObj.cli === "opencode")
-            ? modelObj.cli
-            : undefined;
+        const nextCli = modelObj && isCliDriverId(modelObj.cli) ? modelObj.cli : undefined;
         const nextRootPath =
           typeof p.rootPath === "string"
             ? p.rootPath
@@ -3269,6 +3802,70 @@ export class AnnaDaemon {
       "taskCard.get": (params) => ({
         card: this.taskCardService.getCard(params.cardId),
       }),
+      "taskCard.createTodo": (params) => ({
+        card: this.taskCardService.createTodoCard({
+          projectId: params.projectId,
+          title: params.title,
+          goalSummary: params.goalSummary,
+          specMd: params.specMd,
+          kind: params.kind,
+          checklist: params.checklist,
+          roleId: params.roleId,
+          workerCode: params.workerCode,
+          isolationMode: params.isolationMode,
+          cliDriver: params.cliDriver,
+          modelId: params.modelId,
+          thinking: params.thinking,
+          allowedPaths: params.allowedPaths,
+        }),
+      }),
+      "taskCard.updateTodo": (params) => ({
+        card: this.taskCardService.updateTodoCard({
+          cardId: params.cardId,
+          title: params.title,
+          goalSummary: params.goalSummary,
+          specMd: params.specMd,
+          kind: params.kind,
+          checklist: params.checklist,
+          roleId: params.roleId,
+          workerCode: params.workerCode,
+          isolationMode: params.isolationMode,
+          cliDriver: params.cliDriver,
+          modelId: params.modelId,
+          thinking: params.thinking,
+          allowedPaths: params.allowedPaths,
+        }),
+      }),
+      "taskCard.discardTodo": (params) => ({
+        card: this.taskCardService.discardTodoCard(params.cardId, params.reason),
+      }),
+      "taskCard.startTodo": async (params) => {
+        const bridge = await this.commandBus.getMcpBridge();
+        return bridge.startTodoTaskCard({
+          cardId: params.cardId,
+          roleId: params.roleId,
+          workerCode: params.workerCode,
+          subAgentId: params.subAgentId,
+          isolationMode: params.isolationMode,
+          cliDriver: params.cliDriver,
+          modelId: params.modelId,
+          thinking: params.thinking,
+          allowedPaths: params.allowedPaths,
+          forceNewSlot: params.forceNewSlot,
+          autoStart: params.autoStart,
+          userConfirmedOverride: true,
+        });
+      },
+      "taskCard.startTodos": async (params) => {
+        const bridge = await this.commandBus.getMcpBridge();
+        return bridge.startTodoTaskCards({
+          cardIds: params.cardIds,
+          projectId: params.projectId,
+          forceNewSlot: params.forceNewSlot,
+          autoStart: params.autoStart,
+          userConfirmedOverride: true,
+        });
+      },
       "taskCard.archiveExempt": (params) => ({
         card: this.taskCardService.archiveExemptCard(params.cardId, params.reason, params.channels),
       }),
@@ -4154,5 +4751,20 @@ export class AnnaDaemon {
         events: this.pluginV2Runtime.listDeliveredEvents(params.canonicalId, params.limit),
       }),
     };
+  }
+
+  private resolveKnownModelsForCliSync(
+    cli: CliDriverId,
+    settingsCatalog?: Record<string, ModelCatalogChoiceEntry[]> | null,
+  ): ModelCatalogChoiceEntry[] {
+    const configured = settingsCatalog?.[cli];
+    if (Array.isArray(configured) && configured.length > 0) {
+      return configured;
+    }
+    if (this.driverFactory.hasDriverOverride(cli)) {
+      return [];
+    }
+    const instant = this.cliRegistry.listInstant().find((item) => item.id === cli);
+    return instant?.models ?? [];
   }
 }

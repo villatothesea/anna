@@ -61,6 +61,8 @@ export interface AgentTurnRequest {
   modelId?: string;
   /** Configured thinking / effort level for this bot / agent. */
   thinkingLevel?: ThinkingLevel;
+  /** Configured CLI work mode (e.g. `code` / `work` / `plan` / `build`), applied natively by the driver when supported. */
+  workMode?: string | null;
   /** User-configured transparent per-million-token pricing table (used by drivers & cost accounting). */
   cliPricing?: CliPricingTableDTO;
   externalSid?: string | null;
@@ -104,6 +106,17 @@ export interface AgentTurnRequest {
    * session-start system prompt prefix stays frozen for Prefix KV-Cache stability.
    */
   memoryDelta?: string;
+  /**
+   * C-266 Memory V2: Tail `<memory_pack>` block carrying domain-routed L1 + focused L2 + L3 recall
+   * (<= 2,000 tokens, SHA-256 deduplicated). NEVER enters `systemPrompt`, preserving Prefix KV-Cache.
+   */
+  memoryPack?: string;
+  /**
+   * Full un-deduplicated `<memory_pack>` fallback used ONLY if a CLI resume/load fails mid-turn
+   * and the driver automatically starts a fresh session (`opts.newSession === true`), preventing
+   * memory context loss when a deduplicated resume falls back to a brand-new session.
+   */
+  freshSessionMemoryPack?: string;
   /**
    * Compact `<recent_conversation_handoff>` built from SQLite. Drivers inject it ONLY when they really
    * start a new session (no usable sid, or resume/load failed and they fell back) — never on a

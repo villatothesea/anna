@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Local-first native AI orchestration workbench</strong><br />
-  <code>v0.1.00</code> · Two-tier control plane · Isolated Git worktrees · Sub-20 MB native Rust UI · Optional E2EE relay
+  <code>v0.1.01</code> · Two-tier control plane · Isolated Git worktrees · Sub-20 MB native Rust UI · Optional E2EE relay
 </p>
 
 <p align="center">

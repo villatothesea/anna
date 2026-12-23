@@ -314,7 +314,7 @@ test("Three-symptom regression E2E: send reaches true bottom, replies never jump
           channel: "anna",
           projectId: null,
           senderKind: i % 2 === 0 ? "anna" : "human",
-          senderName: i % 2 === 0 ? "ANNA" : "Alex",
+          senderName: i % 2 === 0 ? "ANNA" : "VILLA",
           contentMd:
             i % 2 === 0
               ? `### 历史回复 #${i}\n\n- 已核对原生 \`scrollToEnd\` 行为\n\n\`\`\`ts\nexport const step_${i} = ${i};\n\`\`\``
@@ -638,3 +638,67 @@ test("C-235 Zero message-list flicker E2E: rapid consecutive sends & streaming i
   expect(Math.abs(finalM.gapPx!)).toBeLessThanOrEqual(4);
   expect(finalM.jumpBtnVisible).toBe(false);
 }, 45_000);
+
+test("C-247: first upward wheel notch never snaps back to bottom and above-viewport height delta compensates scrollOffsetY", () => {
+  const scrollToCalls: Array<{ y?: number; animated?: boolean }> = [];
+  let scrollToEndCalls = 0;
+
+  const ctrl = createTimelineFollowController({
+    contentPadTop: 16,
+    contentPadBottom: 16,
+    stickThresholdPx: 24,
+  });
+  ctrl.attachRefs({
+    scrollTo: (opts: { x?: number; y?: number; animated?: boolean }) => scrollToCalls.push(opts),
+    scrollToEnd: () => {
+      scrollToEndCalls += 1;
+    },
+  } as never);
+
+  ctrl.onViewportLayout(600, true);
+  ctrl.onContentLayout(1968, true); // maxScroll = 16 + 1968 + 16 - 600 = 1400
+  ctrl.onScroll({ offsetY: 1400, viewportHeight: 600, contentHeight: 2000 }, true);
+  expect(ctrl.followMode()).toBe(true);
+  scrollToEndCalls = 0;
+  scrollToCalls.length = 0;
+
+  // 1. Light upward wheel notch while pinned -> immediately unpins, zero scrollToEnd snap-back
+  ctrl.onUserWheel(-3);
+  expect(ctrl.followMode()).toBe(false);
+  ctrl.onScroll({ offsetY: 1388, viewportHeight: 600, contentHeight: 2000 }, true); // distance = 12 <= 24
+  expect(ctrl.followMode()).toBe(false);
+  expect(scrollToEndCalls).toBe(0);
+
+  // Even a jitter scroll at the same offset while upward intent is active MUST NOT re-pin
+  ctrl.onScroll({ offsetY: 1388, viewportHeight: 600, contentHeight: 2000 }, true);
+  expect(ctrl.followMode()).toBe(false);
+  expect(scrollToEndCalls).toBe(0);
+
+  // 2. Reading deeper in history: above-viewport virtualized row expands +180px -> offset shifts +180px atomically
+  ctrl.onScroll({ offsetY: 600, viewportHeight: 600, contentHeight: 2000 }, true);
+  expect(ctrl.compensateAboveViewportDelta(180, true)).toBe(180);
+  expect(ctrl.scrollOffsetY()).toBe(780);
+  expect(ctrl.getLastOffsetY()).toBe(780);
+  expect(scrollToCalls[scrollToCalls.length - 1]).toEqual({ y: 780, animated: false });
+
+  // Above-viewport row shrinks -60px -> offset shifts -60px
+  expect(ctrl.compensateAboveViewportDelta(-60, true)).toBe(-60);
+  expect(ctrl.scrollOffsetY()).toBe(720);
+  expect(scrollToCalls[scrollToCalls.length - 1]).toEqual({ y: 720, animated: false });
+
+  // When pinned back to bottom, above-viewport delta is ignored
+  ctrl.pinToBottom(true);
+  expect(ctrl.followMode()).toBe(true);
+  const callsBefore = scrollToCalls.length;
+  expect(ctrl.compensateAboveViewportDelta(200, true)).toBe(0);
+  expect(scrollToCalls.length).toBe(callsBefore);
+
+  // When a downward wheel + downward bottom scroll occurs after unpinning, re-pin works normally
+  ctrl.onUserWheel(-3);
+  expect(ctrl.followMode()).toBe(false);
+  ctrl.onScroll({ offsetY: 1350, viewportHeight: 600, contentHeight: 2000 }, true);
+  expect(ctrl.followMode()).toBe(false);
+  ctrl.onUserWheel(3);
+  ctrl.onScroll({ offsetY: 1390, viewportHeight: 600, contentHeight: 2000 }, true);
+  expect(ctrl.followMode()).toBe(true);
+});

@@ -491,19 +491,19 @@ export function TabAndSessionSwitchGatesFixture() {
   store.dismissBootSplash();
 
   const annaMsgs = Array.from({ length: 150 }, (_, i) =>
-    makeRichMessage("anna", i + 1, i % 2 === 0 ? "human" : "anna", i % 2 === 0 ? "Alex" : "ANNA"),
+    makeRichMessage("anna", i + 1, i % 2 === 0 ? "human" : "anna", i % 2 === 0 ? "VILLA" : "ANNA"),
   );
   const agentAMsgs = Array.from({ length: 120 }, (_, i) =>
-    makeRichMessage("agentA", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "Alex" : "FE-WORKER"),
+    makeRichMessage("agentA", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "VILLA" : "FE-WORKER"),
   );
   const agentBMsgs = Array.from({ length: 120 }, (_, i) =>
-    makeRichMessage("agentB", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "Alex" : "BE-WORKER"),
+    makeRichMessage("agentB", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "VILLA" : "BE-WORKER"),
   );
   const agentCMsgs = Array.from({ length: 100 }, (_, i) =>
-    makeRichMessage("agentC", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "Alex" : "QA-WORKER"),
+    makeRichMessage("agentC", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "VILLA" : "QA-WORKER"),
   );
   const agentDMsgs = Array.from({ length: 80 }, (_, i) =>
-    makeRichMessage("agentD", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "Alex" : "OPS-WORKER"),
+    makeRichMessage("agentD", i + 1, i % 2 === 0 ? "human" : "worker", i % 2 === 0 ? "VILLA" : "OPS-WORKER"),
   );
 
   store.globalState.update((g) => ({ ...g, messages: annaMsgs }));

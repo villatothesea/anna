@@ -1,9 +1,48 @@
 /** Canonical ANNA formal release version reported across daemon, CLI, and protocol surfaces. */
-export const ANNA_APP_VERSION = "0.1.00";
+export const ANNA_APP_VERSION = "0.1.01";
 export const ANNA_DAEMON_VERSION = ANNA_APP_VERSION;
 
-export type CliDriverId = "claude" | "antigravity" | "codex" | "opencode";
+/** Canonical alphabetical (A–Z) list of all supported local Coding CLI drivers. */
+export const CLI_DRIVER_IDS = [
+  "antigravity",
+  "claude",
+  "codex",
+  "devin",
+  "gemini",
+  "grok",
+  "kimi",
+  "minimax",
+  "omp",
+  "opencode",
+  "pi",
+  "qwen",
+] as const;
+
+export type CliDriverId = (typeof CLI_DRIVER_IDS)[number];
+
+/** Type guard for any supported {@link CliDriverId}. */
+export function isCliDriverId(v: unknown): v is CliDriverId {
+  return typeof v === "string" && (CLI_DRIVER_IDS as readonly string[]).includes(v);
+}
+
+/** Official websites / CLI documentation URLs for each supported CLI provider. */
+export const CLI_OFFICIAL_URLS: Readonly<Record<CliDriverId, string>> = {
+  antigravity: "https://antigravity.google/download",
+  claude: "https://docs.anthropic.com/en/docs/claude-code",
+  codex: "https://github.com/openai/codex",
+  devin: "https://cli.devin.ai",
+  gemini: "https://geminicli.com",
+  grok: "https://docs.x.ai",
+  kimi: "https://code.kimi.com",
+  minimax: "https://www.minimax.io/code",
+  omp: "https://github.com/can1357/oh-my-pi",
+  opencode: "https://opencode.ai",
+  pi: "https://pi.dev",
+  qwen: "https://github.com/QwenLM/qwen-code",
+};
+import type { AnnaFeatureFlags } from "./feature-flags.ts";
 import type {
+  ModelCooldownEntryDTO,
   OrchestrationSettingsDTO,
   ProjectRoleOverrideDTO,
   RoleGroupDTO,
@@ -26,7 +65,7 @@ import type {
 import {
   sanitizePostPublishSteps,
   sanitizeReleaseVersionPolicy,
-} from "./release-channels.ts";
+} from "./release-channels";
 export type {
   ChannelSyncState,
   ChannelWatermarkStatusDTO,
@@ -240,6 +279,8 @@ export interface BotModelConfigDTO {
   context?: ContextWindow;
   fastMode?: boolean;
   fast?: boolean;
+  /** Optional CLI-specific work mode id (e.g. MiniMax `code`/`work`/`plan`, OpenCode `build`/`plan`, ACP `plan`). */
+  workMode?: string | null;
   enableWorktree?: boolean;
   enableHeartbeat?: boolean;
   enableMemoryDocs?: boolean;
@@ -254,6 +295,18 @@ export interface CliProviderExtraConfigDTO {
   defaultThinking?: ThinkingLevel;
   defaultContext?: ContextWindow;
   defaultFast?: boolean;
+  defaultWorkMode?: string | null;
+}
+
+/**
+ * Single source of truth: returns true when the user has explicitly disabled `cli` in
+ * `settings.providerConfigs` (`enabled === false`). Undefined or `true` means enabled.
+ */
+export function isCliProviderDisabled(
+  cli: CliDriverId,
+  providerConfigs?: Partial<Record<CliDriverId, CliProviderExtraConfigDTO>> | null,
+): boolean {
+  return providerConfigs?.[cli]?.enabled === false;
 }
 
 export interface CalendarTodoItemDTO {
@@ -329,6 +382,7 @@ export interface AnnaBotSettingsDTO {
   thinking: ThinkingLevel;
   contextWindow: ContextWindow;
   fastMode: boolean;
+  workMode?: string | null;
   systemPrompt: string;
   permissionMode: PermissionMode;
   customAvatarUrl?: string | null;
@@ -503,17 +557,17 @@ export type CliPricingTableDTO = Record<string, CliPricingEntryDTO>;
 
 /** Reasonable transparent default rates (USD per 1M tokens) per CLI driver. */
 export const DEFAULT_CLI_PRICING: Readonly<Record<CliDriverId, CliPricingEntryDTO>> = {
-  claude: {
-    inputPerMillion: 3.0,
-    outputPerMillion: 15.0,
-    cacheReadPerMillion: 0.3,
-    cacheWritePerMillion: 3.75,
-  },
   antigravity: {
     inputPerMillion: 1.25,
     outputPerMillion: 10.0,
     cacheReadPerMillion: 0.3125,
     cacheWritePerMillion: 1.25,
+  },
+  claude: {
+    inputPerMillion: 3.0,
+    outputPerMillion: 15.0,
+    cacheReadPerMillion: 0.3,
+    cacheWritePerMillion: 3.75,
   },
   codex: {
     inputPerMillion: 2.5,
@@ -521,11 +575,59 @@ export const DEFAULT_CLI_PRICING: Readonly<Record<CliDriverId, CliPricingEntryDT
     cacheReadPerMillion: 0.25,
     cacheWritePerMillion: 0,
   },
+  devin: {
+    inputPerMillion: 3.0,
+    outputPerMillion: 15.0,
+    cacheReadPerMillion: 0.3,
+    cacheWritePerMillion: 3.75,
+  },
+  gemini: {
+    inputPerMillion: 1.25,
+    outputPerMillion: 10.0,
+    cacheReadPerMillion: 0.3125,
+    cacheWritePerMillion: 1.25,
+  },
+  grok: {
+    inputPerMillion: 3.0,
+    outputPerMillion: 15.0,
+    cacheReadPerMillion: 0.75,
+    cacheWritePerMillion: 0,
+  },
+  kimi: {
+    inputPerMillion: 0.6,
+    outputPerMillion: 2.5,
+    cacheReadPerMillion: 0.15,
+    cacheWritePerMillion: 0,
+  },
+  minimax: {
+    inputPerMillion: 0.3,
+    outputPerMillion: 1.2,
+    cacheReadPerMillion: 0.03,
+    cacheWritePerMillion: 0.375,
+  },
+  omp: {
+    inputPerMillion: 3.0,
+    outputPerMillion: 15.0,
+    cacheReadPerMillion: 0.3,
+    cacheWritePerMillion: 3.75,
+  },
   opencode: {
     inputPerMillion: 3.0,
     outputPerMillion: 15.0,
     cacheReadPerMillion: 0.3,
     cacheWritePerMillion: 3.75,
+  },
+  pi: {
+    inputPerMillion: 3.0,
+    outputPerMillion: 15.0,
+    cacheReadPerMillion: 0.3,
+    cacheWritePerMillion: 3.75,
+  },
+  qwen: {
+    inputPerMillion: 0.5,
+    outputPerMillion: 2.0,
+    cacheReadPerMillion: 0.1,
+    cacheWritePerMillion: 0,
   },
 };
 
@@ -869,6 +971,286 @@ export interface CliInstallProgressDTO {
   updatedAt: number;
 }
 
+export interface CliWorkModeOptionDTO {
+  id: string;
+  label: string;
+  labelZh?: string;
+  description?: string;
+  descriptionZh?: string;
+}
+
+/**
+ * Verified native work-mode capabilities per CLI driver (SSOT across Daemon, Desktop & Mobile).
+ * - CLIs with empty arrays (`codex`, `grok`, `pi`, `kimi` unless ACP-advertised) hide the mode menu cleanly.
+ * - ACP CLIs that return live `modes.availableModes` / `configOptions[category="mode"]` dynamically enrich/override this list via {@link resolveCliWorkModes}.
+ */
+export const CLI_DECLARED_WORK_MODES: Readonly<Record<CliDriverId, readonly CliWorkModeOptionDTO[]>> = {
+  antigravity: [
+    {
+      id: "default",
+      label: "Default",
+      labelZh: "默认",
+      description: "Standard agent workflow",
+      descriptionZh: "标准交互与权限流程",
+    },
+    {
+      id: "accept-edits",
+      label: "Accept Edits",
+      labelZh: "自动改码",
+      description: "Approve workspace file edits automatically",
+      descriptionZh: "自动批准工作区文件修改",
+    },
+    {
+      id: "auto",
+      label: "Auto",
+      labelZh: "自动执行",
+      description: "Approve edits and safe commands automatically",
+      descriptionZh: "自动批准改码与安全命令",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Plan carefully before executing changes",
+      descriptionZh: "变更前先严谨规划方案",
+    },
+  ],
+  claude: [
+    {
+      id: "default",
+      label: "Code",
+      labelZh: "编码",
+      description: "Standard coding execution",
+      descriptionZh: "常规编码与工具执行",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Read-only planning mode (--permission-mode plan)",
+      descriptionZh: "只读规划模式（--permission-mode plan）",
+    },
+  ],
+  codex: [],
+  devin: [
+    {
+      id: "accept-edits",
+      label: "Code",
+      labelZh: "编码",
+      description: "Write and edit code",
+      descriptionZh: "编写并修改代码",
+    },
+    {
+      id: "smart",
+      label: "Smart",
+      labelZh: "智能",
+      description: "Auto-approve safe actions",
+      descriptionZh: "自动批准安全操作",
+    },
+    {
+      id: "ask",
+      label: "Ask",
+      labelZh: "问答",
+      description: "Answer questions without code changes",
+      descriptionZh: "只问答不改代码",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Plan changes before implementing",
+      descriptionZh: "实施前先制定方案",
+    },
+    {
+      id: "bypass",
+      label: "Bypass",
+      labelZh: "全放行",
+      description: "Auto-approve all tool calls",
+      descriptionZh: "自动放行所有工具调用",
+    },
+  ],
+  gemini: [
+    {
+      id: "default",
+      label: "Default",
+      labelZh: "默认",
+      description: "Standard Gemini CLI mode",
+      descriptionZh: "标准执行模式",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Draft plan before editing",
+      descriptionZh: "修改前先输出计划",
+    },
+  ],
+  grok: [],
+  kimi: [],
+  minimax: [
+    {
+      id: "code",
+      label: "Coding",
+      labelZh: "Coding 模式",
+      description: "Software engineering, file edits & terminal verification",
+      descriptionZh: "代码开发、文件编辑与终端验证",
+    },
+    {
+      id: "work",
+      label: "Work",
+      labelZh: "Work 模式",
+      description: "Knowledge work, docs, research & deliverables",
+      descriptionZh: "文档整理、调研分析与综合事务推进",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Review structured plan before editing files",
+      descriptionZh: "先制定结构化方案，确认后再动手",
+    },
+  ],
+  omp: [
+    {
+      id: "default",
+      label: "Default",
+      labelZh: "默认",
+      description: "Standard ACP headless mode",
+      descriptionZh: "标准 ACP 执行模式",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Read-only planning mode before code changes",
+      descriptionZh: "只读规划模式，变更前先出计划",
+    },
+  ],
+  opencode: [
+    {
+      id: "build",
+      label: "Build",
+      labelZh: "Build 模式",
+      description: "Full coding & editing agent",
+      descriptionZh: "完整编码与文件修改模式",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Read-only planning before making changes",
+      descriptionZh: "只读规划分析，变更前先出方案",
+    },
+  ],
+  pi: [],
+  qwen: [
+    {
+      id: "default",
+      label: "Default",
+      labelZh: "默认",
+      description: "Standard Qwen Code mode",
+      descriptionZh: "标准执行模式",
+    },
+    {
+      id: "plan",
+      label: "Plan",
+      labelZh: "Plan 模式",
+      description: "Plan changes before implementing",
+      descriptionZh: "实施前先规划方案",
+    },
+  ],
+};
+
+const KNOWN_MODE_ZH: Readonly<Record<string, { labelZh: string; descriptionZh?: string }>> = {
+  code: { labelZh: "Coding 模式", descriptionZh: "代码开发、文件编辑与终端验证" },
+  coding: { labelZh: "Coding 模式", descriptionZh: "代码开发、文件编辑与终端验证" },
+  work: { labelZh: "Work 模式", descriptionZh: "文档整理、调研分析与综合事务推进" },
+  plan: { labelZh: "Plan 模式", descriptionZh: "变更前先规划方案，避免盲改" },
+  build: { labelZh: "Build 模式", descriptionZh: "完整编码与文件修改模式" },
+  default: { labelZh: "默认", descriptionZh: "标准执行模式" },
+  "accept-edits": { labelZh: "自动改码", descriptionZh: "自动批准工作区文件修改" },
+  auto: { labelZh: "自动执行", descriptionZh: "自动批准改码与安全命令" },
+  smart: { labelZh: "智能", descriptionZh: "自动批准安全操作" },
+  ask: { labelZh: "问答", descriptionZh: "只问答不改代码" },
+  bypass: { labelZh: "全放行", descriptionZh: "自动放行所有工具调用" },
+  yolo: { labelZh: "全自动", descriptionZh: "自动执行所有操作" },
+};
+
+/**
+ * Resolves the effective work modes supported by a CLI driver by combining live ACP-probed modes
+ * with the verified static capability catalog.
+ * - MiniMax Code always exposes its 3 signature modes (`code` / `work` / `plan`), deduplicating ACP `default` -> `code`.
+ * - Other CLIs prefer live-probed modes when available, falling back to `CLI_DECLARED_WORK_MODES[cli]`.
+ */
+export function resolveCliWorkModes(
+  cli: CliDriverId,
+  probedModes?: readonly CliWorkModeOptionDTO[] | null,
+): CliWorkModeOptionDTO[] {
+  const enrich = (opt: CliWorkModeOptionDTO): CliWorkModeOptionDTO => {
+    const known = KNOWN_MODE_ZH[opt.id.trim().toLowerCase()];
+    return {
+      id: opt.id.trim(),
+      label: opt.label.trim() || opt.id.trim(),
+      ...(opt.labelZh ? { labelZh: opt.labelZh } : known ? { labelZh: known.labelZh } : {}),
+      ...(opt.description ? { description: opt.description } : {}),
+      ...(opt.descriptionZh
+        ? { descriptionZh: opt.descriptionZh }
+        : known?.descriptionZh
+          ? { descriptionZh: known.descriptionZh }
+          : {}),
+    };
+  };
+
+  if (cli === "minimax") {
+    const base = CLI_DECLARED_WORK_MODES.minimax.map((m) => ({ ...m }));
+    const seen = new Set<string>(["default", "code", "coding", "work", "plan"]);
+    for (const raw of probedModes ?? []) {
+      const id = raw.id.trim();
+      const lower = id.toLowerCase();
+      if (!id || seen.has(lower)) continue;
+      seen.add(lower);
+      base.push(enrich(raw));
+    }
+    return base;
+  }
+
+  if (probedModes && probedModes.length > 0) {
+    const out: CliWorkModeOptionDTO[] = [];
+    const seen = new Set<string>();
+    for (const raw of probedModes) {
+      const id = raw.id.trim();
+      const lower = id.toLowerCase();
+      if (!id || seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(enrich(raw));
+    }
+    return out;
+  }
+
+  return CLI_DECLARED_WORK_MODES[cli].map((m) => ({ ...m }));
+}
+
+export function resolveDefaultCliWorkMode(
+  cli: CliDriverId,
+  probedModes?: readonly CliWorkModeOptionDTO[] | null,
+  probedDefaultModeId?: string | null,
+): string | null {
+  const modes = resolveCliWorkModes(cli, probedModes);
+  if (modes.length === 0) return null;
+  if (cli === "minimax") {
+    const norm = (probedDefaultModeId ?? "").trim().toLowerCase();
+    if (!norm || norm === "default" || norm === "coding") return "code";
+    const hit = modes.find((m) => m.id.toLowerCase() === norm);
+    return hit ? hit.id : "code";
+  }
+  const wanted = (probedDefaultModeId ?? "").trim().toLowerCase();
+  if (wanted) {
+    const hit = modes.find((m) => m.id.toLowerCase() === wanted);
+    if (hit) return hit.id;
+  }
+  return modes[0]!.id;
+}
+
 export interface CliSupplyItemDTO {
   id: CliDriverId;
   displayName: string;
@@ -883,6 +1265,10 @@ export interface CliSupplyItemDTO {
   supportsNativeFork: boolean;
   defaultModelId?: string | null;
   models: CliDetectedModelDTO[];
+  /** Work modes supported by this CLI (dynamically probed from ACP or verified native CLI flags). */
+  modes?: CliWorkModeOptionDTO[];
+  /** Default work mode id for this CLI (`null` when the CLI has no work mode switcher). */
+  defaultModeId?: string | null;
   installHint?: string;
   officialUrl?: string;
   installCommand?: string | null;
@@ -908,6 +1294,75 @@ export interface CliUpdateInfoDTO {
   error?: string | null;
 }
 
+export type MemoryLayer = "l0" | "l1" | "l2" | "l3";
+
+export const MEMORY_L0_MAX_ITEMS = 8;
+
+export const MEMORY_DOMAINS = [
+  "coding",
+  "ui_dev",
+  "release",
+  "writing",
+  "game_design",
+  "ops",
+  "qa",
+  "general",
+] as const;
+
+export type MemoryDomain = (typeof MEMORY_DOMAINS)[number];
+
+export interface MemoryNodeDTO {
+  id: string;
+  uri: string;
+  layer: MemoryLayer;
+  scopePrefix: string;
+  domain: MemoryDomain | null;
+  projectId: string | null;
+  pluginId: string | null;
+  category: string;
+  title: string;
+  content: string;
+  summary: string | null;
+  tags: string[];
+  source: string;
+  sourceRef: string | null;
+  confidence: number;
+  hitCount: number;
+  lastHitAt: number | null;
+  supersededBy: string | null;
+  expiresAt: number | null;
+  isActive: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemoryRecallHitDTO {
+  node: MemoryNodeDTO;
+  score: number;
+  snippet: string;
+  matchSource: "fts5" | "fallback";
+}
+
+export interface MemoryConsolidateActionDTO {
+  kind: "expired" | "superseded" | "deduped" | "l0_demoted";
+  nodeId: string;
+  uri: string;
+  targetUri?: string;
+  supersededBy?: string;
+  similarity?: number;
+  reason: string;
+}
+
+export interface MemoryConsolidateResultDTO {
+  dryRun: boolean;
+  expiredCount: number;
+  supersededCount: number;
+  dedupedCount: number;
+  l0DemotedCount: number;
+  durationMs: number;
+  actions: MemoryConsolidateActionDTO[];
+}
+
 export interface GlobalMemoryItemDTO {
   id: string;
   versionAdded: number;
@@ -915,6 +1370,8 @@ export interface GlobalMemoryItemDTO {
   content: string;
   source: string;
   isActive: boolean;
+  scopeUri?: string | null;
+  domain?: MemoryDomain | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -1114,6 +1571,8 @@ export interface SubAgentDTO {
   modelId?: string | null;
   /** Thinking / effort level for this sub-agent (null/absent = inherit the project bot's, else the CLI default). */
   thinking?: ThinkingLevel | null;
+  /** Optional CLI-specific work mode id (e.g. `code`/`work`/`plan`/`build`, null = CLI default). */
+  workMode?: string | null;
   /** Wave 2 N-P0-1: Optional AgentProfile ID bound to this Worker/Bot slot (hot-switchable, zero hidden systemPrompt). */
   profileId?: string | null;
   /** Wave 3 P0-07: When true (e.g., external Fork PR checkout), ALL repo automation scripts (`anna.yaml` & `.anna/*`) are mandatorily blocked. */
@@ -1180,8 +1639,41 @@ export interface SubAgentDTO {
   contextWindow?: number | null;
   /** Optional wave-archive timestamp (ms epoch; null/absent = active wave, non-null = collapsed into history archive). */
   archivedAt?: number | null;
+  /** Orchestration V2: Optional joinGroup barrier membership for single aggregated Auto-Wake. */
+  joinGroupId?: string | null;
+  joinExpectedCount?: number | null;
+  joinPolicy?: JoinGroupPolicy | null;
   createdAt: number;
   updatedAt: number;
+}
+
+export type JoinGroupPolicy = "all_settled" | "fail_fast";
+
+export interface JoinGroupSpecDTO {
+  groupId: string;
+  expectedCount: number;
+  joinPolicy?: JoinGroupPolicy;
+}
+
+export interface ForwardedFromMetaDTO {
+  subAgentId: string;
+  projectId?: string | null;
+  code: string;
+  modelLabel: string;
+  cardCode?: string | null;
+  projectName?: string | null;
+  seqId: number;
+  charCount: number;
+  note?: string | null;
+}
+
+export interface DecisionApprovalBindingDTO {
+  action: string;
+  projectId: string;
+  channelId?: string | null;
+  targetCommit?: string | null;
+  argsHash: string;
+  expiresAt: number;
 }
 
 export interface ArenaCandidateComparisonDTO {
@@ -1298,6 +1790,10 @@ export interface DecisionCardDTO {
   resolvedFromChannel: "anna" | "project" | "sub_agent" | null;
   trustFingerprint: string | null;
   memoryEntryId: string | null;
+  /** Orchestration V2: Optional hash-bound single-use approval payload (e.g. Mode A formal public/release channels). */
+  approvalBinding?: DecisionApprovalBindingDTO | null;
+  /** Orchestration V2: Epoch ms when single-use approval token was consumed (null = unconsumed). */
+  approvalConsumedAt?: number | null;
   createdAt: number;
   resolvedAt: number | null;
 }
@@ -1499,6 +1995,10 @@ export interface WorkspaceSnapshotDTO {
   activeStreams?: ActiveStreamSnapshotDTO[];
   systemState: SystemStateDTO;
   settings?: AnnaSettingsDTO;
+  /** Runtime V2 feature flags resolved by annad (synced to desktop/mobile clients on hello). */
+  featureFlags?: AnnaFeatureFlags;
+  /** Active runtime 429 model cooldown entries (synced on hello & live-updated via orchestration.cooldownUpdated). */
+  modelCooldowns?: ModelCooldownEntryDTO[];
   cliSupply: CliSupplyItemDTO[];
   cliAccounts?: Partial<Record<CliDriverId, CliAccountDTO[]>>;
   globalMemory: GlobalMemoryItemDTO[];
@@ -1944,6 +2444,9 @@ export type ChatRoutedFrom =
   | "restart_recovery"
   | "stall_nudge";
 
+/** Reason why a user steer / promote request was safely downgraded to priority-head queue instead of aborting. */
+export type ChatQueueDeferReason = "replying" | "settling";
+
 /**
  * A message waiting for its conversation's running turn. Not yet a MessageDTO: the user message is
  * created when the item is dequeued and executed, so history order always matches execution order.
@@ -1961,6 +2464,8 @@ export interface ChatQueueItemDTO {
   /** Optional clamped right-panel plugin SideChat context carried across queueing/steering. */
   sidechatContext?: PluginSidechatContext;
   mode: ChatDeliveryMode;
+  /** True when a `mode: "queue"` item was promoted into the high-priority head band (`ord < 0`) to run immediately after the current turn settles naturally. */
+  prioritized?: boolean;
   routedFrom?: ChatRoutedFrom | null;
   createdAt: number;
 }
@@ -1978,11 +2483,17 @@ export interface BuildMetaDTO {
   daemonHash?: string;
   /** Deterministic SHA-256 over desktop/mobile UI artifacts (`ANNA.exe`, `bundle.nshc`, assets, etc.). */
   uiHash?: string;
+  /** Build release channel (`"local"` for local dev/beta portable vs `"public"` for external release). */
+  releaseChannel?: "local" | "public";
 }
+
+export type SystemUpdateSource = "local" | "github";
 
 export interface SystemUpdateStatusDTO {
   supported: boolean;
   available: boolean;
+  /** Update check channel: `"local"` (staged `dist/portable-ready`) or `"github"` (GitHub Releases fallback). */
+  source?: SystemUpdateSource;
   updating?: boolean;
   /** Smart upgrade mode determined by comparing installed vs staged `daemonHash`. */
   upgradeMode?: PortableUpgradeMode;
@@ -1995,6 +2506,14 @@ export interface SystemUpdateStatusDTO {
   latestSubject: string | null;
   sourceRepoPath: string | null;
   installDir: string | null;
+  /** Currently running app version (e.g. `"0.1.01"`). */
+  currentVersion?: string | null;
+  /** Latest release version tag when checked via GitHub Releases (e.g. `"v0.1.01"`). */
+  latestVersion?: string | null;
+  /** GitHub Release HTML page URL when checked via GitHub Releases. */
+  releaseUrl?: string | null;
+  /** Best matching platform asset download URL from the GitHub Release, when available. */
+  downloadUrl?: string | null;
   /** True when the staged prebuilt portable package exists and passes all 6 core artifact checks. */
   prebuiltReady?: boolean;
   /** Resolved prebuilt staging directory (defaults to `<sourceRepoPath>/dist/portable-ready` or `ANNA_PREBUILT_DIR`). */
@@ -2217,6 +2736,7 @@ export function inferDeliverableKind(targetPath: string, isDirectory = false): D
 export type TaskCardKind = "code" | "non_code" | "research" | "ops";
 
 export type TaskCardStatus =
+  | "todo"
   | "running"
   | "blocked"
   | "waiting"
@@ -2229,6 +2749,7 @@ export type TaskCardStatus =
   | "discarded";
 
 export const ACTIVE_UNSEALED_CARD_STATUSES: readonly TaskCardStatus[] = [
+  "todo",
   "running",
   "blocked",
   "waiting",
@@ -2249,6 +2770,8 @@ export type TaskCardLivePhase = "analyzing" | "coding" | "testing" | "blocked";
 export interface TaskCardItemDTO {
   id: string;
   title: string;
+  /** Optional concise requirement summary (≤100 chars), carried into Worker checklist when a Todo card starts. */
+  summary?: string;
   checked: boolean;
   updatedAt: number;
   /** Real post-rebase Git commit SHA auto-backfilled by annad after merge (`[C-xxx/chk_N]`). */
@@ -2273,6 +2796,8 @@ export interface TaskCardDTO {
   kind: TaskCardKind;
   title: string;
   goalSummary: string | null;
+  /** Detailed task spec Markdown stored on Todo C-cards and injected into Worker `<round_task>` on start. */
+  specMd?: string | null;
   items: TaskCardItemDTO[];
   feedbackMd: string | null;
   status: TaskCardStatus;
@@ -2302,6 +2827,11 @@ export interface TaskCardDTO {
   exemptedChannels?: string[];
   /** Release V2.5: per-channel settlement receipt keyed by channelId. */
   channelReleases?: Record<string, TaskCardChannelReleaseEntryDTO>;
+  /** Optional planning fields for Todo C-cards (no Worker spawned yet; applied when started). */
+  plannedRoleId?: string | null;
+  plannedWorkerCode?: string | null;
+  plannedIsolationMode?: IsolationMode | null;
+  plannedAllowedPaths?: string[];
   /** Optional engineering metadata populated from linked Worker for V2 collapsible footer. */
   branch?: string | null;
   isolationMode?: IsolationMode;
@@ -2309,6 +2839,10 @@ export interface TaskCardDTO {
   modelId?: string | null;
   thinking?: ThinkingLevel | null;
   allowedPaths?: string[];
+  /** Orchestration V2: Optional joinGroup barrier membership. */
+  joinGroupId?: string | null;
+  joinExpectedCount?: number | null;
+  joinPolicy?: JoinGroupPolicy | null;
   createdAt: number;
   updatedAt: number;
   mergedAt: number | null;

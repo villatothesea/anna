@@ -32,7 +32,7 @@ export function registerOpenVisualReviewTool(
 
   server.tool(
     "anna_open_visual_review",
-    "Host a persistent local Visual Review pin-annotator preview proxy (`127.0.0.1` loopback only) managed by `annad`, bound to a project and optional task card (`C-xxx`), and broadcast live to Desktop/Mobile without stealing focus (`openWindow` defaults to `false`). Reuses an active preview session & port when the same `(projectId, taskCardId, target)` is already running. Provide exactly one of `staticDir` (static / `nsh --target web` directory inside the project or its worktree) or `targetUrl` (local loopback dev server URL).",
+    "Host a persistent local Visual Review V2 preview managed by `annad`, bound to a project and optional task card (`C-xxx`), and broadcast live to Desktop/Mobile without stealing focus (`openWindow` defaults to `false`). Reuses an active preview session & port when the same `(projectId, taskCardId, target)` is already running. Provide exactly one of `staticDir` (static / `nsh --target web` directory inside the project or its worktree), `targetUrl` (local loopback dev server URL), or `nshDir` (an NSH app directory containing `nsh.json` for NSH independent hot-reload preview).",
     {
       projectId: projectIdSchema,
       taskCardId: z
@@ -48,14 +48,32 @@ export function registerOpenVisualReviewTool(
         .min(1)
         .max(VISUAL_REVIEW_LIMITS.maxTargetChars)
         .optional()
-        .describe("Local static or `nsh --target web` directory (relative to project/worktree root or absolute path inside it). Mutually exclusive with `targetUrl`."),
+        .describe("Local static or `nsh --target web` directory (relative to project/worktree root or absolute path inside it). Mutually exclusive with `targetUrl` and `nshDir`."),
       targetUrl: z
         .string()
         .trim()
         .min(1)
         .max(VISUAL_REVIEW_LIMITS.maxTargetChars)
         .optional()
-        .describe("Local loopback dev server URL (`http://127.0.0.1:...` or `http://localhost:...`). Mutually exclusive with `staticDir`."),
+        .describe("Local loopback dev server URL (`http://127.0.0.1:...` or `http://localhost:...`). Mutually exclusive with `staticDir` and `nshDir`."),
+      nshDir: z
+        .string()
+        .trim()
+        .min(1)
+        .max(VISUAL_REVIEW_LIMITS.maxTargetChars)
+        .optional()
+        .describe("Local NSH app directory containing `nsh.json` (relative to project/worktree root or absolute path inside it) for NSH independent hot preview. Mutually exclusive with `staticDir` and `targetUrl`."),
+      nshEntry: z
+        .string()
+        .trim()
+        .min(1)
+        .max(240)
+        .optional()
+        .describe("Optional NSH entry file relative to `nshDir` (defaults to `nsh.json` entry or `App.tsx`)."),
+      nshMode: z
+        .enum(["native", "web"])
+        .optional()
+        .describe("NSH hot preview mode: `native` (standalone desktop hot-reload window, default) or `web` (NSH web hot-reload dev server behind browser pin overlay)."),
       title: z
         .string()
         .trim()
@@ -66,7 +84,7 @@ export function registerOpenVisualReviewTool(
       openWindow: z
         .boolean()
         .optional()
-        .describe("Whether to launch the standalone browser `--app` window immediately (default: false for background Agent hosting so it never steals focus)."),
+        .describe("Whether to launch the local browser / NSH preview window immediately (default: false for background Agent hosting so it never steals focus)."),
     },
     async (args) => {
       const blocked = meta.guardTool?.("anna_open_visual_review");
@@ -86,6 +104,9 @@ export function registerOpenVisualReviewTool(
           ...(args.taskCardId !== undefined ? { taskCardId: args.taskCardId } : {}),
           ...(args.staticDir !== undefined ? { staticDir: args.staticDir } : {}),
           ...(args.targetUrl !== undefined ? { targetUrl: args.targetUrl } : {}),
+          ...(args.nshDir !== undefined ? { nshDir: args.nshDir } : {}),
+          ...(args.nshEntry !== undefined ? { nshEntry: args.nshEntry } : {}),
+          ...(args.nshMode !== undefined ? { nshMode: args.nshMode } : {}),
           ...(args.title !== undefined ? { title: args.title } : {}),
           ...(args.openWindow !== undefined ? { openWindow: args.openWindow } : {}),
         });

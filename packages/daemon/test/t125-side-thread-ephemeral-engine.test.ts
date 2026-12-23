@@ -181,7 +181,7 @@ describe("T125: Ephemeral /side floating drawer engine (sideThread.*)", () => {
         seqId: 1,
         channel: "anna",
         senderKind: "human",
-        senderName: "Alex",
+        senderName: "VILLA",
         contentMd: "主会话问题：帮我评估 Redis Cluster 方案",
       });
       env.daemon.repos.messages.create({
@@ -586,11 +586,11 @@ describe("T125: Ephemeral /side floating drawer engine (sideThread.*)", () => {
     expect(deriveSideThreadAutoTitle("   ", "旁白 #1")).toBe("旁白 #1");
 
     const ctxBlock = formatSideParentContextBlock([
-      { senderName: "Alex", senderKind: "human", contentMd: "第一句\n换行" },
+      { senderName: "VILLA", senderKind: "human", contentMd: "第一句\n换行" },
       { senderName: "ANNA", senderKind: "anna", contentMd: "x".repeat(2000) },
     ]);
     expect(ctxBlock).toContain('<parent_conversation_context readonly="true">');
-    expect(ctxBlock).toContain("- [Alex]: 第一句 换行");
+    expect(ctxBlock).toContain("- [VILLA]: 第一句 换行");
     expect(ctxBlock.length).toBeLessThanOrEqual(SIDE_THREAD_LIMITS.maxParentContextTotalChars + 120);
 
     const assembled = buildSideThreadTurnPrompt({
